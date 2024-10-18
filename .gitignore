@@ -1,0 +1,14 @@
+experiments/data
+experiments/__pycache__/
+outputs/
+env/
+.vscode
+__pycache__/
+wandb/
+# ignore all log files
+*.log
+preEmbeddingAttackMnist.log
+preEmbeddingAttackFashion.log
+testenv310/
+workingenv.zip
+models/
