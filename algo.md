@@ -1,0 +1,53 @@
+# Surrogate Training Algorithm
+
+## Inputs:
+
+* `P(x)`: Distribution of input images.
+* `f(x)`: Black-box function
+  * In our case it's the training process that takes in an image and generates its embedding
+* `ˆf(x; ϕ)`: Surrogate model with parameters `ϕ`.
+  * Input is an image
+  * Output is the embedding of the image
+* `Optϕ`: Optimizer for the surrogate model parameters `ϕ`
+  * We will use Adam optimizer
+* `P(v)`: Distribution of random vectors `v`.
+  * What distribution should we use for `v`?
+    * In our previous meetings, we discussed uniform distribution.
+* `ϵ`: Small positive scalar for finite difference approximation.
+  * What value should we use for `ϵ`?
+    * This will determine the magnitude for pertubation.
+    * Could we relate this somehow to our attacking epsilon?
+* `S`: Stopping criterion (e.g., number of epochs or low enough loss).
+  * What's a good enough surrogate model for us?
+
+## Algorithm:
+
+Repeat until stopping criterion S is satisfied for all images in our dataset:
+
+We could batch this process for faster computation, unless you think otherwise.
+
+1. Sample input image `x` from distribution `P(x)`.
+2. Sample random vector `v` from distribution `P(v)`.
+
+**Forward Computation:**
+
+3. Compute the embedding`y = f(x)`.
+4. Compute the embedding with random perturbation`y_p = f(x + ϵ * v)`.
+5. Compute finite difference approximation of directional derivative:
+   * `d = (y_p - y) / ϵ`
+6. Compute surrogate model output (embedding):
+   * `y_hat = ˆf(x; ϕ)`
+7. Compute directional derivative of surrogate model:
+   * `d_hat = ∇_x ˆf(x; ϕ) ⋅ v`
+   * (Compute gradient of ˆf w.r.t `x` and take dot product with `v`)
+8. Compute surrogate model loss:
+   * `L_hat = (d - d_hat)²`
+
+**Backward Computation:**
+
+9. Compute gradients `∇_ϕ L_hat` via backpropagation.
+
+**Parameter Update:**
+
+10. Update surrogate model parameters:
+    * Use optimizer `Optϕ` to update `ϕ`
