@@ -51,3 +51,20 @@ We could batch this process for faster computation, unless you think otherwise.
 
 10. Update surrogate model parameters:
     * Use optimizer `Optϕ` to update `ϕ`
+
+
+## How to speed up the process? (1 epoch is 94 hours right now)
+
+* Using less precision (minor speedup)
+
+* Decrease total steps for INR
+  * Image quality decreases
+
+* We need two INRs per image:
+  * One for the original image (could use precomputed)
+  * One for the perturbed image (will need to be trained)
+  * If we used precomputed INRs then we half the training time
+
+* Parallelize the inr training process for every image in the batch?
+
+* Only train on a subset of the training data?
