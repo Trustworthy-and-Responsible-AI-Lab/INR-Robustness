@@ -57,14 +57,26 @@ We could batch this process for faster computation, unless you think otherwise.
 
 * Using less precision (minor speedup)
 
-* Decrease total steps for INR
-  * Image quality decreases
+* (Not Implemented) Decrease total steps for INR
+  * Image quality decreases at less than 2500 steps
+  * Downstream model relies on 5000 step trained INRs
+  * INR resolution:
+    * hidden layers : 3 (32 neurons per layer)
+    * 5000 steps of size 5 * 10^-5
 
-* We need two INRs per image:
+* (Implemented) We need two INRs per image:
   * One for the original image (could use precomputed)
   * One for the perturbed image (will need to be trained)
   * If we used precomputed INRs then we half the training time
 
-* Parallelize the inr training process for every image in the batch?
+* (Not Implemented) Parallelize the inr training process for every image in the batch?
 
 * Only train on a subset of the training data?
+
+* (Implemented and Trained) Pretrained model for img to embedding (warm start)
+  * MLP : 3 hidden layers (512 neurons per layer)
+    * Maps 28x28 img to 16x256 embedding
+  * Surrogate Embedding Generator Accuracy = 93.2%
+  * Original Embedding Classifier Accuracy = 98.5%
+  * Use this model for naive PGD attack
+  * Use this model to match blackbox gradient and converge faster

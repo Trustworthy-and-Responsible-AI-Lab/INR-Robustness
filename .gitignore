@@ -12,3 +12,4 @@ preEmbeddingAttackFashion.log
 testenv310/
 workingenv.zip
 models/
+*.pt

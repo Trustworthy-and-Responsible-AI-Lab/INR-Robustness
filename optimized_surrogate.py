@@ -8,6 +8,7 @@ from torch import nn
 from nfn.common import network_spec_from_wsfeat, WeightSpaceFeatures
 from experiments.inr2array import AutoEncoder
 from torch.utils.data import DataLoader, Dataset
+import torch.utils.data
 from collections import OrderedDict
 import numpy as np
 from matplotlib import pyplot as plt
@@ -178,12 +179,12 @@ def train_surrogate(trainloader, nfnet, epochs=10, alpha=0.6/7, lr=5e-5):
 
     for epoch in range(epochs):
         epoch_loss = 0
-        for _, imgs, _ in tqdm(trainloader):
+        for inrs, imgs, labels in tqdm(trainloader):
             imgs = imgs.to("cuda")
             batch_loss = 0
             for img in imgs:
                 x = img.view(1, -1).to("cuda")
-                y = get_img_emb(x, nfnet, total_steps=2000)
+                y = get_img_emb(x, nfnet)
                 v = get_v(x)
                 x_p = x + alpha * v
                 y_p = get_img_emb(x_p, nfnet)
@@ -207,10 +208,11 @@ def train_surrogate(trainloader, nfnet, epochs=10, alpha=0.6/7, lr=5e-5):
 
             batch_loss /= len(imgs)
             epoch_loss += batch_loss
-            print(f"Batch Loss: {batch_loss:.4f}")
+            print(f"Batch Loss: {batch_loss:.4f}", flush=True)
 
         epoch_loss /= len(trainloader)
-        print(f"Epoch {epoch + 1}/{epochs}, Loss: {epoch_loss:.4f}")
+        print(f"Epoch {epoch + 1}/{epochs}, Loss: {epoch_loss:.4f}", flush=True)
+        torch.save(surrogate.state_dict(), f"surrogate-{epoch}.pt")
 
 
 if __name__ == "__main__":
