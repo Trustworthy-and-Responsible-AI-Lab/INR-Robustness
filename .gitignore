@@ -13,3 +13,4 @@ testenv310/
 workingenv.zip
 models/
 *.pt
+imgs2/*

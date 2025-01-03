@@ -1,4 +1,36 @@
 from modules import *
+from nfn.common import network_spec_from_wsfeat, WeightSpaceFeatures, state_dict_to_tensors
+from torch.utils.data import default_collate
+from omegaconf import OmegaConf
+from experiments.data_utils import SirenAndOriginalDataset
+import hydra
+
+class TransformerClassifier(nn.Module):
+    def __init__(self, n_classes=10, num_blocks=12):
+        super().__init__()
+        enc_layer = nn.TransformerEncoderLayer(
+            512, 4, dim_feedforward=2048, dropout=0.1,
+            activation="gelu", layer_norm_eps=1e-05,
+            batch_first=True, norm_first=True)
+        self.transformer_encoder = nn.TransformerEncoder(enc_layer, num_layers=num_blocks)
+        self.proj = nn.Linear(256, 512)
+        self.pos = nn.Embedding(64, 512)
+
+        self.classifier = nn.Sequential(
+            nn.Linear(512, 512),
+            nn.ReLU(),
+            nn.Linear(512, n_classes)
+        )
+
+    def forward(self, x):
+        if len(x.shape) == 2:
+            x = x.unsqueeze(1)
+        x = self.proj(x)
+        x = x + self.pos(torch.arange(0, x.shape[1]).to(x.device))
+        x = self.transformer_encoder(x)
+        x = x[:, 0, :]
+        x = self.classifier(x)
+        return x
 
 class ConvImgEncoder(nn.Module):
     def __init__(self, channel, image_resolution):
@@ -191,6 +223,20 @@ def get_mgrid(sidelen, dim=2):
     mgrid = mgrid.reshape(-1, dim)
     return mgrid
 
+def convert_to_state_dicts(hypo_params):
+    """Convert hypo_params into list of state dicts for individual models"""
+    state_dicts = []
+    batch_size = next(iter(hypo_params.values())).shape[0]
+    
+    for i in range(batch_size):
+        state_dict = {}
+        for key, value in hypo_params.items():
+            # Remove batch dimension and convert to regular tensor
+            state_dict[key] = value[i].detach().clone()
+        state_dicts.append(state_dict)
+        
+    return state_dicts
+
 import matplotlib.pyplot as plt
 
 class MNISTSirenDataset(torch.utils.data.Dataset):
@@ -215,6 +261,17 @@ class MNISTSirenDataset(torch.utils.data.Dataset):
                             
         return image, coord, int(self.trainMNIST[idx][1])
 
+class MNISTClassifierNet(nn.Module):
+    def __init__(self, latent_dim=256):
+        super(MNISTClassifierNet, self).__init__()
+        self.fc1 = nn.Linear(latent_dim, 50)
+        self.fc2 = nn.Linear(50, 10)
+
+    def forward(self, x):
+        x = F.relu(self.fc1(x))
+        x = F.dropout(x, training=self.training)
+        x = self.fc2(x)
+        return F.log_softmax(x, dim=1)
 
 import torch
 import torchvision
@@ -224,19 +281,54 @@ import torch.optim as optim
 from torch.utils.data import DataLoader
 
 import torchvision.datasets as datasets
-mnist_trainset = datasets.MNIST(root='./data', train=True, download=True, transform=None)
-mnist_testset = datasets.MNIST(root='./data', train=False, download=True, transform=None)
+
+transform = torchvision.transforms.Compose([
+    torchvision.transforms.ToTensor(),
+    torchvision.transforms.Lambda(lambda x: x * 2 - 1)
+])
+
+mnist_trainset = datasets.MNIST(root='./data', train=True, download=True, transform=transform)
+mnist_testset = datasets.MNIST(root='./data', train=False, download=True, transform=transform)
 
 net_3 = ConvolutionalNeuralProcessImplicit2DHypernet(1, 1, image_resolution=28, latent_dim=256).cuda()
 loader = DataLoader(MNISTSirenDataset(mnist_trainset), batch_size=32, shuffle=True)
 
 
-optim = torch.optim.Adam(lr=5e-5, params=[
+hyper_optim = torch.optim.Adam(lr=5e-5, params=[
                             {'params': net_3.hyper_net.parameters()},
                             {'params': net_3.encoder.parameters()}
                         ])
 
-net_3.load_state_dict(torch.load("./models/mnist_hypernet.pt"))
+# path to inr2array model
+inr2arrayPath = "outputs/2024-01-24/05-34-24/"
+
+# path to classifier
+clfPath = "outputs/2024-02-11/19-06-09/"
+
+# load the config file
+cfg = OmegaConf.load(inr2arrayPath + ".hydra/config.yaml")
+
+testset: SirenAndOriginalDataset = hydra.utils.instantiate(cfg.dset, split="test")
+testloader = DataLoader(testset, batch_size=8, shuffle=False, num_workers=2, drop_last=True)
+
+# load inr2array model
+spec = network_spec_from_wsfeat(WeightSpaceFeatures(*next(iter(testloader))[0]).to("cpu"), set_all_dims=True)
+nfnet = hydra.utils.instantiate(cfg.model, spec, dset_data_type=testset.data_type, compile=False).to("cuda")
+nfnet.load_state_dict(torch.load(inr2arrayPath + "best_nfnet.pt"))
+nfnet.eval()
+
+# load the classifier
+clf = TransformerClassifier().cuda()
+clf.load_state_dict(torch.load(clfPath + "best.pt"))
+clf.eval()
+
+# classifier = MNISTClassifierNet().cuda()
+# classifier_optimizer = torch.optim.Adam(params=[
+#                             {'params': classifier.parameters(), 'lr': 1e-2},
+#                             {'params': net_3.encoder.parameters(), 'lr': 5e-5}
+#                         ], lr=5e-5)
+
+# net_3.load_state_dict(torch.load("./models/best_mnist_hypernet.pt"))
 
 for e in range(25):
     for i, (img, coords, target) in enumerate(loader):
@@ -244,44 +336,54 @@ for e in range(25):
         # model_input, ground_truth = coords# get_mgrid(28, 2), torch.Tensor(np.array(mnist_trainset[step % len(mnist_trainset)][0])).reshape((784, 1))
         # model_input, ground_truth = model_input.cuda(), ground_truth.cuda()
         img, coords = img.cuda(), coords.cuda()
-        print(img[0])
         
-        out = net_3({'img_sparse': img.view((32, 1, 28, 28)).cuda() / 255, 'coords': coords.cuda()})
+        out = net_3({'img_sparse': img.view((32, 1, 28, 28)).cuda(), 'coords': coords.cuda()})
 
         model_output = out["model_out"]
         embedding = out["latent_vec"]
         hypo_params = out["hypo_params"]
 
+        hypo_params_state_dicts = convert_to_state_dicts(hypo_params)
+        wts_and_bs = [state_dict_to_tensors(sd) for sd in hypo_params_state_dicts]
+        wts_and_bs = default_collate(wts_and_bs)
+        wts_and_bs = WeightSpaceFeatures(*wts_and_bs).to("cuda")
+
+        clf_emb = nfnet.encode(wts_and_bs)
+
+        # classifier
+        output = clf(clf_emb)
+        loss_classifier = F.nll_loss(output, target.cuda())
+
+        # # classifier
+        # output = classifier(embedding)
+        # loss_classifier = F.nll_loss(output, target.cuda())
+
+        # # classifier training
+        # classifier_optimizer.zero_grad()
+        # loss_classifier.backward()
+        # classifier_optimizer.step()
+
+        # out = net_3({'img_sparse': img.view((32, 1, 28, 28)).cuda(), 'coords': coords.cuda()})
+
+        # model_output = out["model_out"]
+        # embedding = out["latent_vec"]
+        # hypo_params = out["hypo_params"]
+
         all_hypo_params = torch.cat([x.view(-1) for x in list(hypo_params.values())])
 
-        loss = ((model_output.cuda() - (img / 255))**2).mean() + 100 * ((all_hypo_params.cuda())**2).mean() + 0.1 * ((embedding.cuda())**2).mean()
+        loss = ((model_output.cuda() - (img))**2).mean() + 100 * ((all_hypo_params.cuda())**2).mean() + 0.1 * ((embedding.cuda())**2).mean() + loss_classifier
         
         if not i % 250:
-            print("Step %d, Total loss %0.6f" % (i, loss))
-
-            # print(torch.max(model_output))
-            # print(torch.max(img))
+            print("Step %d, Total loss %0.6f, Classifier loss %0.6f" % (i, loss, loss_classifier), flush=True)
 
             fig, axes = plt.subplots(1,2, figsize=(18,6))
             axes[0].imshow((model_output[0]).cpu().view(28,28).detach().numpy(), cmap="gray")
-            axes[1].imshow((img / 255)[0].cpu().view(28,28).detach().numpy(), cmap="gray")
-            plt.savefig("./imgs/" + str(e) + "_" + str(i) + ".png")
+            axes[1].imshow((img)[0].cpu().view(28,28).detach().numpy(), cmap="gray")
+            plt.savefig("./imgs2/" + str(e) + "_" + str(i) + ".png")
+            plt.close()
             # plt.show()
 
-    #   if not i % 250:
-        
-    #       fig, axes = plt.subplots(1,2, figsize=(12,6))
-    #       for ax in axes:
-    #         ax.set_xticks([])
-    #         ax.set_yticks([])
-            
-    #       plt.tight_layout()
-
-    #       axes[0].imshow((model_output[0]).cpu().view(28,28).detach().numpy())
-    #       axes[1].imshow((img / 255)[0].cpu().view(28,28).detach().numpy())
-    #       plt.savefig("./images2/" + str(e) + "_" + str(i) + ".png")
-
-        optim.zero_grad()
+        hyper_optim.zero_grad()
         loss.backward()
-        optim.step()
-    torch.save(net_3.state_dict(), "./models/mnist_hypernet.pt")
+        hyper_optim.step()
+    torch.save(net_3.state_dict(), f"./models/classifier_mnist_hypernet_{e}.pt")

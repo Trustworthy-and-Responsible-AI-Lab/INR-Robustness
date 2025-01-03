@@ -1,4 +1,3 @@
-from arrow import get
 from omegaconf import OmegaConf
 from tqdm import tqdm
 from experiments.data_utils import SirenAndOriginalDataset
@@ -11,6 +10,7 @@ from experiments.classify_inr2array import TransformerClassifier
 import numpy as np
 from torch.utils.data import default_collate
 from PGDs import PGD
+from matplotlib import pyplot as plt
 
 def get_mgrid(sidelen, dim=2):
     '''Generates a flattened grid of (x,y,...) coordinates in a range of -1 to 1.'''
@@ -210,23 +210,47 @@ clf.eval()
 
 # load the surrogate
 surrogate = MLP(in_features=28 * 28, out_features=16 * 256, hidden_features=512, hidden_layers=3).cuda()
+surrogate.load_state_dict(torch.load("./models/surrogate_0.pt"))
 
 sirenClf = SirenClassifier(nfnet, clf)
 imgClf = ImageClassifier(sirenClf)
 surrogateClf = SurrogateClassifier(surrogate, clf)
 
+correct = 0
+total = 0
 for inrs, imgs, labels in testloader:
     imgs = imgs.to("cuda").view(-1, 28 * 28)
     labels = labels.to("cuda")
-    adv_imgs = PGD(x=imgs,preds=None, y=labels, model=surrogateClf, loss_fn=nn.CrossEntropyLoss(), eps=0.3, gamma=0.3/7, steps=7, randinit=False, cuda=True).to("cuda")
+    adv_imgs = PGD(x=imgs,preds=None, y=labels, model=surrogateClf, loss_fn=nn.CrossEntropyLoss(), eps=0.3, gamma= 10 * 0.3/7, steps=7, randinit=False, cuda=True).to("cuda")
     adv_imgs = adv_imgs.view(4, 1, 28, 28).detach()
+
+
     
     real_logits = imgClf.forward(adv_imgs)
-    surr_logits = surrogateClf(adv_imgs.view(4, 28 * 28))
+    # surr_logits = surrogateClf(adv_imgs.view(4, 28 * 28))
 
     pred_real = torch.argmax(real_logits, dim=1)
-    pred_surr = torch.argmax(surr_logits, dim=1)
+    # pred_surr = torch.argmax(surr_logits, dim=1)
 
-    print(f'Predictions on real pipeline: {pred_real}')
-    print(f'Predictions on surr pipeline: {pred_surr}')
-    break
+    if total % 8 == 0:
+        fig, ax = plt.subplots(2, 4)
+        for i in range(4):
+            ax[0][i].imshow(imgs[i].view(28, 28).cpu().detach().numpy(), cmap='gray')
+            ax[1][i].imshow(adv_imgs[i].view(28, 28).cpu().detach().numpy(), cmap='gray')
+            ax[0][i].title.set_text(f'Label: {labels[i]}')
+            ax[1][i].title.set_text(f'Pred: {pred_real[i]}')
+
+        plt.savefig(f'./imgs/adv_{total}.png')
+        plt.close()
+
+    correct += torch.sum(pred_real == labels)
+    total += len(labels)
+
+    # print(f'Predictions on real pipeline: {pred_real}')
+    print(f'Predictions on surr pipeline: {pred_real}')
+    print(f'Labels: {labels}')
+
+    if total == 40:
+        break
+
+print(f'Accuracy: {correct / total}')

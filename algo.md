@@ -80,3 +80,52 @@ We could batch this process for faster computation, unless you think otherwise.
   * Original Embedding Classifier Accuracy = 98.5%
   * Use this model for naive PGD attack
   * Use this model to match blackbox gradient and converge faster
+
+## Current Status:
+* Setup a script to evaluate the trasferrability of surrogate model
+  * Given a surrogate model, we can evaluate the transferability of the attack
+
+* To get a surrogate model 2 options:
+  * Using the naive surrogate model (img to embedding)
+    * Accuracy goes down to 40% for eps 1 (20 step attack)
+    * Accuracy goes down to 93% for eps 0.3 (7 step attack at lr = 15 *  0.3 / 7)
+      * for lr with constant factor = 2, 9, 20 accuracy is 97%
+  * Using the surrogate model trained on gradient (still in training as model is not converging)
+    * Reduced learning rate by 1/100 from 5e-5 to 5e-8 to see if it converges (in training)
+    * Accumulating gradients over multiple images would make the computational graph too large (putting optimizer.step() outside the loop)
+    * Current strategy:
+      ```
+        for epoch in epochs
+          for imgs in batch
+            for img in imgs
+              y = get emb
+              y_p = get perturbed emb
+
+              d = y_p - y / alpha
+              d_hat = get directional gradient
+
+              loss = (d - d_hat) ** 2
+              loss.backward() # this is expensive
+              optimizer.step() # this is expensive
+      ```
+    * Alternative strategy: instead what if we accumulate the loss and then do backward and optimizer step per batch? Reduce layer size for checking if this works
+      ```
+        batch_loss = 0
+        for epoch in epochs
+          for imgs in batch
+            for img in imgs
+              y = get emb
+              y_p = get perturbed emb
+
+              d = y_p - y / alpha
+              d_hat = get directional gradient
+
+              loss = (d - d_hat) ** 2
+              batch_loss += loss
+
+          batch_loss.backward() # once per batch
+          optimizer.step() # once per batch
+      ```
+      * This would reduce the number of backward and optimizer steps by a factor of batch size
+
+* Try CNN to craft adv examples (Need to implement)

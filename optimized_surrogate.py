@@ -110,7 +110,7 @@ class Siren(nn.Module):
         self.net = nn.Sequential(*self.net)
 
     def forward(self, coords):
-        coords = coords.clone().detach().requires_grad_(True) # allows to take derivative w.r.t. input
+        # coords = coords.clone().detach().requires_grad_(True) # allows to take derivative w.r.t. input
         output = self.net(coords)
         return output, coords
 
@@ -173,7 +173,7 @@ class MLP(nn.Module):
         with torch.no_grad():
             return self.net(x)
 
-def train_surrogate(trainloader, nfnet, epochs=10, alpha=0.6/7, lr=5e-5):
+def train_surrogate(trainloader, nfnet, epochs=10, alpha=0.6/7, lr=5e-8):
     surrogate = MLP(in_features=28 * 28, out_features=16 * 256, hidden_features=512, hidden_layers=3).cuda()
     optim = torch.optim.Adam(surrogate.parameters(), lr=lr)
 
