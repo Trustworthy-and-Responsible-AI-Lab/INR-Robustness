@@ -129,3 +129,24 @@ We could batch this process for faster computation, unless you think otherwise.
       * This would reduce the number of backward and optimizer steps by a factor of batch size
 
 * Try CNN to craft adv examples (Need to implement)
+
+* Updates:
+
+  * Batched INR Training
+    - Efficiency Improvements: Training 4 INRs now takes 8 seconds (70% faster than before, where it took 20 seconds).  
+    - Method: A batched INR class optimizes all INRs in a batch using shared optimization but maintains independent parameters for each INR.  
+    - Accuracy: With 1000 steps at a learning rate of 5e-4, achieved 93.5% accuracy (higher than the author's recommended 5000 steps at 5e-5, yielding 89% accuracy).  
+
+  * Hypernetwork INR Training with Classifier Loss
+    - Classifier Loss Integration: Added frozen classifier loss to hypernetwork training.  
+    - Results: After 25 epochs, the hypernetwork fails to generate INRs classified correctly downstream. Images are visually unappealing, and classifier accuracy remains poor.  
+    - Challenge: The hypernetwork needs to generate classifiable INRs for adversarial attacks or surrogate model training to be viable for research.  
+
+  * Surrogate Model Training
+    - Efficiency Boost: Epoch time reduced from 100 hours to 6 hours by batching INR training and using 1000-step INRs.  
+    - Next Steps: Further hyperparameter tuning is required to optimize surrogate performance.  
+
+  * PGD with Surrogate Model
+    - Implementation: PGD leverages the trained surrogate model's gradients to create adversarial examples.  
+    - Outcome: No significant accuracy drop in the target classifier (baseline accuracy 98%).  
+    - Insight: The issue may stem from a suboptimal surrogate model or robust target pipeline.

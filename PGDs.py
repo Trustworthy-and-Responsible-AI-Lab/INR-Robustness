@@ -6,6 +6,8 @@ import torch.nn.functional as F
 from torch.autograd import Variable
 from nfn.layers import FlattenWeights, UnflattenWeights
 from nfn.common import network_spec_from_wsfeat, WeightSpaceFeatures
+from experiments.siren_utils import unprocess_img_arr, get_batch_siren
+from nfn.common import params_to_func_params
 
 # ------------------------------------------------------------------------------
 #   PGD attack and its variants in the TripleWins paper
@@ -70,6 +72,7 @@ def PGD_wsfeat( \
 
     # get network spec
     net_spec = network_spec_from_wsfeat(x, set_all_dims=True)
+    orig_batch_siren = get_batch_siren('mnist')[0]
 
     # intialize flattener and unflattener
     flattener = FlattenWeights(net_spec)
@@ -80,6 +83,7 @@ def PGD_wsfeat( \
     x_adv = x.clone()
     # print(x_adv.shape)
     if cuda: x_adv = x_adv.cuda()
+    # x = unflattener(x)
 
     # create an adv. example w. random init
     if randinit:
@@ -100,13 +104,17 @@ def PGD_wsfeat( \
             loss_adv = loss_fn(out_adv_branch, y)
         else:
             # loss_adv = loss_fn(out_adv_branch[-1], y)
-            loss_adv = loss_fn(out_adv_branch, y)
+            imgs = orig_batch_siren(params_to_func_params(unflattener(x)))
+            adv_imgs = orig_batch_siren(params_to_func_params(wsfeat))
+            recon_loss = F.mse_loss(adv_imgs, imgs)
+            loss_adv = loss_fn(out_adv_branch, y) - 1 * recon_loss
+            
         grad = torch.autograd.grad(loss_adv, x_adv, only_inputs=True)[0]
 
         # : compute based on the norm
         if 'linf' == norm:
             x_adv.data.add_(gamma * torch.sign(grad.data))
-            _linfball_projection(x, eps, x_adv, in_place=True)
+            # _linfball_projection(imgs, 0.6, adv_imgs, in_place=True)
 
         elif 'l2' == norm:
             x_add = grad.data / grad.data.view(x_adv.shape[0], -1)\
