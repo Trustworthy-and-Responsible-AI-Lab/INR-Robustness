@@ -502,7 +502,7 @@ clf.eval()
 
 # load the surrogate
 surrogate = MLP(in_features=28 * 28, out_features=16 * 256, hidden_features=512, hidden_layers=3).cuda()
-surrogate.load_state_dict(torch.load("models/surrogate_lr0.0001_6.pt"))
+surrogate.load_state_dict(torch.load("surrogate.pt"))
 
 sirenClf = SirenClassifier(nfnet, clf)
 imgClf = ImageClassifier(sirenClf)
@@ -514,7 +514,12 @@ for inrs, imgs, labels in testloader:
     imgs = imgs.to("cuda").view(-1, 28 * 28)
     labels = labels.to("cuda")
     adv_imgs = PGD(x=imgs,preds=None, y=labels, model=surrogateClf, loss_fn=nn.CrossEntropyLoss(), eps=0.6, gamma=4 * 0.6/20, steps=20, randinit=False, cuda=True).to("cuda")
+    
+    # check the linf norm of the adversarial perturbation
+    print(f'Linf norm of perturbation: {torch.max(torch.abs(adv_imgs - imgs))}')
+
     adv_imgs = adv_imgs.view(4, 1, 28, 28).detach()
+
     
     # real_logits = imgClf.forward(imgs.view(4,1,28,28))
     real_logits = BatchClassifier(imgs.view(4, 1, 28, 28), nfnet, clf)

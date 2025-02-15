@@ -22,7 +22,7 @@ We will be using PGD to perturb.
 * Epsilon: 0.01, 0.025, 0.05, 0.1, 0.2, 0.3, 0.5, 1
 * Number of iterations (in PGD): 7, 20
 
-### CIFAR10/100
+### CIFAR10
 
 * Models: NFT
 * Norms: L2, Linf
@@ -40,7 +40,7 @@ We will be using PGD to perturb.
 * Epsilon: 0.01, 0.025, 0.05, 0.1, 0.2, 0.3, 0.5, 1
 * Number of iterations (in PGD): 7, 20
 
-### CIFAR10/100 dataset
+### CIFAR10 dataset
 
 * Models: NFN, NFT
 * Norms: L2, Linf
@@ -67,14 +67,14 @@ We will be using PGD to perturb.
 * Attack: PGD
 * Number of iterations: 7, 20
 
-### CIFAR10/100 Linf
+### CIFAR10 Linf
 
 * Models: CNN, NFT, NFN
 * Epsilon: 8/255
 * Attack: PGD
 * Number of iterations: 7, 20
 
-### CIFAR10/100 L2
+### CIFAR10 L2
 
 * Models: CNN, NFT, NFN
 * Epsilon: 0.25, 0.5, 0.75, 1, 2, 4, 8
@@ -104,13 +104,13 @@ We will be using PGD to perturb.
 * Epsilon: ??
 * Number of iterations: ??
 
-### CIFAR10/100 Linf training
+### CIFAR10 Linf training
 
 * Models: CNN, NFT
 * Epsilon: 8/255
 * Number of iterations: ??
 
-### CIFAR10/100 L2 training
+### CIFAR10 L2 training
 
 * Models: CNN, NFT
 * Epsilon: ??
@@ -131,7 +131,7 @@ After training we will repeat the Perturbing the Image section to see if the adv
 * Number of iterations: 7, 20
 * Noise: 0.25, 0.5, 1
 
-### CIFAR10/100 L2
+### CIFAR10 L2
 
 * Models: CNN, NFT
 * Epsilon: 0.25, 0.5, 0.75, 1, 2, 4, 8
