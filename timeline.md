@@ -1,6 +1,6 @@
 ## Task List
 - [x] Train a naive surrogate (match img to emb) for MNIST
-    - Accuracy drop to 35% for eps 0.6
+    - Accuracy drop to 33% for eps 0.6
 - [x] Train a real surrogate (match directional derivatives) (perturbing imgs) for MNIST
     - Accuracy drop to 50% for eps 0.6
 - [x] Train a real surrogate (match directional derivatives) (perturbing inrs) for MNIST
