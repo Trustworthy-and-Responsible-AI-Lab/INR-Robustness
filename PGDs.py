@@ -65,6 +65,60 @@ def PGD( \
         x_adv = torch.clamp(x_adv, minimum, maximum)
     return x_adv
 
+# with surrogate
+def PGD( \
+    x, preds, loss_fn, y=None, model=None, surrogate=None, \
+    eps=None, steps=3, gamma=None, norm='linf', \
+    randinit=False, cuda=False, cnn=False, **kwargs):
+
+    # convert to cuda...
+    x_adv = x.clone()
+    if cuda: x_adv = x_adv.cuda()
+
+    # create an adv. example w. random init
+    if randinit:
+        x_rand = torch.rand(x_adv.shape)
+        if cuda: x_rand = x_rand.cuda()
+        std = kwargs.get('std', 2.0)
+        mean = kwargs.get('mean', 1.0)
+        x_adv += (std * x_rand - mean) * eps
+    x_adv = Variable(x_adv, requires_grad=True)
+
+    # run steps
+    for t in range(steps):
+        out_adv_branch = model.forward(x_adv.view(x.shape[0]))   # use the main branch
+        if cnn:
+            loss_adv = loss_fn(out_adv_branch, y)
+        else:
+            # loss_adv = loss_fn(out_adv_branch[-1], y)
+            loss_adv = loss_fn(out_adv_branch, y)
+        grad = torch.autograd.grad(loss_adv, x_adv, only_inputs=True)[0]
+
+        # : compute based on the norm
+        if 'linf' == norm:
+            x_adv.data.add_(gamma * torch.sign(grad.data))
+            _linfball_projection(x, eps, x_adv, in_place=True)
+
+        elif 'l2' == norm:
+            x_add = grad.data / grad.data.view(x_adv.shape[0], -1)\
+                        .norm(2, dim=-1).view(x_adv.shape[0], 1, 1, 1)
+            x_adv.data.add_(gamma * x_add)
+            x_adv = _l2_projection(x, eps, x_adv)
+
+        elif 'l1' == norm:
+            x_add = grad.data / grad.data.view(x_adv.shape[0], -1)\
+                        .norm(1, dim=-1).view(x_adv.shape[0], 1, 1, 1)
+            x_adv.data.add_(gamma * x_add)
+            x_adv = _l1_projection(x, eps, x_adv)
+
+        else:
+            assert False, ('Error: undefined norm for the attack - {}'.format(norm))
+
+        minimum = kwargs.get('minimum', -1)
+        maximum = kwargs.get('maximum', 1)
+        x_adv = torch.clamp(x_adv, minimum, maximum)
+    return x_adv
+
 def PGD_wsfeat( \
     x:WeightSpaceFeatures, preds, loss_fn, y=None, model=None, \
     eps=None, steps=3, gamma=None, norm='linf', \

@@ -3,8 +3,8 @@
     - Accuracy drop to 35% for eps 0.6
 - [x] Train a real surrogate (match directional derivatives) (perturbing imgs) for MNIST
     - Accuracy drop to 50% for eps 0.6
-- [ ] Train a real surrogate (match directional derivatives) (perturbing inrs) for MNIST
-    - ??
+- [x] Train a real surrogate (match directional derivatives) (perturbing inrs) for MNIST
+    - Accuracy drop to 50% for eps 0.6
 - [ ] Train a naive surrogate (match img to emb) for CIFAR-10
     - ??
 - [ ] Train a real surrogate (match directional derivatives) (method unknown) for CIFAR-10

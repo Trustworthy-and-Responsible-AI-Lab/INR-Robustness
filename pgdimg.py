@@ -469,6 +469,16 @@ def BatchClassifier(img_tensor, nfnet, clf):
     pred = clf(img_emb)
     pred = torch.argmax(pred, dim=-1)
     return pred
+
+class BatchClassifierModel():
+    def __init__(self, nfnet, clf):
+        self.nfnet = nfnet
+        self.clf = clf
+
+    def forward(self, x):
+        img_emb = get_img_emb_batched(x, self.nfnet)
+        pred = self.clf(img_emb)
+        return pred
     
 # path to inr2array model
 inr2arrayPath = "outputs/2024-01-24/05-34-24/"
@@ -502,7 +512,7 @@ clf.eval()
 
 # load the surrogate
 surrogate = MLP(in_features=28 * 28, out_features=16 * 256, hidden_features=512, hidden_layers=3).cuda()
-surrogate.load_state_dict(torch.load("surrogate.pt"))
+surrogate.load_state_dict(torch.load("./models/new_surrogate_epoch_100.pt"))
 
 sirenClf = SirenClassifier(nfnet, clf)
 imgClf = ImageClassifier(sirenClf)
@@ -511,29 +521,30 @@ surrogateClf = SurrogateClassifier(surrogate, clf)
 correct = 0
 total = 0
 for inrs, imgs, labels in testloader:
+    batch_size = 4
     imgs = imgs.to("cuda").view(-1, 28 * 28)
     labels = labels.to("cuda")
-    adv_imgs = PGD(x=imgs,preds=None, y=labels, model=surrogateClf, loss_fn=nn.CrossEntropyLoss(), eps=0.6, gamma=4 * 0.6/20, steps=20, randinit=False, cuda=True).to("cuda")
+    adv_imgs = PGD(x=imgs,preds=None, y=labels, model=surrogateClf, loss_fn=nn.CrossEntropyLoss(), eps=0.6, gamma=20 * 0.6/20, steps=20, randinit=False, cuda=True).to("cuda")
     
     # check the linf norm of the adversarial perturbation
     print(f'Linf norm of perturbation: {torch.max(torch.abs(adv_imgs - imgs))}')
 
-    adv_imgs = adv_imgs.view(4, 1, 28, 28).detach()
+    adv_imgs = adv_imgs.view(batch_size, 1, 28, 28).detach()
 
     
     # real_logits = imgClf.forward(imgs.view(4,1,28,28))
-    real_logits = BatchClassifier(imgs.view(4, 1, 28, 28), nfnet, clf)
+    real_logits = BatchClassifier(imgs.view(batch_size, 1, 28, 28), nfnet, clf)
 
     # surr_logits = surrogateClf(adv_imgs.view(4, 28 * 28))
-    real_logits_adv = BatchClassifier(adv_imgs.view(4, 1, 28, 28), nfnet, clf)
+    real_logits_adv = BatchClassifier(adv_imgs.view(batch_size, 1, 28, 28), nfnet, clf)
 
     # pred_real = torch.argmax(real_logits, dim=1)
     pred_real = real_logits_adv
     # pred_surr = torch.argmax(surr_logits, dim=1)
 
     if total % 8 == 0:
-        fig, ax = plt.subplots(2, 4)
-        for i in range(4):
+        fig, ax = plt.subplots(2, batch_size)
+        for i in range(batch_size):
             ax[0][i].imshow(imgs[i].view(28, 28).cpu().detach().numpy(), cmap='gray')
             ax[1][i].imshow(adv_imgs[i].view(28, 28).cpu().detach().numpy(), cmap='gray')
             ax[0][i].title.set_text(f'Label: {labels[i]}')
