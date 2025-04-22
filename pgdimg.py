@@ -512,7 +512,7 @@ clf.eval()
 
 # load the surrogate
 surrogate = MLP(in_features=28 * 28, out_features=16 * 256, hidden_features=512, hidden_layers=3).cuda()
-surrogate.load_state_dict(torch.load("./models/new_surrogate_epoch_100.pt"))
+surrogate.load_state_dict(torch.load("./surrogate.pt"))
 
 sirenClf = SirenClassifier(nfnet, clf)
 imgClf = ImageClassifier(sirenClf)

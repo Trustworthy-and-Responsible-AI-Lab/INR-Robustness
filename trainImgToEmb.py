@@ -24,11 +24,18 @@ class MLP(nn.Module):
     def forward(self, x):
         return self.net(x)
 
-# path to inr2array model
-inr2arrayPath = "outputs/2024-01-24/05-34-24/"
 
-# path to classifier
-clfPath = "outputs/2024-02-11/19-06-09/"
+# mnist
+# inr2arrayPath = "outputs/2024-01-24/05-34-24/"
+# clfPath = "outputs/2024-02-11/19-06-09/"
+
+# #fashionmnist
+# inr2arrayPath = "outputs/2024-02-11/22-08-04/"
+# clfPath = "outputs/2024-02-13/00-09-32/"
+
+# cifar10
+inr2arrayPath = "outputs/2024-02-14/16-40-58/"
+clfPath = "outputs/2024-03-13/18-49-49/"
 
 # load the config file
 cfg = OmegaConf.load(inr2arrayPath + ".hydra/config.yaml")
@@ -54,13 +61,13 @@ clf.eval()
 lr = 1e-5
 epochs = 10
 
-surrogate = MLP(in_features=28 * 28, out_features=16 * 256, hidden_features=512, hidden_layers=3).cuda()
+surrogate = MLP(in_features=32 * 32 * 3, out_features=16 * 256, hidden_features=512, hidden_layers=3).cuda()
 optim = torch.optim.Adam(surrogate.parameters(), lr=lr)
 
 for epoch in tqdm(range(epochs)):
     surrogate.train()
     epoch_loss = 0
-    for inrs, imgs, labels in trainloader:
+    for inrs, imgs, labels in tqdm(trainloader):
         imgs = imgs.view(imgs.shape[0], -1).to("cuda")
         params = WeightSpaceFeatures(*inrs).to("cuda")
         with torch.no_grad():
@@ -98,5 +105,5 @@ for epoch in tqdm(range(epochs)):
 
     print(f"Epoch {epoch + 1}/{epochs}, Validation Loss: {val_loss:.4f}, Classification Error: {class_error:.4f}")
 
-torch.save(surrogate.state_dict(), "surrogate.pt")
+torch.save(surrogate.state_dict(), "cifar10_surrogate.pt")
 

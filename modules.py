@@ -26,7 +26,7 @@ class BatchLinear(nn.Linear, MetaModule):
 
 
 class Sine(nn.Module):
-    def __init(self):
+    def __init__(self):
         super().__init__()
 
     def forward(self, input):
