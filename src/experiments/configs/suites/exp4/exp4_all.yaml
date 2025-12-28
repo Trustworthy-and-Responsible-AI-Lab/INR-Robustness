@@ -1,0 +1,84 @@
+# Experiment Suite 4: Attack Space Comparison
+# Compare image-space vs INR-space vs embedding-space attacks
+
+suite_name: exp4
+description: "Compare image-space vs INR-space vs embedding-space attacks"
+
+# Shared configuration
+defaults:
+  base_path: /mnt/data0/jayoung/INR-Robustness
+  output_dir: /home/user/jayoung/INR-Robustness/src/results
+
+# Models that support different attack spaces
+# NFT: supports all 3 spaces (image, INR, embedding)
+# NFN: supports image + INR
+models:
+  # - nft
+  # - nfn
+  - scalegmn
+  # - dws
+
+datasets:
+  - mnist
+  - fashion
+  # - cifar
+
+# Default INR config
+inr_config:
+  depth: 1
+  width: 32
+  scale: 30
+  augment_count: 1
+  training_steps: 5000
+
+# Compare attacks across different spaces with matched epsilon budgets
+attacks:
+
+  # INR-space PGD with image-constrained optimization
+  # - attack_space: inr
+  #   attack_type: i2i-naive
+  #   params:
+  #     eps: null # defualt 
+  #     steps: 20
+  #     proj_mode: icop  # Image-constrained optimization projection
+
+  # INR-space PGD with image-constrained optimization
+  - attack_space: inr
+    attack_type: i2i-fd
+    params:
+      eps: null # defualt 
+      steps: 20
+      proj_mode: icop  # Image-constrained optimization projection
+
+  # INR-space PGD with image-constrained optimization
+  # - attack_space: inr
+  #   attack_type: iei-hypernet
+  #   params:
+  #     eps: None # defualt 
+  #     steps: 20
+  #     proj_mode: icop  # Image-constrained optimization projection
+
+  # Embedding-space PGD (NFT only)
+  # Note: This attack is only applicable to NFT
+  # The suite runner will need to skip this for NFN
+  # - attack_space: embedding
+  #   attack_type: pgd
+  #   params:
+  #     eps: 1.0  # Different scale for embedding space
+  #     steps: 20
+
+# Execution settings
+execution:
+  resume: true
+  parallel_models: 2
+  parallel_attacks: 1
+
+# Results settings
+results:
+  csv_name: exp4_attack_space_results.csv
+  checkpoint_name: exp4_attack_space_progress.json
+
+# Notes:
+# - Embedding-space PGD will only run for NFT (has embedding encoder)
+# - INR-space attacks use ICOP projection to maintain image-space perturbation bounds
+# - Results will show relative effectiveness across different attack surfaces
