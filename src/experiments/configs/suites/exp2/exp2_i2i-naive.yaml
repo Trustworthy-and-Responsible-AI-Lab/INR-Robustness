@@ -131,4 +131,4 @@ execution:
 # Results settings
 results:
   csv_name: exp2_inr_ablation_results_i2i-naive.csv
-  checkpoint_name: exp2_inr_ablation_results_i2i-naive.json
+  progress: exp2_inr_ablation_results_i2i-naive.json

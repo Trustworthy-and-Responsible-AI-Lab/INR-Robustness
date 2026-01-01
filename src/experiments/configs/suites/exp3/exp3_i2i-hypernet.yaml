@@ -92,4 +92,4 @@ execution:
 # Results settings
 results:
   csv_name: exp3_attack_ablation_i2i-hypernet.csv
-  checkpoint_name: exp3_attack_ablation_progress_i2i-hypernet.json
+  progress: exp3_attack_ablation_progress_i2i-hypernet.json

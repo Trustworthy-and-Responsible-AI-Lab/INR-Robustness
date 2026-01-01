@@ -89,4 +89,4 @@ execution:
 # Results settings
 results:
   csv_name: exp1_dws.csv
-  checkpoint_name: exp1_progress_dws.json
+  progress: exp1_progress_dws.json

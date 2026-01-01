@@ -14,8 +14,6 @@ models:
 
 datasets:
   - mnist
-  - cifar
-  - fashion
 
 extra_aug: 
   - 2
@@ -82,5 +80,5 @@ execution:
 
 # Results settings
 results:
-  csv_name: exp2_num_inrs_nfn_results.csv
-  checkpoint_name: exp2_num_inrs_nfn_results.json
+  csv_name: exp2_num_inrs_results.csv
+  progress: exp2_num_inrs_nfn_results_mnist.json

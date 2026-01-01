@@ -92,4 +92,4 @@ execution:
 # Results settings
 results:
   csv_name: exp3_attack_ablation_transfer.csv
-  checkpoint_name: exp3_attack_ablation_progress_transfer.json
+  progress: exp3_attack_ablation_progress_transfer.json

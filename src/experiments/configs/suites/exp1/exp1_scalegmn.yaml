@@ -93,4 +93,4 @@ execution:
 # Results settings
 results:
   csv_name: exp1_scalegmn.csv
-  checkpoint_name: exp1_progress_scalegmn.json
+  progress: exp1_progress_scalegmn.json

@@ -85,5 +85,5 @@ execution:
 
 # Results settings
 results:
-  csv_name: exp2_extra_aug_results.csv
-  checkpoint_name: exp2_extra_aug_results.json
+  csv_name: exp2_num_inrs_results.csv
+  progress: exp2_num_inrs_results.json

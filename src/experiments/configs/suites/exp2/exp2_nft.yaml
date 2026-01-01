@@ -131,4 +131,4 @@ execution:
 # Results settings
 results:
   csv_name: exp2_inr_ablation_results_nft.csv
-  checkpoint_name: exp2_inr_ablation_results_nft.json
+  progress: exp2_inr_ablation_results_nft.json

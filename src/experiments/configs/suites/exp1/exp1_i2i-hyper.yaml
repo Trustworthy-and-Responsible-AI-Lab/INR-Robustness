@@ -92,4 +92,4 @@ execution:
 # Results settings
 results:
   csv_name: exp1_i2i-hyper.csv
-  checkpoint_name: exp1_progress_i2i-hyper.json
+  progress: exp1_progress_i2i-hyper.json

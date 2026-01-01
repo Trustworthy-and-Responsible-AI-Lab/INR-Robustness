@@ -10,12 +10,10 @@ defaults:
   output_dir: /home/user/jayoung/INR-Robustness/src/results
 
 models:
-  - dws
+  - nft
 
 datasets:
   - mnist
-  - cifar
-  - fashion
 
 extra_aug: 
   - 2
@@ -57,22 +55,22 @@ attacks:
       alpha: 0.0001
       epochs: 100
 
-  # - attack_space: image
-  #   attack_type: i2e-naive
-  #   params:
-  #     lr: 5.0e-05
-  #     lam_emb: 1.0
-  #     epochs: 100
+  - attack_space: image
+    attack_type: i2e-naive
+    params:
+      lr: 5.0e-05
+      lam_emb: 1.0
+      epochs: 100
 
-  # - attack_space: image
-  #   attack_type: i2e-fd
-  #   params:
-  #     lr: 5.0e-05
-  #     lam_emb: 1.0
-  #     lam_der: 0.001
-  #     lam_cls: 0.1
-  #     alpha: 0.0001
-  #     epochs: 100
+  - attack_space: image
+    attack_type: i2e-fd
+    params:
+      lr: 5.0e-05
+      lam_emb: 1.0
+      lam_der: 0.001
+      lam_cls: 0.1
+      alpha: 0.0001
+      epochs: 100
 
 # Execution settings
 execution:
@@ -82,5 +80,5 @@ execution:
 
 # Results settings
 results:
-  csv_name: exp2_num_inrs_dws_results.csv
-  checkpoint_name: exp2_num_inrs_dws_results.json
+  csv_name: exp2_num_inrs_results.csv
+  progress: exp2_num_inrs_nft_results_mnist.json

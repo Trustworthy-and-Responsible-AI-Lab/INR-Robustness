@@ -130,7 +130,7 @@ class ExperimentConfig:
 
 
 class ProgressTracker:
-    """Track experiment progress with JSON checkpoints.
+    """Track experiment progress with JSON progress files.
 
     Supports:
     - Marking experiments as started/completed/failed
@@ -138,19 +138,19 @@ class ProgressTracker:
     - Status queries
     """
 
-    def __init__(self, checkpoint_file: str):
+    def __init__(self, progress_file: str):
         """Initialize progress tracker.
 
         Args:
-            checkpoint_file: Path to JSON checkpoint file
+            progress_file: Path to JSON progress file
         """
-        self.checkpoint_file = checkpoint_file
-        self.progress = self._load_checkpoint()
+        self.progress_file = progress_file
+        self.progress = self._load_progress()
 
-    def _load_checkpoint(self) -> Dict[str, Any]:
-        """Load checkpoint from file."""
-        if os.path.exists(self.checkpoint_file):
-            with open(self.checkpoint_file, 'r') as f:
+    def _load_progress(self) -> Dict[str, Any]:
+        """Load progress from file."""
+        if os.path.exists(self.progress_file):
+            with open(self.progress_file, 'r') as f:
                 return json.load(f)
         return {
             "experiments": {},  # exp_id -> {status, result, timestamp}
@@ -158,12 +158,12 @@ class ProgressTracker:
             "last_updated": datetime.now().isoformat(),
         }
 
-    def _save_checkpoint(self):
-        """Save checkpoint to file."""
+    def _save_progress(self):
+        """Save progress to file."""
         self.progress["last_updated"] = datetime.now().isoformat()
 
-        os.makedirs(os.path.dirname(self.checkpoint_file), exist_ok=True)
-        with open(self.checkpoint_file, 'w') as f:
+        os.makedirs(os.path.dirname(self.progress_file), exist_ok=True)
+        with open(self.progress_file, 'w') as f:
             json.dump(self.progress, f, indent=2)
 
     def mark_started(self, exp_id: str):
@@ -173,7 +173,7 @@ class ProgressTracker:
             "started_at": datetime.now().isoformat(),
             "result": None,
         }
-        self._save_checkpoint()
+        self._save_progress()
 
     def mark_completed(self, exp_id: str, result: Dict[str, Any]):
         """Mark experiment as completed with result."""
@@ -183,7 +183,7 @@ class ProgressTracker:
             "completed_at": datetime.now().isoformat(),
             "result": result,
         }
-        self._save_checkpoint()
+        self._save_progress()
 
     def mark_failed(self, exp_id: str, error_msg: str):
         """Mark experiment as failed."""
@@ -193,7 +193,7 @@ class ProgressTracker:
             "failed_at": datetime.now().isoformat(),
             "error_msg": error_msg,
         }
-        self._save_checkpoint()
+        self._save_progress()
 
     def get_status(self, exp_id: str) -> Optional[str]:
         """Get status of experiment.
@@ -264,14 +264,14 @@ class ExperimentSuite:
         # Results and checkpoint paths
         results_config = self.config.get("results", {})
         csv_name = results_config.get("csv_name", f"{self.suite_name}_results.csv")
-        checkpoint_name = results_config.get("checkpoint_name", f"{self.suite_name}_progress.json")
+        progress_name = results_config.get("progress", f"{self.suite_name}_progress.json")
 
         self.results_db_path = os.path.join(output_dir, csv_name)
-        self.checkpoint_path = os.path.join(output_dir, ".checkpoints", checkpoint_name)
+        self.progress_path = os.path.join(output_dir, "progress", progress_name)
 
         # Initialize components
         self.results_collector = ResultsCollector(self.results_db_path)
-        self.progress_tracker = ProgressTracker(self.checkpoint_path)
+        self.progress_tracker = ProgressTracker(self.progress_path)
         self.inr_manager = INRConfigManager(self.base_path)
 
         # Initialize WandbManager for experiment tracking
@@ -853,7 +853,7 @@ class ExperimentSuite:
         print(f"Total experiments: {len(self.experiments)}")
         print(f"Output directory: {self.output_dir}")
         print(f"Results CSV: {self.results_db_path}")
-        print(f"Checkpoint: {self.checkpoint_path}")
+        print(f"Progress: {self.progress_path}")
 
         # Group by configuration
         by_dataset = {}

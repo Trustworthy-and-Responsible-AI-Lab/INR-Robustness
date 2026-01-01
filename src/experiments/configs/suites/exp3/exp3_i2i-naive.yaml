@@ -89,4 +89,4 @@ execution:
 # Results settings
 results:
   csv_name: exp3_attack_ablation_i2i-naive.csv
-  checkpoint_name: exp3_attack_ablation_progress_i2i-naive.json
+  progress: exp3_attack_ablation_progress_i2i-naive.json

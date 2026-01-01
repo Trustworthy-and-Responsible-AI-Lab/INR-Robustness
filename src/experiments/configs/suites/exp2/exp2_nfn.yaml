@@ -113,4 +113,4 @@ execution:
 # Results settings
 results:
   csv_name: exp2_inr_ablation_results_nfn.csv
-  checkpoint_name: exp2_inr_ablation_results_nfn.json
+  progress: exp2_inr_ablation_results_nfn.json

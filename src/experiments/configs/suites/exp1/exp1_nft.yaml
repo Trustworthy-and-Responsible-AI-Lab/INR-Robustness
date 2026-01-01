@@ -93,4 +93,4 @@ execution:
 # Results settings
 results:
   csv_name: exp1_nft.csv
-  checkpoint_name: exp1_progress_nft.json
+  progress: exp1_progress_nft.json

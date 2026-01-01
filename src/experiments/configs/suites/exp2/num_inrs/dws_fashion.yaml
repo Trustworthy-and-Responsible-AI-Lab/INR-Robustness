@@ -10,11 +10,9 @@ defaults:
   output_dir: /home/user/jayoung/INR-Robustness/src/results
 
 models:
-  - scalegmn
+  - dws
 
 datasets:
-  - mnist
-  - cifar
   - fashion
 
 extra_aug: 
@@ -82,5 +80,5 @@ execution:
 
 # Results settings
 results:
-  csv_name: exp2_num_inrs_scalegmn_results.csv
-  checkpoint_name: exp2_num_inrs_scalegmn_results.json
+  csv_name: exp2_num_inrs_results.csv
+  progress: exp2_num_inrs_dws_results_fashion.json

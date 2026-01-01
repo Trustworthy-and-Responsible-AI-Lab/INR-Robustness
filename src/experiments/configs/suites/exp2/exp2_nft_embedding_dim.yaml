@@ -88,4 +88,4 @@ execution:
 # Results settings
 results:
   csv_name: exp2_embedding_dim_results_nft.csv
-  checkpoint_name: exp2_embedding_dim_results_nft.json
+  progress: exp2_embedding_dim_results_nft.json

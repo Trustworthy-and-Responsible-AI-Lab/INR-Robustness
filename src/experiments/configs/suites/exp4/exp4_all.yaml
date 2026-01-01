@@ -76,7 +76,7 @@ execution:
 # Results settings
 results:
   csv_name: exp4_attack_space_results.csv
-  checkpoint_name: exp4_attack_space_progress.json
+  progress: exp4_attack_space_progress.json
 
 # Notes:
 # - Embedding-space PGD will only run for NFT (has embedding encoder)

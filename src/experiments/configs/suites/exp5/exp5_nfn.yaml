@@ -250,7 +250,7 @@ execution:
 # =============================================================================
 results:
   csv_name: exp5_defense_results.csv
-  checkpoint_name: exp5_defense_progress.json
+  progress: exp5_defense_progress.json
   generate_plots: true
   plot_types:
     - clean_vs_robust_tradeoff     # Clean accuracy vs robust accuracy
