@@ -54,18 +54,18 @@ class INRConfig:
 
         Returns:
             Path to INR directory following structure:
-            {base_path}/siren-from-me/ablation_siren/
+            {base_path}/sirens/ablation_siren/
                 depth{depth}_width{width}_scale{scale}/{dataset}/
         """
         # Check if using default config (no ablation)
         if self.depth == 1 and self.width == 32 and self.scale == 30:
             # Use standard siren path for default config
-            siren_root = os.path.join(base_path, "siren-from-me", f"siren_{dataset}_wts")
+            siren_root = os.path.join(base_path, "sirens", f"siren_{dataset}_wts")
         else:
             # Use ablation path for non-default configs
             config_dir = f"depth{self.depth}_width{self.width}_scale{self.scale}"
             siren_root = os.path.join(
-                base_path, "siren-from-me", "ablation_siren", config_dir, dataset
+                base_path, "sirens", "ablation_siren", config_dir, dataset
             )
 
         return siren_root

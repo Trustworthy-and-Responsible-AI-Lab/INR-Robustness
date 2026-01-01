@@ -45,7 +45,8 @@ attacks:
     attack_type: i2i-naive
     params:
       lr: 5.0e-05
-      lam_inr: 1.0 # instead of lam_emb
+      lam_inr: 100.0 # instead of lam_emb
+      lam_cls: 1.0 # instead of lam_emb
       epochs: 100
 
   - attack_space: image
@@ -59,12 +60,12 @@ attacks:
       epochs: 100
 
 
-  - attack_space: image
-    attack_type: i2e-naive
-    params:
-      lr: 5.0e-05
-      lam_emb: 1.0
-      epochs: 100
+  # - attack_space: image
+  #   attack_type: i2e-naive
+  #   params:
+  #     lr: 5.0e-05
+  #     lam_emb: 1.0
+  #     epochs: 100
 
 
   - attack_space: image

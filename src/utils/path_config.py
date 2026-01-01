@@ -325,10 +325,10 @@ class PathConfig:
             if inr_subdir:
                 base_dir = os.path.join(base_dir, inr_subdir)
 
-        if latent_dim is not None:
+        if latent_dim is not None and latent_dim != 256:
             base_dir = os.path.join(base_dir, f"latent_dim_{latent_dim}")
 
-        if extra_aug is not None:
+        if extra_aug is not None and extra_aug != 0:
             base_dir = os.path.join(base_dir, f"extra_aug_{extra_aug}")
 
         return base_dir
@@ -483,9 +483,9 @@ class PathConfig:
         if inr_config is not None:
             return self._get_siren_dir_from_inr_config(dataset, inr_config)
 
-        # Default path structure (siren-from-me is the canonical location)
+        # Default path structure (sirens is the canonical location)
         return os.path.join(
-            self.base_path, "siren-from-me",
+            self.base_path, "sirens",
             f"siren_{dataset}_wts"
         )
 
@@ -522,14 +522,14 @@ class PathConfig:
         if depth == 1 and width == 32 and scale == 30:
             # Use standard siren path for default config
             return os.path.join(
-                self.base_path, "siren-from-me",
+                self.base_path, "sirens",
                 f"siren_{dataset}_wts"
             )
         else:
             # Use ablation path for non-default configs
             config_dir = f"depth{depth}_width{width}_scale{scale}"
             return os.path.join(
-                self.base_path, "siren-from-me", "ablation_siren",
+                self.base_path, "sirens", "ablation_siren",
                 config_dir, dataset
             )
 

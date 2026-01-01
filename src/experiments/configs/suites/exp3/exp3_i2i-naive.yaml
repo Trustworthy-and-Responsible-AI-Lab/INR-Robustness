@@ -37,7 +37,6 @@ attack_ablations:
     attack_type: i2i-naive
     param_sweep:
       steps: [5, 10, 20, 30]
-      proj_mode: [icop]
 
   # 3.2: Different norms (for INR-space PGD)
   # Note: This would require extending the PGD implementation
@@ -48,7 +47,6 @@ attack_ablations:
     param_sweep:
       norm: [l2, linf, l1]  # l1 would require implementation
       steps: [20]
-      proj_mode: [icop]
 
   # 3.3: Perturbation bounds (epsilon scaling)
   - name: epsilon_ablation
@@ -57,7 +55,6 @@ attack_ablations:
     param_sweep:
       eps: [0.003, 0.03, 0.06]  # ~1/255, 8/255, 16/255 scaled
       steps: [20]
-      proj_mode: [icop]
 
   # 3.4: FD surrogate hyperparameters (i2e-fd)
   # - name: fd_hyperparams

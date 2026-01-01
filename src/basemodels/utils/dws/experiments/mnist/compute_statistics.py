@@ -38,11 +38,11 @@ if __name__ == "__main__":
     parser.add_argument("--extra_augs", type=int, default=4, help="number of extra augmentation examples")
     args = parser.parse_args()
 
-    save_path = f"/mnt/data0/jayoung/INR-Robustness/siren-from-me/siren_{args.dataset_name}_wts"
+    save_path = f"/mnt/data0/jayoung/INR-Robustness/sirens/siren_{args.dataset_name}_wts"
     if args.extra_augs > 0:
-        data_path = f"/mnt/data0/jayoung/INR-Robustness/siren-from-me/siren_{args.dataset_name}_wts/splits_extra_aug_{args.extra_augs}.json"
+        data_path = f"/mnt/data0/jayoung/INR-Robustness/sirens/siren_{args.dataset_name}_wts/splits_extra_aug_{args.extra_augs}.json"
     else:
-        data_path = f"/mnt/data0/jayoung/INR-Robustness/siren-from-me/siren_{args.dataset_name}_wts/splits.json"
+        data_path = f"/mnt/data0/jayoung/INR-Robustness/sirens/siren_{args.dataset_name}_wts/splits.json"
     # save_path = f"/mnt/data0/jayoung/INR-Robustness/siren-from-dws/mnist-inrs"
     # data_path = f"/mnt/data0/jayoung/INR-Robustness/siren-from-dws/mnist-inrs/mnist_splits.json"
 

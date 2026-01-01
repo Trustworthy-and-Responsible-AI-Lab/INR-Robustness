@@ -144,7 +144,7 @@ def main(
 
     # Build paths - use siren_path if provided, otherwise use default
     if siren_path is None:
-        siren_path = os.path.join(base_path, f"siren-from-me/siren_{dataset_name}_wts")
+        siren_path = os.path.join(base_path, f"sirens/siren_{dataset_name}_wts")
     path = os.path.join(siren_path, "splits.json")
     statistics_path = os.path.join(siren_path, "statistics.pth")
 

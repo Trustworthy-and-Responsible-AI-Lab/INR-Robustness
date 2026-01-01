@@ -84,12 +84,12 @@ def step(batch,
     pred_embs = surrogate(flat_x)                       # (B, E)
     
     loss_emb = (pred_embs - flat_embs).pow(2).mean()
-    loss = lam_emb * loss_emb  + lam_cls * loss_cls
-
 
     y_pred = victim.clf(pred_embs.view(batch_size, 16, 256))
     loss_cls = celoss(y_pred, labels)
-    
+
+    loss = lam_emb * loss_emb + lam_cls * loss_cls
+
     if if_FD:
         # Weight-space perturbation
         params = WeightSpaceFeatures(*inrs).to(device)
@@ -99,7 +99,7 @@ def step(batch,
         with torch.no_grad():
             perturbed_embs = victim.nfnet.encode(perturbed_params).view(batch_size, -1)  # h'
             perturbed_imgs_recon = builder.build_img_from_wts_and_bs((perturbed_params.weights, perturbed_params.biases))
-            x_p = torch.permute(perturbed_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0
+            x_p = torch.permute(perturbed_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0 # x'
 
         delta_x = ((x_p - imgs)/alpha).detach()                        # (B,C,H,W)
         delta_emb = ((perturbed_embs - flat_embs) / alpha).detach()   # (B, E) 
@@ -115,7 +115,7 @@ def step(batch,
     metrics = {
         "loss/total": float(loss.item()),
         "loss/emb": float(loss_emb.item()),
-        "loss/cls": float(loss_cls.item()) if if_FD else 0.0,
+        "loss/cls": float(loss_cls.item()),
         "loss/der": float(loss_der.item()) if if_FD else 0.0,
         "acc/batch": float((y_pred.argmax(dim=1) == labels).float().mean().item()),
     }

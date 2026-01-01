@@ -685,9 +685,9 @@ class ExperimentSuite:
             lam_inr = attack_params.get("lam_inr", 100.0)
             lam_der = attack_params.get("lam_der", 0.1 if attack_type == 'i2i-fd' else 0.001)
             lam_cls = attack_params.get("lam_cls", 0.1)
-            lam_recon = attack_params.get("lam_recon", 0.1)
+            # lam_recon = attack_params.get("lam_recon", 0.1)
             alpha = attack_params.get("alpha", 0.0001)
-            param_parts = [str(lr), str(lam_emb) if attack_type == 'i2e-fd' else str(lam_inr), str(lam_der), str(lam_cls), str(lam_recon) if attack_type == 'i2i-fd' else "", str(alpha)]
+            param_parts = [str(lr), str(lam_emb) if attack_type == 'i2e-fd' else str(lam_inr), str(lam_der), str(lam_cls) if attack_type == 'i2i-fd' else "", str(alpha)]
 
         elif attack_type in ("i2i-naive", "i2e-naive"):
             lr = attack_params.get("lr", 5e-5)
@@ -695,7 +695,7 @@ class ExperimentSuite:
             lam_cls = attack_params.get("lam_cls", 0.1)
             lam_recon = attack_params.get("lam_recon", 0.1)
 
-            param_parts = [str(lr)] if attack_type == "i2e-naive" else [str(lr), str(lam_inr), str(lam_cls), str(lam_recon)]
+            param_parts = [str(lr)] if attack_type == "i2e-naive" else [str(lr), str(lam_inr), str(lam_cls)]
 
         # Get base checkpoint directory from PathConfig
         ckpt_dir = self.path_config.get_attack_checkpoint_dir(
@@ -703,8 +703,8 @@ class ExperimentSuite:
             dataset=dataset,
             victim_model=victim_model,
             inr_params=inr_params,
-            latent_dim=attack_params.get("latent_dim", None),
-            extra_aug=attack_params.get("extra_aug", None),
+            latent_dim=attack_params.get("latent_dim", 256),
+            extra_aug=attack_params.get("extra_aug", 0),
         )
 
         # Append param-based subdirectory if we have params

@@ -283,7 +283,7 @@ if __name__ == "__main__":
     parser.add_argument("--output_dir", type=str)
     parser.add_argument("--augment", type=str2bool, default=False)
 
-    parser.add_argument("--siren_path", type=str, default="/mnt/data0/jayoung/INR-Robustness/siren-from-me/ablation_siren")
+    parser.add_argument("--siren_path", type=str, default="/mnt/data0/jayoung/INR-Robustness/sirens/ablation_siren")
     parser.add_argument("--siren_prefix", type=str, default="randinit_smaller")
     parser.add_argument("--first_omega_0", type=int, default=30)
     parser.add_argument("--hidden_features", type=int, default=32)

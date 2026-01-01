@@ -114,8 +114,8 @@ if __name__ == "__main__":
         "--extra_aug", type=int, default=4, help="number of extra augmentation examples"
     )
     parser.set_defaults(
-        save_path="/mnt/data0/jayoung/INR-Robustness/siren-from-me",
-        data_path="/mnt/data0/jayoung/INR-Robustness/siren-from-me",
+        save_path="/mnt/data0/jayoung/INR-Robustness/sirens",
+        data_path="/mnt/data0/jayoung/INR-Robustness/sirens",
     )
     
     args = parser.parse_args()

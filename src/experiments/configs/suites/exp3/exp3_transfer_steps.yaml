@@ -38,7 +38,6 @@ attack_ablations:
     attack_type: transfer
     param_sweep:
       steps: [5, 10, 20, 30]
-      proj_mode: [icop]
 
   # # 3.2: Different norms (for INR-space PGD)
   # # Note: This would require extending the PGD implementation

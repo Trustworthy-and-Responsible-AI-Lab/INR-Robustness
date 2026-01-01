@@ -950,7 +950,7 @@ class Attacks:
         if self.custom_siren_path:
             return self.custom_siren_path
         else:
-            return os.path.join(self.base_path, "siren-from-me", f"siren_{self.dataset_name}_wts")
+            return os.path.join(self.base_path, "sirens", f"siren_{self.dataset_name}_wts")
 
     def _get_basemodel_checkpoint_path(self, **kwargs) -> str:
         """Get the expected base model checkpoint path based on victim model and INR config.
@@ -964,7 +964,7 @@ class Attacks:
                 model=self.victim_model,
                 dataset=self.dataset_name,
                 inr_config=self.inr_config,
-                latent_dim=kwargs.get('extra_aug', 256),
+                latent_dim=kwargs.get('latent_dim', 256),
                 extra_aug=kwargs.get('extra_aug', 0),
             )
         elif self.victim_model in ("nfn", "scalegmn", "dws", "mwt"):
@@ -1420,6 +1420,7 @@ class Attacks:
                     dataset_name=self.dataset_name,
                     wandb_manager=self.wandb,
                     victim=victim_wrapped,
+                    base_path=self.base_path,
                     **kwargs,
                     type="FD" if self.attack_type == "i2i-fd" else "Naive"
                 )
@@ -1429,6 +1430,7 @@ class Attacks:
                     surrogate=surrogate,
                     victim=victim_wrapped,
                     type="FD" if self.attack_type == "i2i-fd" else "Naive",
+                    base_path=self.base_path,
                     **kwargs
                 )
                 self.wandb.log({
@@ -1984,7 +1986,7 @@ class Attacks:
         if self.custom_siren_path and dataset_name == self.dataset_name:
             siren_path = self.custom_siren_path
         else:
-            siren_path = os.path.join(self.base_path, "siren-from-me", f"siren_{dataset_name}_wts")
+            siren_path = os.path.join(self.base_path, "sirens", f"siren_{dataset_name}_wts")
         if inr_adv_prefix is None:
             inr_adv_prefix = "inr_adv"
 
@@ -3090,7 +3092,7 @@ def main():
     parser.add_argument("--logging", type=bool, default=False)
     parser.add_argument("--proj_mode", type=str, default="icop", help="icop | image_linf | weight_linf (default: icop)")
     parser.add_argument("--lr", type=float, default=0.00005, help="learning rate")
-    parser.add_argument("--inr_path", type=int, default="siren-from-me/ablation_siren/depth0_width32_scale30/cifar", help="siren path")
+    parser.add_argument("--inr_path", type=int, default="sirens/ablation_siren/depth0_width32_scale30/cifar", help="siren path")
     parser.add_argument("--wandb", action="store_true", help="Enable wandb logging")
     parser.add_argument("--base_path", type=str, default="/mnt/data0/jayoung/INR-Robustness", help="Base path for saving outputs")
 
