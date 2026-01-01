@@ -452,45 +452,40 @@ def _ensure_dws_splits_json(siren_path: str, dataset_name: str, extra_augs: int 
     label_pattern = r"_(\d)s"
     idx_to_path, idx_to_label = {}, {}
 
-    for label_dir in glob.glob(os.path.join(siren_path, f"{prefix}_[0-9]s")):
-        for pth_file in glob.glob(os.path.join(label_dir, "*.pth")):
-            match = re.search(idx_pattern, pth_file)
-            if match:
-                idx = int(match.group(1))
-                idx_to_path[idx] = pth_file
-                label_match = re.search(label_pattern, pth_file)
-                if label_match:
-                    idx_to_label[idx] = int(label_match.group(1))
+    
+    for sp in glob.glob(f"{siren_path}/{prefix}_[0-9]s/*.pth"):
+        idx = int(re.search(idx_pattern, sp).group(1))
+        idx_to_path[idx] = sp
+        label = int(re.search(label_pattern, sp).group(1))
+        idx_to_label[idx] = label
 
-    if not idx_to_path:
-        raise FileNotFoundError(f"No SIREN weight files found in {siren_path}")
+    val_point = 45000 if dataset_name == "cifar" else 55000
+    test_point = 55000 if dataset_name == "cifar" else 60000
 
-    # Define split points based on dataset
-    total_samples = len(idx_to_path)
-    if dataset_name == "cifar":
-        val_point = min(45000, int(total_samples * 0.9))
-        test_point = min(50000, int(total_samples * 0.95))
-    else:  # mnist, fashion
-        val_point = min(55000, int(total_samples * 0.9))
-        test_point = min(60000, int(total_samples * 0.95))
-
-    # Build splits
-    sorted_indices = sorted(idx_to_path.keys())
-    data_split = {
-        "train": {"path": [], "label": []},
-        "val": {"path": [], "label": []},
-        "test": {"path": [], "label": []}
+    idx = {
+        "train": list(range(val_point)),
+        "val": list(range(val_point, test_point)),
+        "test": list(range(test_point, len(idx_to_path))),
     }
 
-    for i, idx in enumerate(sorted_indices):
-        if i < val_point:
-            split = "train"
-        elif i < test_point:
-            split = "val"
-        else:
-            split = "test"
-        data_split[split]["path"].append(idx_to_path[idx])
-        data_split[split]["label"].append(idx_to_label.get(idx, 0))
+    if extra_augs > 0:
+        current_max_idx = max(idx_to_path.keys()) # 69999 for mnist and fashion, 59999 for cifar
+        for aug_idx in range(extra_augs):
+            for sp in glob.glob(f"{siren_path}/{prefix}_aug{aug_idx}_[0-9]s/*.pth"):
+                curr_idx = int(re.search(idx_pattern, sp).group(1)) + current_max_idx * (aug_idx+1)
+                idx_to_path[curr_idx] = sp
+                label = int(re.search(label_pattern, sp).group(1))
+                idx_to_label[curr_idx] = label
+        idx['train'].extend(list(range(current_max_idx, current_max_idx + val_point * extra_augs)))
+
+    data_split={"train": {"path": [], "label": []}, "val": {"path": [], "label": []}, "test": {"path": [], "label": []}}
+    data_split['train']['path'] = [idx_to_path[i] for i in idx['train']]
+    data_split['val']['path'] = [idx_to_path[i] for i in idx['val']]
+    data_split['test']['path'] = [idx_to_path[i] for i in idx['test']]
+    
+    data_split['train']['label'] = [idx_to_label[i] for i in idx['train']]
+    data_split['val']['label'] = [idx_to_label[i] for i in idx['val']]
+    data_split['test']['label'] = [idx_to_label[i] for i in idx['test']]
 
     # Save splits.json
     with open(splits_file, "w") as f:
@@ -519,11 +514,11 @@ def _ensure_dws_statistics(siren_path: str, dataset_name: str, max_samples: int 
     if os.path.exists(statistics_file):
         return  # Already exists
 
-    splits_file = os.path.join(siren_path, "splits.json")
+    splits_file = os.path.join(siren_path, "splits.json" if extra_augs == 0 else f"splits_extra_aug_{extra_augs}.json")
     if not os.path.exists(splits_file):
         raise FileNotFoundError(f"splits.json not found at {siren_path}. Run _ensure_dws_splits_json first.")
 
-    print(f"Generating statistics.pth for {siren_path}...")
+    print(f"Generating statistics for {siren_path}...")
 
     # Load splits.json
     with open(splits_file, "r") as f:
@@ -535,55 +530,21 @@ def _ensure_dws_statistics(siren_path: str, dataset_name: str, max_samples: int 
         raise ValueError(f"No training samples found in {splits_file}")
 
     # Limit number of samples for efficiency
-    sample_paths = train_paths[:max_samples]
+    sample_paths = train_paths
 
     # Collect weights and biases from all samples
-    all_weights = None  # Will be list of lists: all_weights[layer_idx] = [samples...]
-    all_biases = None
+    from basemodels.utils.dws.experiments.data import Batch, INRDataset
+    train_set = INRDataset(path=splits_file, split="train", normalize=False)
+    train_loader = torch.utils.data.DataLoader(
+        dataset=train_set, batch_size=10000, shuffle=True, num_workers=8
+    )
 
-    for i, path in enumerate(sample_paths):
-        if i % 1000 == 0:
-            print(f"  Processing sample {i}/{len(sample_paths)}...")
-        try:
-            state_dict = torch.load(path, map_location="cpu")
-            # Extract weights and biases (permute weights as DWS expects)
-            weights = [v.permute(1, 0).unsqueeze(-1) for k, v in state_dict.items() if "weight" in k]
-            biases = [v.unsqueeze(-1) for k, v in state_dict.items() if "bias" in k]
+    batch: Batch = next(iter(train_loader))
+    weights_mean = [w.mean(0) for w in batch.weights]
+    weights_std = [w.std(0) for w in batch.weights]
+    biases_mean = [w.mean(0) for w in batch.biases]
+    biases_std = [w.std(0) for w in batch.biases]
 
-            if all_weights is None:
-                # Initialize lists for each layer
-                all_weights = [[] for _ in range(len(weights))]
-                all_biases = [[] for _ in range(len(biases))]
-
-            for layer_idx, w in enumerate(weights):
-                all_weights[layer_idx].append(w)
-            for layer_idx, b in enumerate(biases):
-                all_biases[layer_idx].append(b)
-        except Exception as e:
-            print(f"  Warning: Failed to load {path}: {e}")
-            continue
-
-    if all_weights is None:
-        raise ValueError(f"No valid samples found in {splits_file}")
-
-    # Stack and compute statistics for each layer
-    weights_mean = []
-    weights_std = []
-    biases_mean = []
-    biases_std = []
-
-    for layer_idx in range(len(all_weights)):
-        # Stack all samples for this layer: [batch, ...]
-        stacked_w = torch.stack(all_weights[layer_idx], dim=0)
-        stacked_b = torch.stack(all_biases[layer_idx], dim=0)
-
-        # Compute mean and std across batch dimension (dim=0)
-        weights_mean.append(stacked_w.mean(0))
-        weights_std.append(stacked_w.std(0))
-        biases_mean.append(stacked_b.mean(0))
-        biases_std.append(stacked_b.std(0))
-
-    # Create statistics dict
     statistics = {
         "weights": {"mean": weights_mean, "std": weights_std},
         "biases": {"mean": biases_mean, "std": biases_std},

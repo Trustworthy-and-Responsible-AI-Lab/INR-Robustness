@@ -9,11 +9,10 @@ defaults:
   base_path: /mnt/data0/jayoung/INR-Robustness
   output_dir: /home/user/jayoung/INR-Robustness/src/results
 
-# Focus on subset of models (can be extended)
 models:
-  # - dws
-  # - nft
-  # - nfn
+  - dws
+  - nft
+  - nfn
   - scalegmn
 
 datasets:
@@ -47,7 +46,8 @@ attacks:
     attack_type: i2i-naive
     params:
       lr: 5.0e-05
-      lam_inr: 1.0 # instead of lam_emb
+      lam_inr: 100.0 # instead of lam_emb
+      lam_cls: 0.1 # instead of lam_emb
       epochs: 100
 
   - attack_space: image

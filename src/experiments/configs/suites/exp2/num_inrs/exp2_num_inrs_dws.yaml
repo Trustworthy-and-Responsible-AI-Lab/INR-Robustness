@@ -1,44 +1,35 @@
-# Experiment Suite 1: Base Experiment
-# Train all models with default INRs and attack with all methods
+# Experiment Suite 2: INR Ablation Study
+# Study robustness w.r.t. INR configurations (width, depth, frequency scaling)
 
-suite_name: i2i
-description: "Train all models and attack with all methods"
+suite_name: exp2
+description: "Study robustness w.r.t. INR configurations"
 
 # Shared configuration
 defaults:
   base_path: /mnt/data0/jayoung/INR-Robustness
   output_dir: /home/user/jayoung/INR-Robustness/src/results
 
-# Default INR configuration
-inr_config:
-  depth: 1
-  width: 32
-  scale: 30
-  augment_count: 1
-  training_steps: 5000
-
-# Experiment matrix: Cartesian product
-# Total: 5 models × 3 datasets × 6 attacks = 90 experiments
 models:
-  # - dws
-  - nfn
-  # - nft
-  # - scalegmn
+  - dws
 
 datasets:
   - mnist
-  # - fashion
-  # - cifar
+  - cifar
+  - fashion
+
+extra_aug: 
+  - 2
+  - 4
 
 attacks:
   # Image-space attacks
-  # - attack_space: image
-  #   attack_type: gaussian
-  #   params: {}  # Uses defaults
+  - attack_space: image
+    attack_type: gaussian
+    params: {}  # Uses defaults
 
-  # - attack_space: image
-  #   attack_type: transfer
-  #   params: {}
+  - attack_space: image
+    attack_type: transfer
+    params: {}
 
   # - attack_space: image
   #   attack_type: i2i-hypernet
@@ -46,19 +37,20 @@ attacks:
   #     lr: 5.0e-05
   #     kl_weight: 0.1
   #     fw_weight: 100
-  #     epochs: 300
+  #     epochs: 50
 
   - attack_space: image
     attack_type: i2i-naive
     params:
-      lr: 5.0e-04
-      lam_inr: 1.0 # instead of lam_emb
+      lr: 5.0e-05
+      lam_inr: 100.0 # instead of lam_emb
+      lam_cls: 0.1 # instead of lam_emb
       epochs: 100
 
   - attack_space: image
     attack_type: i2i-fd
     params:
-      lr: 5.0e-04
+      lr: 5.0e-05
       lam_inr: 100.0 # instead of lam_emb
       lam_der: 0.1
       lam_cls: 0.1
@@ -82,14 +74,13 @@ attacks:
   #     alpha: 0.0001
   #     epochs: 100
 
-
 # Execution settings
 execution:
-  resume: true           # Resume from checkpoint if exists
-  parallel_models: 4     # Train 4 models in parallel (1 per GPU)
-  parallel_attacks: 1    # Sequential attacks per model
+  resume: true
+  parallel_models: 2
+  parallel_attacks: 1
 
 # Results settings
 results:
-  csv_name: i2i-fd.csv
-  checkpoint_name: i2i-fd.json
+  csv_name: exp2_num_inrs_dws_results.csv
+  checkpoint_name: exp2_num_inrs_dws_results.json
