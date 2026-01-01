@@ -82,7 +82,7 @@ attacks:
   # - attack_space: image
   #   attack_type: i2i-hypernet
   #   params:
-  #     lr: 5.0e-05
+  #     lr: 5.0e-04
   #     kl_weight: 0.1
   #     fw_weight: 100
   #     epochs: 50
@@ -90,7 +90,7 @@ attacks:
   - attack_space: image
     attack_type: i2i-naive
     params:
-      lr: 5.0e-05
+      lr: 5.0e-04
       lam_inr: 100.0 # instead of lam_emb
       lam_cls: 0.1
       epochs: 100

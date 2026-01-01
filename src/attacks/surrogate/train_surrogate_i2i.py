@@ -469,9 +469,9 @@ def main(dataset_name=None,
         split="test",
         split_points=dataset_split_points,
     )
-    trainloader = DataLoader(trainset, batch_size=128, shuffle=True, num_workers=8, drop_last=False)
-    valloader = DataLoader(valset, batch_size=128, shuffle=False, num_workers=8, drop_last=False)
-    testloader = DataLoader(testset, batch_size=128, shuffle=False, num_workers=8, drop_last=False)
+    trainloader = DataLoader(trainset, batch_size=512, shuffle=True, num_workers=8, drop_last=False)
+    valloader = DataLoader(valset, batch_size=512, shuffle=False, num_workers=8, drop_last=False)
+    testloader = DataLoader(testset, batch_size=512, shuffle=False, num_workers=8, drop_last=False)
 
     sample_batch = next(iter(trainloader))
     sample_wsfeat = WeightSpaceFeatures(*sample_batch[0]).to("cpu")
@@ -507,7 +507,7 @@ def main(dataset_name=None,
         print(f"Model will be saved to {exp_ckpt_path}")
 
         builder = BatchedINRBuilder(
-            batch_size=128,
+            batch_size=512,
             sidelen=size,
             hidden_features=inr_hidden_features,
             hidden_layers=inr_hidden_layers,

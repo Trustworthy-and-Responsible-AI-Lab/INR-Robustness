@@ -96,7 +96,7 @@ def main(surrogate=None,
         split="test",
         split_points=dataset_split_points,
     )
-    testloader = DataLoader(testset, batch_size=128, shuffle=False, num_workers=8, drop_last=False)
+    testloader = DataLoader(testset, batch_size=512, shuffle=False, num_workers=8, drop_last=False)
 
     sample_batch = next(iter(testloader))
     sample_wsfeat = WeightSpaceFeatures(*sample_batch[0]).to("cpu")
@@ -155,7 +155,7 @@ def main(surrogate=None,
 
     # For visualization
     builder = BatchedINRBuilder(
-        batch_size=128,
+        batch_size=512,
         sidelen=size,
         hidden_features=inr_hidden_features,
         hidden_layers=inr_hidden_layers,

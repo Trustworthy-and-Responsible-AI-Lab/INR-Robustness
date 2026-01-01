@@ -92,9 +92,9 @@ def main(surrogate=None,
         split="test",
         split_points=dataset_split_points,
     )
-    # trainloader = DataLoader(trainset, batch_size=128, shuffle=False, num_workers=8, drop_last=False)
-    # valloader = DataLoader(valset, batch_size=128, shuffle=False, num_workers=8, drop_last=False)
-    testloader = DataLoader(testset, batch_size=128, shuffle=False, num_workers=8, drop_last=False)
+    # trainloader = DataLoader(trainset, batch_size=256, shuffle=False, num_workers=8, drop_last=False)
+    # valloader = DataLoader(valset, batch_size=256, shuffle=False, num_workers=8, drop_last=False)
+    testloader = DataLoader(testset, batch_size=512, shuffle=False, num_workers=8, drop_last=False)
 
     c_out = 3 if dataset_name == "cifar" else 1
     size = 32 if dataset_name == "cifar" else 28

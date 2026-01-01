@@ -7,7 +7,7 @@ mkdir -p logs
 # CUDA_VISIBLE_DEVICES=$device python src/experiments/suite_runner.py --name suites/exp2/num_inrs/exp2_num_inrs >> logs/exp_num_inrs.log 2>&1 
 
 
-# run in parallel (3 * 4 = 12 experiments)
+# run all in series (3 * 4 = 12 experiments)
 for victim in dws nfn nft scalegmn
 do
     for dataset in cifar fashion mnist
