@@ -1,5 +1,14 @@
 # INR-Robustness
 
+## Environment Setup
+
+Create and activate the conda environment:
+
+```bash
+conda env create -f environment.yml
+conda activate inr
+```
+
 ## How to Run Experiments
 
 ### 1. Download INR Datasets

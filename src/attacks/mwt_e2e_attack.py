@@ -1,10 +1,8 @@
 import os
 
-import hydra
 import torch
 from torch import nn
 from tqdm import tqdm
-from omegaconf import OmegaConf
 from torch.utils.data import default_collate
 import argparse
 from torch.nn.parameter import Parameter

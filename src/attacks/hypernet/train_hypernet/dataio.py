@@ -10,7 +10,7 @@ import scipy.ndimage
 import scipy.special
 import skimage
 import skimage.filters
-import skvideo.io
+# import skvideo.io
 import torch
 from PIL import Image
 from torch.utils.data import Dataset
@@ -444,22 +444,22 @@ class PointCloud(Dataset):
                                                               'normals': torch.from_numpy(normals).float()}
 
 
-class Video(Dataset):
-    def __init__(self, path_to_video):
-        super().__init__()
-        if 'npy' in path_to_video:
-            self.vid = np.load(path_to_video)
-        elif 'mp4' in path_to_video:
-            self.vid = skvideo.io.vread(path_to_video).astype(np.single) / 255.
+# class Video(Dataset):
+#     def __init__(self, path_to_video):
+#         super().__init__()
+#         if 'npy' in path_to_video:
+#             self.vid = np.load(path_to_video)
+#         elif 'mp4' in path_to_video:
+#             self.vid = skvideo.io.vread(path_to_video).astype(np.single) / 255.
 
-        self.shape = self.vid.shape[:-1]
-        self.channels = self.vid.shape[-1]
+#         self.shape = self.vid.shape[:-1]
+#         self.channels = self.vid.shape[-1]
 
-    def __len__(self):
-        return 1
+#     def __len__(self):
+#         return 1
 
-    def __getitem__(self, idx):
-        return self.vid
+#     def __getitem__(self, idx):
+#         return self.vid
 
 
 class Camera(Dataset):

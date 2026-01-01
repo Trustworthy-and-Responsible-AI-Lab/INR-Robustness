@@ -1,0 +1,33 @@
+name: inr
+channels:
+  - pytorch
+  - nvidia
+  - conda-forge
+  - defaults
+dependencies:
+  - python==3.11.14
+  - pytorch-cuda=12.1
+  - pytorch
+  - torchvision
+  - matplotlib
+  - omegaconf
+  - hydra-core
+  - tqdm
+  - scikit-image
+  - scipy
+  - opencv
+  - wandb
+  - einops
+  - pandas
+  - ipykernel
+  - markupsafe
+  - markdown
+  - grpcio
+  - pip:
+    - perceiver_pytorch
+    - torch_geometric
+    - random-fourier-features-pytorch
+    - cmapy
+    - tensorboard
+    - configargparse
+    - scikit-learn
