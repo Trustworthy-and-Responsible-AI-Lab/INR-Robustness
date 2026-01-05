@@ -2,6 +2,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import os
+from typing import Optional
 from torchvision.utils import make_grid, save_image
 # import skimage.measure
 import cv2
@@ -13,6 +14,8 @@ from skimage.metrics import peak_signal_noise_ratio as compare_psnr
 from .dataio import *
 from .diff_operators import *
 from .meta_modules import *
+
+from utils.wandb_manager import WandbManager
 
 def cond_mkdir(path):
     if not os.path.exists(path):
@@ -192,7 +195,10 @@ def write_helmholtz_summary(model, model_input, gt, model_output, writer, total_
         hypernet_activation_summary(model, model_input, gt, model_output, writer, total_steps, prefix)
 
 
-def write_image_summary_small(image_resolution, mask, model, model_input, gt, model_output, writer, total_steps, prefix='train_'):
+def write_image_summary_small(image_resolution, mask, model, model_input, gt, model_output, wandb_manager: Optional[WandbManager], total_steps, prefix='train_'):
+    if wandb_manager is None or not wandb_manager.is_active:
+        return
+
     if mask is None:
         gt_img = lin2img(gt['img'], image_resolution)
         gt_dense = gt_img
@@ -209,19 +215,19 @@ def write_image_summary_small(image_resolution, mask, model, model_input, gt, mo
 
     #     grad_norm = img_gradient.norm(dim=-1, keepdim=True)
     #     grad_norm = lin2img(grad_norm, image_resolution)
-    #     writer.add_image(prefix + 'pred_grad_norm', make_grid(grad_norm, scale_each=False, normalize=True),
-    #                      global_step=total_steps)
+    #     wandb_manager.log_image(prefix + 'pred_grad_norm', make_grid(grad_norm, scale_each=False, normalize=True),
+    #                      step=total_steps)
 
     output_vs_gt = torch.cat((gt_img, pred_img), dim=-1)
-    writer.add_image(prefix + 'gt_vs_pred', make_grid(output_vs_gt, scale_each=False, normalize=True),
-                     global_step=total_steps)
-    write_psnr(pred_img, gt_dense, writer, total_steps, prefix + 'img_dense_')
+    wandb_manager.log_image(prefix + 'gt_vs_pred', make_grid(output_vs_gt, scale_each=False, normalize=True),
+                     step=total_steps)
+    write_psnr(pred_img, gt_dense, wandb_manager, total_steps, prefix + 'img_dense_')
 
-    min_max_summary(prefix + 'coords', model_input['coords'], writer, total_steps)
-    min_max_summary(prefix + 'pred_img', pred_img, writer, total_steps)
-    min_max_summary(prefix + 'gt_img', gt_img, writer, total_steps)
+    min_max_summary(prefix + 'coords', model_input['coords'], wandb_manager, total_steps)
+    min_max_summary(prefix + 'pred_img', pred_img, wandb_manager, total_steps)
+    min_max_summary(prefix + 'gt_img', gt_img, wandb_manager, total_steps)
 
-    hypernet_activation_summary(model, model_input, gt, model_output, writer, total_steps, prefix)
+    hypernet_activation_summary(model, model_input, gt, model_output, wandb_manager, total_steps, prefix)
 
 
 def make_contour_plot(array_2d,mode='log'):
@@ -286,14 +292,18 @@ def write_sdf_summary(model, model_input, gt, model_output, writer, total_steps,
         min_max_summary(prefix + 'coords', model_input['coords'], writer, total_steps)
 
 
-def hypernet_activation_summary(model, model_input, gt, model_output, writer, total_steps, prefix='train_'):
+def hypernet_activation_summary(model, model_input, gt, model_output, wandb_manager: Optional[WandbManager], total_steps, prefix='train_'):
+    if wandb_manager is None or not wandb_manager.is_active:
+        return
+
+    import wandb
     with torch.no_grad():
         hypo_parameters, embedding = model.get_hypo_net_weights(model_input)
 
         for name, param in hypo_parameters.items():
-            writer.add_histogram(prefix + name, param.cpu(), global_step=total_steps)
+            wandb_manager.log({prefix + name: wandb.Histogram(param.cpu().numpy())}, step=total_steps)
 
-        writer.add_histogram(prefix + 'latent_code', embedding.cpu(), global_step=total_steps)
+        wandb_manager.log({prefix + 'latent_code': wandb.Histogram(embedding.cpu().numpy())}, step=total_steps)
 
 
 def write_video_summary(vid_dataset, model, model_input, gt, model_output, writer, total_steps, prefix='train_'):
@@ -564,12 +574,19 @@ def write_audio_summary(logging_root_path, model, model_input, gt, model_output,
     wavfile.write(os.path.join(logging_root_path, 'pred.wav'), gt_rate, pred_func.detach().cpu().numpy())
 
 
-def min_max_summary(name, tensor, writer, total_steps):
-    writer.add_scalar(name + '_min', tensor.min().detach().cpu().numpy(), total_steps)
-    writer.add_scalar(name + '_max', tensor.max().detach().cpu().numpy(), total_steps)
+def min_max_summary(name, tensor, wandb_manager: Optional[WandbManager], total_steps):
+    if wandb_manager is None or not wandb_manager.is_active:
+        return
+    wandb_manager.log({
+        name + '_min': float(tensor.min().detach().cpu().numpy()),
+        name + '_max': float(tensor.max().detach().cpu().numpy())
+    }, step=total_steps)
 
 
-def write_psnr(pred_img, gt_img, writer, iter, prefix):
+def write_psnr(pred_img, gt_img, wandb_manager: Optional[WandbManager], iter, prefix):
+    if wandb_manager is None or not wandb_manager.is_active:
+        return
+
     batch_size = pred_img.shape[0]
 
     pred_img = pred_img.detach().cpu().numpy()
@@ -591,5 +608,7 @@ def write_psnr(pred_img, gt_img, writer, iter, prefix):
         psnrs.append(psnr)
         ssims.append(ssim)
 
-    writer.add_scalar(prefix + "psnr", np.mean(psnrs), iter)
-    writer.add_scalar(prefix + "ssim", np.mean(ssims), iter)
+    wandb_manager.log({
+        prefix + "psnr": float(np.mean(psnrs)),
+        prefix + "ssim": float(np.mean(ssims))
+    }, step=iter)

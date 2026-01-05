@@ -245,7 +245,7 @@ def main(data_name, victim_model, attack_type, wandb_manager: Optional[WandbMana
     c_out = 3 if data_name == 'cifar' else 1
     plot_dir = os.path.join("plots", attack_type, data_name)
     os.makedirs(plot_dir, exist_ok=True)
-    builder = BatchedINRBuilder(batch_size=64, sidelen=sidelen, hidden_features=inr_hidden_features, hidden_layers=inr_hidden_layers, c_out=c_out, steps=5000, lr=5e-4, amp=True, device=device)
+    builder = BatchedINRBuilder(sidelen=sidelen, hidden_features=inr_hidden_features, hidden_layers=inr_hidden_layers, c_out=c_out, steps=5000, lr=5e-4, amp=True, device=device)
     for i, batch in tqdm(enumerate(testloader)): # params, img, embedding, data_label
 
         with torch.no_grad():

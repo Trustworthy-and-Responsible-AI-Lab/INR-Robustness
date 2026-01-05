@@ -26,10 +26,11 @@ def main(data_name: str,
         hidden_omega_0: float = 30.,
         transfer_model: torch.nn.Module = None,
         out_dir: str = None,
-        base_path: str = None
+        base_path: str = None,
+        plot_path: str = None
         ):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    _, testloader = load_data(data_name, base_path)
+    _, testloader = load_data(data_name, data_path=os.path.join(base_path, "raw"))
     
     # eps_pixel_scaled = (eps_pixel * 2) # for [-1, 1]
     gamma = 2 * eps_pixel / steps
@@ -47,7 +48,7 @@ def main(data_name: str,
     else:
         transfernet = transfer_model.to(device)
     transfernet.eval()
-    
+    print(f"Make transfer perturbed samples with with inr config: {hidden_features=} {hidden_layers=} {first_omega_0=} {hidden_omega_0=} for {data_name=} with {norm=} norm, {eps_pixel=} eps, {steps=} steps")
     attack = PGD_MAP[norm](model=transfernet, 
                 eps=eps_pixel, 
                 alpha=gamma,
@@ -58,7 +59,7 @@ def main(data_name: str,
     sidelen = 32 if data_name == 'cifar' else 28
     c_out = 3 if data_name == 'cifar' else 1
     # loss_fn = torch.nn.CrossEntropyLoss()
-    builder = BatchedINRBuilder(batch_size=512, 
+    builder = BatchedINRBuilder(
                                 sidelen=sidelen, 
                                 hidden_features=hidden_features, 
                                 hidden_layers=hidden_layers, 
@@ -99,7 +100,7 @@ def main(data_name: str,
                 axes[j, 1].set_title("Transfer Perturbed")
                 axes[j, 0].axis("off"), axes[j, 1].axis("off")
             plt.tight_layout()
-            plt.savefig(f"plots/make_transfer_perturbed_samples_{data_name}_with_eps({eps_pixel})_{i}.png")
+            plt.savefig(f"{plot_path}/make_transfer_perturbed_samples_{data_name}_with_eps({eps_pixel})_{i}.png")
             plt.close(fig)
 
         report, _, _ = assert_within_eps(x, x_adv, eps_pixel, norm=norm)

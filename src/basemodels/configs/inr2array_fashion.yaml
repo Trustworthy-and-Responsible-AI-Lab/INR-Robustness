@@ -13,7 +13,7 @@ amp_dtype: float16
 watch_grads: true
 aligned_sampling: false
 grad_clip: null
-compile: false
+compile: true
 debug_compile: false
 debug: false
 lr: 0.0001

@@ -146,7 +146,7 @@ class PGDL1(Attack):
             )[0]
 
             # L1 steepest descent: move in direction of largest gradient component
-            grad_flat = grad.view(batch_size, -1)
+            grad_flat = grad.reshape(batch_size, -1)
             grad_abs = grad_flat.abs()
 
             # Get the index of max absolute gradient for each sample

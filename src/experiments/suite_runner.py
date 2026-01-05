@@ -68,7 +68,7 @@ class DefenseConfig:
             name=d.get("name", "none"),
             type=d.get("type", "none"),
             params=dict(d.get("params", {})),
-            applicable_models=list(d.get("applicable_models", ["nft", "nfn", "scalegmn", "dws"])),
+            applicable_models=list(d.get("applicable_models", ["nft", "nfn", "scalegmn", "dws", "inr2vec"])),
             applicable_datasets=list(d.get("applicable_datasets", ["mnist", "fashion", "cifar"])),
             requires_training=d.get("requires_training", False),
         )
@@ -677,7 +677,8 @@ class ExperimentSuite:
             lr = attack_params.get("lr", 5e-5)
             kl_weight = attack_params.get("kl_weight", 0.1)
             fw_weight = attack_params.get("fw_weight", 100)
-            param_parts = [str(lr), str(kl_weight), str(fw_weight)]
+            cls_weight = attack_params.get("cls_weight", 0.1)
+            param_parts = [str(lr), str(kl_weight), str(fw_weight), str(cls_weight)]
 
         elif attack_type in ("i2i-fd", "i2e-fd"):
             lr = attack_params.get("lr", 5e-5)
@@ -904,7 +905,7 @@ def main():
     parser.add_argument("--no-resume", dest="resume", action="store_false", help="Start fresh")
     parser.add_argument("--dry-run", action="store_true", help="Print plan without executing")
     parser.add_argument("--status", action="store_true", help="Show suite status")
-    parser.add_argument("--wandb", action="store_true", help="Enable wandb logging for experiment tracking")
+    parser.add_argument("--wandb", type=bool, default=False, help="Enable wandb logging for experiment tracking")
     parser.add_argument("--config_base_path", type=str, default="/home/user/jayoung/INR-Robustness/src", help="Path to suite YAML config")
 
     args = parser.parse_args()

@@ -1,33 +1,102 @@
 import os
+from typing import Optional
+from collections import OrderedDict
+
 from .dataio import *
 from .meta_modules import *
 from .utils import *
 from .training import *
 from .loss_functions import *
+from .loss_functions import CurriculumClsWeight
 
 from torch.utils.data import DataLoader
 import configargparse
 from functools import partial
 
+from utils.wandb_manager import WandbManager
+from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
+
+
+def convert_hypo_params_to_wsfeat(hypo_params, device='cuda'):
+    """
+    Vectorized conversion of hypo_params to WeightSpaceFeatures.
+
+    Args:
+        hypo_params: OrderedDict from hypernet, keys like 'net.0.0.weight', values shape (B, ...)
+        device: Device for the output tensors
+
+    Returns:
+        WeightSpaceFeatures object
+    """
+    weights = []
+    biases = []
+
+    keys = list(hypo_params.keys())
+    i = 0
+    while i < len(keys):
+        # Weight: add channel dimension (B, ...) -> (B, 1, ...)
+        weight = hypo_params[keys[i]].unsqueeze(1)
+        weights.append(weight)
+        i += 1
+        # Bias: add channel dimension (B, ...) -> (B, 1, ...)
+        bias = hypo_params[keys[i]].unsqueeze(1)
+        biases.append(bias)
+        i += 1
+
+    wsfeat = WeightSpaceFeatures(tuple(weights), tuple(biases))
+    return wsfeat.to(device) if device else wsfeat
+
+
 def main(dataset_name,
          conv_encoder=True,
-         batch_size=256,
+         batch_size=128,
          lr=5e-5,
          num_epochs=401,
          kl_weight=1e-1,
          fw_weight=1e2,
+         cls_weight=1.0,
          train_sparsity_range=[1024, 1024],
          epochs_til_ckpt=10,
          steps_til_summary=1000,
          base_path=None,
+         victim=None,
+         wandb_manager: Optional[WandbManager] = None,
          **kwargs,
      ):
+     """
+     Train hypernet for image-to-INR mapping.
 
+     Args:
+         dataset_name: 'mnist', 'fashion', or 'cifar'
+         conv_encoder: Use convolutional encoder (default True)
+         batch_size: Training batch size
+         lr: Learning rate
+         num_epochs: Number of training epochs
+         kl_weight: Weight for latent regularization loss
+         fw_weight: Weight for hypo-weight regularization loss
+         cls_weight: Weight for classification loss through victim model
+         train_sparsity_range: Sparsity range for training
+         epochs_til_ckpt: Epochs between checkpoints
+         steps_til_summary: Steps between summaries
+         base_path: Base data path
+         victim: VictimWrapper for classification loss (optional but recommended)
+         wandb_manager: WandbManager for logging
+         **kwargs: Additional arguments (inr_hidden_layers, inr_hidden_features, exp_ckpt_path)
+     """
      inr_hidden_layers = kwargs.pop("inr_hidden_layers", 1)
      inr_hidden_features = kwargs.pop("inr_hidden_features", 32)
      # inr_first_omega_0 = kwargs.pop("inr_first_omega_0", 30.0)
      exp_ckpt_path = kwargs.get('exp_ckpt_path', None)
      # data_path = kwargs.get('data_root_dir', None)
+
+     # Log whether victim is provided
+     if victim is not None:
+          print(f"Training hypernet with classification loss (cls_weight={cls_weight})")
+          victim.eval()
+     else:
+          print("Training hypernet WITHOUT classification loss (victim-agnostic mode)")
+          if cls_weight > 0:
+               print(f"Warning: cls_weight={cls_weight} but no victim provided. Classification loss will be skipped.")
 
      # assert opt.dataset == 'celeba_32x32'
      gmode = 'conv_cnp'  # if conv_encoder else 'cnp'
@@ -39,7 +108,7 @@ def main(dataset_name,
      image_resolution = coord_dataset.sidelength
      img_channels = coord_dataset.img_channels
 
-     dataloader = DataLoader(coord_dataset, shuffle=True, batch_size=batch_size, pin_memory=True, num_workers=0)
+     dataloader = DataLoader(coord_dataset, shuffle=True, batch_size=batch_size, pin_memory=True, num_workers=4)
      # if opt.conv_encoder:
      model = ConvolutionalNeuralProcessImplicit2DHypernet(in_features=img_channels, # coord
                                                           out_features=img_channels,
@@ -50,31 +119,73 @@ def main(dataset_name,
      model.cuda()
      print(f"model params: {sum([p.numel() for p in model.parameters()]) / 1000000} M  ")
 
-     if os.path.exists(os.path.join(exp_ckpt_path, "model_final.pth")):
-          state_dict = torch.load(os.path.join(exp_ckpt_path, "model_final.pth"), weights_only=False)
+     if os.path.exists(os.path.join(exp_ckpt_path, "checkpoints", "model_final.pth")):
+          state_dict = torch.load(os.path.join(exp_ckpt_path, "checkpoints", "model_final.pth"), weights_only=False)
           model.load_state_dict(state_dict)
-          print(f"Loaded model from {os.path.join(exp_ckpt_path, 'model_final.pth')}")
+          print(f"Loaded model from {os.path.join(exp_ckpt_path, 'checkpoints', 'model_final.pth')}")
           model.eval()
           return model
      else:
-          print(f"No model found at {os.path.join(exp_ckpt_path, 'model_final.pth')}, thus training from scratch")
-          
-     # Define the loss
-     loss_fn = partial(image_hypernetwork_loss, None, kl_weight, fw_weight)
+          print(f"No model found at {os.path.join(exp_ckpt_path, 'checkpoints', 'model_final.pth')}, thus training from scratch")
+
+     # Define the loss function
+     # Create convert function for classification loss
+     convert_fn = partial(convert_hypo_params_to_wsfeat, device='cuda') if victim is not None else None
+
+     # Check for curriculum learning option
+     use_curriculum = kwargs.get('use_curriculum', True)  # Default: use curriculum
+     curriculum_delay_epochs = kwargs.get('curriculum_delay_epochs', 50)  # Delay before cls_loss starts
+     curriculum_warmup_epochs = kwargs.get('curriculum_warmup_epochs', 100)  # Epochs to ramp up cls_loss
+
+     # Use loss with classification if victim is provided
+     if victim is not None and cls_weight > 0:
+          if use_curriculum:
+               # Curriculum learning: delay cls_loss, then ramp up gradually
+               steps_per_epoch = len(coord_dataset) // batch_size
+               delay_steps = curriculum_delay_epochs * steps_per_epoch
+               warmup_steps = curriculum_warmup_epochs * steps_per_epoch
+               curriculum_cls_weight = CurriculumClsWeight(
+                    target_weight=cls_weight,
+                    warmup_steps=warmup_steps,
+                    delay_steps=delay_steps
+               )
+               print(f"Using curriculum learning for cls_loss:")
+               print(f"  - Delay: {curriculum_delay_epochs} epochs ({delay_steps} steps)")
+               print(f"  - Warmup: {curriculum_warmup_epochs} epochs ({warmup_steps} steps)")
+               print(f"  - Target cls_weight: {cls_weight}")
+               loss_fn = partial(image_hypernetwork_loss_with_cls, None, kl_weight, fw_weight, curriculum_cls_weight,
+                                victim=victim, convert_fn=convert_fn)
+          else:
+               loss_fn = partial(image_hypernetwork_loss_with_cls, None, kl_weight, fw_weight, cls_weight,
+                                victim=victim, convert_fn=convert_fn)
+     else:
+          loss_fn = partial(image_hypernetwork_loss, None, kl_weight, fw_weight)
+
      summary_fn = partial(write_image_summary_small, image_resolution, None)
 
      root_path = exp_ckpt_path
 
-     model = train(model=model, 
-                    train_dataloader=dataloader, 
-                    epochs=num_epochs, 
+     # Set early stopping to start when cls_loss begins (if using curriculum)
+     if use_curriculum and victim is not None and cls_weight > 0:
+          early_stopping_start = curriculum_delay_epochs
+          print(f"Early stopping will start at epoch {early_stopping_start} (when cls_loss begins)")
+     else:
+          early_stopping_start = 0
+
+     model = train(model=model,
+                    train_dataloader=dataloader,
+                    epochs=num_epochs,
                     lr=lr,
-                    steps_til_summary=steps_til_summary, 
+                    steps_til_summary=steps_til_summary,
                     epochs_til_checkpoint=epochs_til_ckpt,
-                    model_dir=root_path, 
-                    loss_fn=loss_fn, 
-                    summary_fn=summary_fn, 
-                    clip_grad=True)
+                    model_dir=root_path,
+                    loss_fn=loss_fn,
+                    summary_fn=summary_fn,
+                    clip_grad=True,
+                    wandb_manager=wandb_manager,
+                    image_resolution=image_resolution,
+                    epochs_til_image_log=10,
+                    early_stopping_start_epoch=early_stopping_start)
      return model
 
 if __name__ == "__main__":

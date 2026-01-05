@@ -186,9 +186,9 @@ class AutoEncoder(nn.Module):
         )
         if spatial:
             assert len(self.latent_shape) == 2
-            self.batch_siren, init_params = get_spatial_batch_siren(dset_data_type)
+            self.batch_siren, init_params = get_spatial_batch_siren(dset_data_type, model_cfg['siren_config'])
         else:
-            self.batch_siren, init_params = get_batch_siren(dset_data_type)
+            self.batch_siren, init_params = get_batch_siren(dset_data_type, model_cfg['siren_config'])
         self.init_params = None
         if additive:
             self.init_params = nn.ParameterList([nn.Parameter(p) for p in init_params])
@@ -421,7 +421,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     if watch_grads and wandb_manager.is_active:
         wandb_manager.watch(nfnet_fast, log="gradients", log_freq=1000)
 
-    orig_batch_siren = get_batch_siren(valset.data_type)[0]
+    orig_batch_siren = get_batch_siren(valset.data_type, model_cfg.get('siren_config', None))[0]
 
     print(model_for_eval)
     print(f"Total params in NFN: {sum(p.numel() for p in model_for_eval.parameters()) / 1000000}M.")

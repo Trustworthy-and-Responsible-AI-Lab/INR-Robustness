@@ -567,7 +567,7 @@ class GeneralImages(Dataset):
         # img = img.permute(1, 2, 0).view(-1, self.img_channels)
 
         in_dict = {'idx': idx, 'coords': self.mgrid, "img_sparse": img}
-        gt_dict = {'img': img.permute(1, 2, 0).view(-1, self.img_channels)}
+        gt_dict = {'img': img.permute(1, 2, 0).view(-1, self.img_channels), 'label': data_label}
 
         return in_dict, gt_dict
     
