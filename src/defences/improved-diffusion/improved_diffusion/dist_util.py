@@ -71,6 +71,15 @@ def dev():
     return th.device("cpu")
 
 
+def get_rank():
+    """
+    Get the rank of the current process.
+    """
+    if not dist.is_initialized():
+        return 0
+    return dist.get_rank()
+
+
 def load_state_dict(path, **kwargs):
     """
     Load a PyTorch file without redundant fetches across MPI ranks.

@@ -34,21 +34,29 @@ class MLP(nn.Module):
 
 
 class surrogate_attack(nn.Module):
-    def __init__(self, surrogate, clf, ):
+    """
+    Surrogate attack model that wraps a surrogate (image -> embedding)
+    and a victim classifier (embedding -> logits).
+
+    Supports both NFT and INR2Vec victim models via VictimWrapper.
+    """
+    def __init__(self, surrogate, victim):
         super(surrogate_attack, self).__init__()
         self.surrogate = surrogate
-        self.clf = clf
+        self.victim = victim
 
     def forward(self, imgs):
         batch_size = imgs.shape[0]
-        embs_shape = (batch_size, 16, 256)
 
         # Flattened input for surrogate MLP (HWC -> flat)
         flat_imgs = imgs.permute(0, 2, 3, 1).contiguous()
         flat_imgs = flat_imgs.view(batch_size, -1)
 
-        embs = self.surrogate(flat_imgs).view(*embs_shape)
-        return self.clf(embs)
+        # Get flat embeddings from surrogate
+        embs = self.surrogate(flat_imgs)  # (B, embedding_dim)
+
+        # Use VictimWrapper's classify_embedding for model-agnostic classification
+        return self.victim.classify_embedding(embs)
 
 
 def main(surrogate=None,
@@ -59,8 +67,17 @@ def main(surrogate=None,
          device='cuda',
          wandb_manager: Optional[WandbManager] = None,
          base_path=None,
+         denoiser=None,
+         defense_mode=None,
          **kwargs,
          ):
+    """
+    Run i2e surrogate attack (i2e-fd or i2e-naive).
+
+    Defense parameters:
+        denoiser: Optional DiffusionDenoiser for defense
+        defense_mode: 'denoise_only' or 'refit' (refit refits INR after denoising)
+    """
     # Extract optional INR config from kwargs
     siren_path = kwargs.pop("siren_path", None)
     inr_config = kwargs.pop("inr_config", None)
@@ -99,11 +116,14 @@ def main(surrogate=None,
     c_out = 3 if dataset_name == "cifar" else 1
     size = 32 if dataset_name == "cifar" else 28
 
+    # Use VictimWrapper's get_embedding_dim() for model-agnostic embedding size
+    embedding_dim = victim.get_embedding_dim()
+    print(f"Embedding dimension: {embedding_dim}")
+
     if surrogate is None:
-        # surrogate_name = surrogate_name if surrogate_name is None else f"{dataset_name}_{lr}_{lam_emb}_{lam_der}_{lam_cls}_{alpha}"
-        surrogate = MLP(in_features=c_out * size * size, 
-                        out_features=16 * victim.nfnet.encoder[-1].latent_dim, 
-                        hidden_features=512, 
+        surrogate = MLP(in_features=c_out * size * size,
+                        out_features=embedding_dim,
+                        hidden_features=512,
                         hidden_layers=3).cuda()
         surrogate.load_state_dict(torch.load(surrogate_path, weights_only=False))
     surrogate.eval()
@@ -132,13 +152,18 @@ def main(surrogate=None,
     sidelen = 32 if dataset_name == 'cifar' else 28
     c_out = 3 if dataset_name == 'cifar' else 1
 
-    model = surrogate_attack(surrogate, victim.clf)
+    # Use new surrogate_attack that works with VictimWrapper
+    model = surrogate_attack(surrogate, victim)
     attack = PGD_MAP[norm](model=model, 
                 eps=eps, 
                 alpha=gamma,
                 steps=steps,
                 img_scale=[-1, 1]
                 )
+    # Defense info
+    if denoiser is not None:
+        print(f"Defense enabled: mode={defense_mode}")
+
     print(f"PGD attack initialized with eps={eps}, alpha={gamma}, steps={steps}, norm={norm}")
     for i, (inrs, imgs, embs, labels) in tqdm(enumerate(testloader)): # params, img, embedding, data_label
 
@@ -160,14 +185,21 @@ def main(surrogate=None,
             clean_pred = clean_logits.argmax(dim=1)
             clean_correct += (clean_pred == labels).sum().item()
             clean_total += labels.numel()
-            
-            adv_logits = model(adv_imgs)
+
+            # Adversarial accuracy - apply defense if denoiser is provided
+            if denoiser is not None:
+                adv_imgs_defended = denoiser(adv_imgs)
+                adv_logits = model(adv_imgs_defended)
+            else:
+                adv_logits = model(adv_imgs)
             adv_pred = adv_logits.argmax(dim=1)
             adv_correct += (adv_pred == labels).sum().item()
             adv_total += labels.numel()
 
         if i % 10 == 1:
-            fig, axes = plt.subplots(4, 2, figsize=(6, 4 * 2))
+            # Add column for denoised image if denoiser is available
+            n_cols = 3 if denoiser is not None else 2
+            fig, axes = plt.subplots(4, n_cols, figsize=(3 * n_cols, 4 * 2))
             for j in range(4):
                 x_img = torch.permute(imgs[j], (1, 2, 0)).detach().cpu()
                 x_img = (x_img + 1.0) / 2.0
@@ -176,14 +208,23 @@ def main(surrogate=None,
                 x_adv_img = torch.permute(adv_imgs[j], (1, 2, 0)).detach().cpu()
                 x_adv_img = (x_adv_img + 1.0) / 2.0
                 x_adv_img = x_adv_img.clamp(0, 1).numpy()
-                
+
                 axes[j, 0].imshow(x_img)
+                axes[j, 0].set_title("Clean Original")
+                axes[j, 0].axis("off")
+
                 axes[j, 1].imshow(x_adv_img)
-
-                axes[j, 0].set_title(f"Clean Original")
                 axes[j, 1].set_title("Perturbed Original")
+                axes[j, 1].axis("off")
 
-                axes[j, 0].axis("off"), axes[j, 1].axis("off")
+                # Denoised image if denoiser is available
+                if denoiser is not None:
+                    x_denoised = torch.permute(adv_imgs_defended[j], (1, 2, 0)).detach().cpu()
+                    x_denoised = (x_denoised + 1.0) / 2.0
+                    x_denoised = x_denoised.clamp(0, 1).numpy()
+                    axes[j, 2].imshow(x_denoised)
+                    axes[j, 2].set_title("Denoised Image")
+                    axes[j, 2].axis("off")
 
             plt.tight_layout()
             exp_plot_path = kwargs.get("exp_plot_path", ".")

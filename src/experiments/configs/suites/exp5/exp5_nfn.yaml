@@ -50,14 +50,14 @@ defenses:
   # 2. Diffusion Denoising Defense
   # ---------------------------------------------------------------------------
   # Denoise adversarial perturbations using diffusion model
-  # - name: diffusion_t50
-  #   type: diffusion
-  #   params:
-  #     timestep: 50
-  #     multistep: false
-  #     mode: denoise_only
-  #   applicable_models: [dws, nft, nfn, scalegmn]
-  #   applicable_datasets: [cifar]  # Diffusion model available for CIFAR
+  - name: diffusion_t50
+    type: diffusion
+    params:
+      timestep: 50
+      multistep: false
+      mode: denoise_only
+    applicable_models: [dws, nft, nfn, scalegmn]
+    applicable_datasets: [cifar]  # Diffusion model available for CIFAR
 
   # Denoise + refit INR (slower but potentially more effective)
   # - name: diffusion_refit
@@ -66,7 +66,9 @@ defenses:
   #     timestep: 100
   #     multistep: true
   #     mode: refit
-  #   applicable_models: [dws, nft, nfn, scalegmn]
+  #     lr: 5e-04
+
+  #   applicable_models: [dws, nft, nfn, scalegmn, inr2vec]
   #   applicable_datasets: [cifar]
 
   # ---------------------------------------------------------------------------
@@ -132,17 +134,17 @@ defenses:
   #   requires_training: true
 
   # Weight-space AT with ICOP projection (image-constrained)
-  - name: full_at_icop_eps0.05
-    type: full_pipeline_at
-    params:
-      eps: 0.05
-      eps_img: 0.1
-      steps: 10
-      alpha: 0.01
-      proj_mode: icop
-      lambda_adv: 0.5
-    applicable_models: [dws, nft, nfn, scalegmn]
-    requires_training: true
+  # - name: full_at_icop_eps0.05
+  #   type: full_pipeline_at
+  #   params:
+  #     eps: 0.05
+  #     eps_img: 0.1
+  #     steps: 10
+  #     alpha: 0.01
+  #     proj_mode: icop
+  #     lambda_adv: 0.5
+  #   applicable_models: [dws, nft, nfn, scalegmn, inr2vec]
+  #   requires_training: true
 
   # - name: full_at_icop_eps0.1
   #   type: full_pipeline_at
@@ -161,9 +163,9 @@ defenses:
 # =============================================================================
 attacks:
   # Image-space attacks
-  # - attack_space: image
-  #   attack_type: gaussian
-  #   params: {}
+  - attack_space: image
+    attack_type: gaussian
+    params: {}
 
   # - attack_space: image
   #   attack_type: transfer
@@ -180,10 +182,9 @@ attacks:
   - attack_space: image
     attack_type: i2i-naive
     params:
-      lr: 5.0e-05
+      lr: 5.0e-04
       lam_inr: 100.0
       lam_cls: 0.1
-      alpha: 0.0001
       epochs: 100
 
   # - attack_space: image

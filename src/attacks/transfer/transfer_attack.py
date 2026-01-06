@@ -6,7 +6,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 import argparse
 import warnings
 
-import hydra
+# import hydra
 import matplotlib.pyplot as plt
 import torch
 import torch_geometric

@@ -188,6 +188,33 @@ class TensorBoardOutputFormat(KVWriter):
             self.writer = None
 
 
+class WandBOutputFormat(KVWriter):
+    """
+    Dumps key/value pairs to Weights & Biases.
+    """
+
+    def __init__(self):
+        import wandb
+        self.wandb = wandb
+        self._initialized = wandb.run is not None
+
+    def writekvs(self, kvs):
+        if self._initialized:
+            # Convert any numpy/tensor values to python floats
+            log_dict = {}
+            for k, v in kvs.items():
+                if hasattr(v, "item"):
+                    log_dict[k] = v.item()
+                elif hasattr(v, "__float__"):
+                    log_dict[k] = float(v)
+                else:
+                    log_dict[k] = v
+            self.wandb.log(log_dict)
+
+    def close(self):
+        pass  # wandb.finish() should be called separately
+
+
 def make_output_format(format, ev_dir, log_suffix=""):
     os.makedirs(ev_dir, exist_ok=True)
     if format == "stdout":
@@ -200,6 +227,8 @@ def make_output_format(format, ev_dir, log_suffix=""):
         return CSVOutputFormat(osp.join(ev_dir, "progress%s.csv" % log_suffix))
     elif format == "tensorboard":
         return TensorBoardOutputFormat(osp.join(ev_dir, "tb%s" % log_suffix))
+    elif format == "wandb":
+        return WandBOutputFormat()
     else:
         raise ValueError("Unknown format specified: %s" % (format,))
 

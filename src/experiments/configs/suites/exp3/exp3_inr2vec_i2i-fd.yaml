@@ -16,7 +16,7 @@ models:
 datasets:
   - mnist
   - fashion
-  - cifar
+  # - cifar
 
 # Default INR config
 inr_config:
@@ -31,27 +31,45 @@ attack_ablations:
   # 3.1: PGD iterations (for INR-space PGD)
   - name: pgd_steps
     attack_space: image
-    attack_type: i2i-naive
+    attack_type: i2i-fd
     param_sweep:
       steps: [5, 10, 20, 30]
+      lr: [5.0e-04]
+      lam_inr: [100.0]
+      lam_der: [0.1]
+      lam_cls: [0.1]
+      alpha: [0.0001]
+      epochs: [100]
 
   # 3.2: Different norms (for INR-space PGD)
   # Note: This would require extending the PGD implementation
   # to support different norms explicitly
   - name: pgd_norms
     attack_space: image
-    attack_type: i2i-naive
+    attack_type: i2i-fd
     param_sweep:
       norm: [l2, linf, l1]  # l1 would require implementation
       steps: [20]
+      lr: [5.0e-04]
+      lam_inr: [100.0]
+      lam_der: [0.1]
+      lam_cls: [0.1]
+      alpha: [0.0001]
+      epochs: [100]
 
   # 3.3: Perturbation bounds (epsilon scaling)
   - name: epsilon_ablation
     attack_space: image
-    attack_type: i2i-naive
+    attack_type: i2i-fd
     param_sweep:
       eps: [0.003, 0.03, 0.06]  # ~1/255, 8/255, 16/255 scaled
       steps: [20]
+      lr: [5.0e-04]
+      lam_inr: [100.0]
+      lam_der: [0.1]
+      lam_cls: [0.1]
+      alpha: [0.0001]
+      epochs: [100]
 
   # 3.4: FD surrogate hyperparameters (i2e-fd)
   # - name: fd_hyperparams
@@ -85,5 +103,5 @@ execution:
 
 # Results settings
 results:
-  csv_name: exp3_attack_ablation_i2i-naive.csv
-  progress: exp3_attack_ablation_progress_i2i-naive.json
+  csv_name: exp3_attack_ablation_i2i-fd.csv
+  progress: exp3_attack_ablation_progress_i2i-fd.json

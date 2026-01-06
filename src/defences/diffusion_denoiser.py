@@ -24,6 +24,7 @@ class DiffusionConfig:
     """Configuration for diffusion denoising defense."""
     timestep: int = 100           # Diffusion timestep for denoising
     multistep: bool = False       # Use multi-step reverse (slower, potentially better)
+    ddim_steps: int = 10          # Number of DDIM steps (only used if multistep=True)
     mode: str = 'denoise_only'    # 'denoise_only' or 'refit'
     model_path: Optional[str] = None  # Path to diffusion model checkpoint
 
@@ -105,7 +106,14 @@ class DiffusionDenoiser(nn.Module):
     def _load_cifar_diffusion(self):
         """Load CIFAR-10 diffusion model using improved_diffusion."""
         try:
-            from .improved_diffusion.script_util import (
+            # Add improved_diffusion to path (it's in defences/improved-diffusion/)
+            import sys
+            import os
+            diffusion_path = os.path.join(os.path.dirname(__file__), "improved-diffusion")
+            if diffusion_path not in sys.path:
+                sys.path.insert(0, diffusion_path)
+
+            from improved_diffusion.script_util import (
                 model_and_diffusion_defaults,
                 create_model_and_diffusion,
                 args_to_dict,
@@ -116,6 +124,7 @@ class DiffusionDenoiser(nn.Module):
 
             class Args:
                 image_size = 32
+                in_channels = 3  # CIFAR-10 is RGB
                 num_channels = 128
                 num_res_blocks = 3
                 num_heads = 4
@@ -166,25 +175,84 @@ class DiffusionDenoiser(nn.Module):
         """
         Load diffusion model for MNIST/Fashion-MNIST.
 
-        Users should download appropriate models from HuggingFace and
-        set the model_path in config.
+        Supports both:
+        1. improved_diffusion format (trained with this codebase)
+        2. HuggingFace diffusers format
         """
         model_path = self.config.model_path
         if model_path is None:
-            model_path = f"{self.dataset}_diffusion.pt"
+            # Try default paths for improved_diffusion models
+            import os
+            base_path = os.environ.get("INR_ROBUSTNESS_BASE_PATH", "/mnt/data0/jayoung/INR-Robustness")
+            model_path = os.path.join(base_path, "defences", "diffusion", self.dataset, "model.pt")
 
         if not Path(model_path).exists():
             print(f"Warning: Diffusion model not found at {model_path}")
-            print("Please download a diffusion model for {self.dataset} from HuggingFace")
-            print("and set config.model_path")
-            print("\nSuggested models:")
-            print("  - MNIST: google/ddpm-celebahq-256 (adapt for MNIST)")
-            print("  - Fashion: similar unconditional diffusion models")
+            print(f"Please train a diffusion model for {self.dataset} or set config.model_path")
             self._diffusion_model = None
             self._diffusion = None
             return
 
-        # Try to load from HuggingFace diffusers format
+        # First try improved_diffusion format (used in this codebase)
+        try:
+            import sys
+            import os
+            diffusion_path = os.path.join(os.path.dirname(__file__), "improved-diffusion")
+            if diffusion_path not in sys.path:
+                sys.path.insert(0, diffusion_path)
+
+            from improved_diffusion.script_util import (
+                model_and_diffusion_defaults,
+                create_model_and_diffusion,
+                args_to_dict,
+            )
+
+            # MNIST/Fashion-MNIST model args
+            cfg = self.dataset_config
+
+            class Args:
+                image_size = cfg['image_size']
+                num_channels = 128
+                num_res_blocks = 2
+                num_heads = 4
+                num_heads_upsample = -1
+                attention_resolutions = "16,8"
+                dropout = 0.1
+                learn_sigma = True
+                sigma_small = False
+                class_cond = False
+                diffusion_steps = 1000
+                noise_schedule = "cosine"
+                timestep_respacing = ""
+                use_kl = False
+                predict_xstart = False
+                rescale_timesteps = True
+                rescale_learned_sigmas = True
+                use_checkpoint = False
+                use_scale_shift_norm = True
+                in_channels = cfg['channels']
+                out_channels = cfg['channels']
+
+            model, diffusion = create_model_and_diffusion(
+                **args_to_dict(Args(), model_and_diffusion_defaults().keys())
+            )
+
+            checkpoint = torch.load(model_path, weights_only=False, map_location=self.device)
+            if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
+                model.load_state_dict(checkpoint['model_state_dict'])
+            else:
+                model.load_state_dict(checkpoint)
+            model.eval().to(self.device)
+            self._diffusion_model = model
+            self._diffusion = diffusion
+            print(f"Loaded improved_diffusion model from {model_path}")
+            return
+
+        except Exception as e:
+            print(f"Failed to load as improved_diffusion format: {e}")
+            print("Trying HuggingFace diffusers format...")
+
+        # Fallback: Try to load from HuggingFace diffusers format
         try:
             from diffusers import DDPMPipeline, DDPMScheduler, UNet2DModel
 
@@ -275,9 +343,17 @@ class DiffusionDenoiser(nn.Module):
         # Denoise (reverse diffusion)
         with torch.no_grad():
             if self.config.multistep:
-                # Multi-step reverse
+                # Multi-step reverse with DDIM-style subsampling for speed
+                # Instead of t steps, use ddim_steps (default 10)
+                ddim_steps = self.config.ddim_steps
+                # Create subsampled timestep sequence
+                step_size = max(1, t // ddim_steps)
+                timesteps = list(range(t - 1, -1, -step_size))
+                if timesteps[-1] != 0:
+                    timesteps.append(0)
+
                 out = x_t
-                for i in range(t - 1, -1, -1):
+                for i in timesteps:
                     t_batch_i = torch.tensor([i] * batch_size, device=self.device)
                     out = self._diffusion.p_sample(
                         self._diffusion_model,
@@ -287,7 +363,7 @@ class DiffusionDenoiser(nn.Module):
                     )['sample']
                 return out
             else:
-                # Single-step prediction of x_start
+                # Single-step prediction of x_start (fastest)
                 out = self._diffusion.p_sample(
                     self._diffusion_model,
                     x_t,
@@ -316,15 +392,23 @@ class DiffusionDenoiser(nn.Module):
         # Denoise
         with torch.no_grad():
             if self.config.multistep:
-                # Multi-step reverse
+                # Multi-step reverse with DDIM-style subsampling for speed
+                ddim_steps = self.config.ddim_steps
+                step_size = max(1, t // ddim_steps)
+                timesteps = list(range(t, 0, -step_size))
+                if 0 not in timesteps:
+                    timesteps.append(0)
+
                 sample = x_t
-                for t_i in range(t, 0, -1):
+                for t_i in timesteps:
+                    if t_i == 0:
+                        break
                     t_tensor = torch.tensor([t_i] * batch_size, device=self.device)
                     model_output = self._diffusion_model(sample, t_tensor).sample
                     sample = self._diffusion.step(model_output, t_i, sample).prev_sample
                 return sample
             else:
-                # Single step prediction (approximate)
+                # Single step prediction (approximate) - fastest
                 model_output = self._diffusion_model(x_t, timestep).sample
                 # Use predicted noise to recover x_0
                 alpha_t = self._diffusion.alphas_cumprod[t]

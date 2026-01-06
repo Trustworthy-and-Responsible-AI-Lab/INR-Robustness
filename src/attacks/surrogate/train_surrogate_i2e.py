@@ -58,34 +58,35 @@ def perturb_weight(weight, alpha = 0.001) : # lower=-0.001, upper=0.001):
     noise = 2 * alpha * torch.rand_like(weight) - alpha
     return weight + noise
 
-def step(batch, 
-        celoss, 
-        surrogate, 
+def step(batch,
+        celoss,
+        surrogate,
         victim,
-        # nfnet, 
-        # clf, 
-        builder, 
-        alpha, 
-        lam_emb, 
-        lam_der, 
-        lam_cls, 
+        # nfnet,
+        # clf,
+        builder,
+        alpha,
+        lam_emb,
+        lam_der,
+        lam_cls,
         if_FD=False,
         device='cuda'):
     inrs, imgs, embs, labels = batch
     device = torch.device("cuda")
     labels = labels.to(device)
-    imgs = imgs.to(device)   
-    embs = embs.to(device)   
+    imgs = imgs.to(device)
+    embs = embs.to(device)
     inrs = tuple([[i.to(device) for i in inr] for inr in inrs])
     batch_size = labels.shape[0]
 
     flat_embs = embs.view(batch_size, -1)
     flat_x = imgs.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
     pred_embs = surrogate(flat_x)                       # (B, E)
-    
+
     loss_emb = (pred_embs - flat_embs).pow(2).mean()
 
-    y_pred = victim.clf(pred_embs.view(batch_size, 16, 256))
+    # Use VictimWrapper's classify_embedding for model-agnostic classification
+    y_pred = victim.classify_embedding(pred_embs)
     loss_cls = celoss(y_pred, labels)
 
     loss = lam_emb * loss_emb + lam_cls * loss_cls
@@ -97,12 +98,13 @@ def step(batch,
         perturbed_params = perturbed_params.to(device) # \theta'
 
         with torch.no_grad():
-            perturbed_embs = victim.nfnet.encode(perturbed_params).view(batch_size, -1)  # h'
+            # Use VictimWrapper's encode for model-agnostic encoding
+            perturbed_embs = victim.encode(perturbed_params)  # h' (B, E)
             perturbed_imgs_recon = builder.build_img_from_wts_and_bs((perturbed_params.weights, perturbed_params.biases))
             x_p = torch.permute(perturbed_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0 # x'
 
         delta_x = ((x_p - imgs)/alpha).detach()                        # (B,C,H,W)
-        delta_emb = ((perturbed_embs - flat_embs) / alpha).detach()   # (B, E) 
+        delta_emb = ((perturbed_embs - flat_embs) / alpha).detach()   # (B, E)
 
         with fwAD.dual_level():
             flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
@@ -373,9 +375,13 @@ def main(dataset_name=None,
     c_out = 3 if dataset_name == "cifar" else 1
     size = 32 if dataset_name == "cifar" else 28
 
+    # Use VictimWrapper's get_embedding_dim() for model-agnostic embedding size
+    embedding_dim = victim.get_embedding_dim()
+    print(f"Embedding dimension: {embedding_dim}")
+
     surrogate = MLP(
         in_features=c_out * size * size,
-        out_features=16 * victim.nfnet.encoder[-1].latent_dim,
+        out_features=embedding_dim,
         hidden_features=512,
         hidden_layers=3,
     ).cuda()

@@ -99,6 +99,8 @@ def main(surrogate=None,
          device='cuda',
          wandb_manager: Optional[WandbManager] = None,
          base_path=None,
+         denoiser=None,
+         defense_mode=None,
          **kwargs,
 ):
     """
@@ -123,6 +125,10 @@ def main(surrogate=None,
         inr_hidden_features: Optional INR hidden features
         inr_first_omega_0: Optional INR first omega_0
         inr_config: Optional INRConfig object
+
+    Defense parameters:
+        denoiser: Optional DiffusionDenoiser for defense
+        defense_mode: 'denoise_only' or 'refit' (refit refits INR after denoising)
     """
     # Extract optional INR config from kwargs
     siren_path = kwargs.pop("siren_path", None)
@@ -224,6 +230,10 @@ def main(surrogate=None,
                             img_scale=[-1, 1]
                             )
     
+    # Defense info
+    if denoiser is not None:
+        print(f"Defense enabled: mode={defense_mode}")
+
     print(f"PGD attack initialized with eps={eps}, alpha={gamma}, steps={steps}, norm={norm}")
     for i, (inr, x, y) in tqdm(enumerate(testloader)):
         x = x.to(device, non_blocking=True)
@@ -241,14 +251,27 @@ def main(surrogate=None,
         report, _, _ = assert_within_eps(x, x_adv, eps_scaled, norm=norm)
         print(report)
 
-        logits_adv, wsfeats_adv = model(x_adv, return_wts_and_bs=True)
+        # Apply defense if denoiser is provided
+        if denoiser is not None:
+            with torch.no_grad():
+                x_adv_defended = denoiser(x_adv)
+            if defense_mode == "refit":
+                # Refit mode: use denoised image through the full pipeline
+                logits_adv, wsfeats_adv = model(x_adv_defended, return_wts_and_bs=True)
+            else:
+                # denoise_only mode: use denoised image
+                logits_adv, wsfeats_adv = model(x_adv_defended, return_wts_and_bs=True)
+        else:
+            logits_adv, wsfeats_adv = model(x_adv, return_wts_and_bs=True)
         if i % 10 == 0:
             # builder.visualize_reconstruction(params_adv, x, x_adv, buffers={}, title=f"recon_hyper_perturbed_{dataset_name}_{i})")
             x_adv_img = builder.build_img_from_wts_and_bs(wsfeats_adv, if_wsfeat=True)
             x_img = builder.build_img_from_wts_and_bs(wsfeats_clean, if_wsfeat=True)
 
-            x_raw = (x + 1.0) / 2.0  # Denormalize raw image
-            fig, axes = plt.subplots(4, 3, figsize=(9, 4 * 2))
+            x_raw = (x + 1.0) / 2.0
+            # Add denoised image visualization if denoiser is available
+            n_cols = 3 if denoiser is not None else 2
+            fig, axes = plt.subplots(4, n_cols, figsize=(3 * n_cols, 4 * 2))
             for j in range(4):
                 # Get images for this sample
                 raw_img = x_raw[j].permute(1, 2, 0).detach().cpu()
@@ -273,6 +296,19 @@ def main(surrogate=None,
                 axes[j, 2].set_title(f"Perturbed Recon\nPSNR: {psnr_perturbed:.2f} dB")
 
                 axes[j, 0].axis("off"), axes[j, 1].axis("off"), axes[j, 2].axis("off")
+
+                if denoiser is not None:
+                    # Show denoised image
+                    x_denoised = (x_adv_defended[j] + 1.0) / 2.0
+                    x_denoised = x_denoised.permute(1, 2, 0).clamp(0, 1).detach().cpu().numpy()
+
+                    mse_denoised = ((raw_img - x_denoised) ** 2).mean()
+                    psnr_denoised = 10 * torch.log10(1.0 / mse_denoised) if mse_denoised > 0 else float('inf')
+
+                    axes[j, 3].imshow(x_denoised)
+                    axes[j, 3].set_title(f"Denoised Image\nPSNR: {psnr_denoised:.2f} dB")
+                    axes[j, 3].axis("off")
+
 
             plt.tight_layout()
             exp_plot_path = kwargs.get("exp_plot_path", ".")

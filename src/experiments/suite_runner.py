@@ -690,7 +690,7 @@ class ExperimentSuite:
             # lam_recon = attack_params.get("lam_recon", 0.1)
             alpha = attack_params.get("alpha", 0.0001)
             param_parts = [str(lr), str(lam_emb) if attack_type == 'i2e-fd' else str(lam_inr), str(lam_der), str(lam_cls) if attack_type == 'i2i-fd' else "", str(alpha)]
-
+            
         elif attack_type in ("i2i-naive", "i2e-naive"):
             lr = attack_params.get("lr", 5e-5)
             lam_inr = attack_params.get("lam_inr", 100.0)
@@ -907,7 +907,7 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Print plan without executing")
     parser.add_argument("--status", action="store_true", help="Show suite status")
     parser.add_argument("--wandb", type=bool, default=False, help="Enable wandb logging for experiment tracking")
-    parser.add_argument("--config_base_path", type=str, default="/home/user/jayoung/INR-Robustness/src", help="Path to suite YAML config")
+    parser.add_argument("--config_base_path", type=str, default="/root/INR-Robustness/src", help="Path to suite YAML config")
 
     args = parser.parse_args()
     if args.exp is None:

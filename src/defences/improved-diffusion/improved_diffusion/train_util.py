@@ -243,6 +243,8 @@ class TrainLoop:
 
     def optimize_normal(self):
         self._log_grad_norm()
+        # Gradient clipping to prevent explosion
+        th.nn.utils.clip_grad_norm_(self.master_params, max_norm=1.0)
         self._anneal_lr()
         self.opt.step()
         for rate, params in zip(self.ema_rate, self.ema_params):

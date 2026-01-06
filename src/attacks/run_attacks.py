@@ -772,11 +772,29 @@ def train_inr2vec(dataset_name: str, base_path: str,
     if train_classifier:
         embeddings_path = results.get("embeddings", os.path.join(embeddings_dir, "embeddings.pt"))
 
+        # If embeddings don't exist, try to export them from existing encoder
         if not os.path.exists(embeddings_path):
-            raise FileNotFoundError(
-                f"Embeddings not found at {embeddings_path}. "
-                "Run with train_encoder=True first or provide embeddings."
-            )
+            encoder_ckpt_path = os.path.join(encoder_dir, "ckpts", "best.pt")
+            if os.path.exists(encoder_ckpt_path):
+                print(f"Embeddings not found at {embeddings_path}. Exporting from encoder checkpoint...")
+                export_config = {
+                    "ckpt_path": encoder_ckpt_path,
+                    "siren_path": siren_path,
+                    "siren_prefix": "randinit_smaller",
+                    "data_path": os.path.join(base_path, "raw"),
+                    "mlp_hidden_dim": mlp_hidden_dim,
+                    "batch_size": kwargs.get("batch_size", 64),
+                    "out_path": embeddings_path,
+                    "save_h5": False,
+                }
+                export_embeddings(export_config)
+                results["embeddings"] = embeddings_path
+                print(f"Embeddings exported to {embeddings_path}")
+            else:
+                raise FileNotFoundError(
+                    f"Embeddings not found at {embeddings_path} and encoder checkpoint not found at {encoder_ckpt_path}. "
+                    "Run with train_encoder=True first."
+                )
 
         classifier_config = {
             "embeddings_path": embeddings_path,
@@ -1433,8 +1451,10 @@ class VictimWrapper(nn.Module):
             batch_size = weights[0].shape[0]
             matrices = []
             for i in range(batch_size):
-                w_tuple = tuple(w[i:i+1] for w in weights)
-                b_tuple = tuple(b[i:i+1] for b in biases)
+                # Use w[i] not w[i:i+1] to get (1, out, in) instead of (1, 1, out, in)
+                # weights from unflatten_to_wsfeat have shape (batch, 1, out, in)
+                w_tuple = tuple(w[i] for w in weights)
+                b_tuple = tuple(b[i] for b in biases)
                 matrix = get_mlp_params_as_matrix_from_wsfeat(w_tuple, b_tuple, self.hidden_dim)
                 matrices.append(matrix)
             matrices = torch.stack(matrices, dim=0).to(self.device)
@@ -1481,6 +1501,84 @@ class VictimWrapper(nn.Module):
             self.clf.train(mode)
         return self
 
+    def encode(self, wsfeat: "WeightSpaceFeatures") -> torch.Tensor:
+        """
+        Encode INR weights to embedding.
+
+        Args:
+            wsfeat: WeightSpaceFeatures containing INR weights and biases
+
+        Returns:
+            Embedding tensor of shape (batch_size, embedding_dim)
+        """
+        if self.model_type == "nft":
+            # NFT: INR -> embedding (flat)
+            embedding = self.nfnet.encode(wsfeat)
+            return embedding.view(embedding.shape[0], -1)  # Flatten to (B, 4096)
+
+        elif self.model_type == "inr2vec":
+            # INR2Vec: Convert WSFeat to matrix, encode
+            from basemodels.inr2vec.image_classification.train_inr2vec import get_mlp_params_as_matrix_from_wsfeat
+            weights = wsfeat.weights
+            biases = wsfeat.biases
+            batch_size = weights[0].shape[0]
+            matrices = []
+            for i in range(batch_size):
+                w_tuple = tuple(w[i] for w in weights)
+                b_tuple = tuple(b[i] for b in biases)
+                matrix = get_mlp_params_as_matrix_from_wsfeat(w_tuple, b_tuple, self.hidden_dim)
+                matrices.append(matrix)
+            matrices = torch.stack(matrices, dim=0).to(self.device)
+            embedding = self.encoder(matrices)
+            return embedding  # (B, embed_dim)
+
+        else:
+            raise ValueError(f"encode() not supported for model_type: {self.model_type}")
+
+    def classify_embedding(self, embedding: torch.Tensor) -> torch.Tensor:
+        """
+        Classify from embedding.
+
+        Args:
+            embedding: Flat embedding tensor (batch_size, embedding_dim)
+
+        Returns:
+            Logits tensor (batch_size, num_classes)
+        """
+        if self.model_type == "nft":
+            # NFT classifier expects (B, 16, 256)
+            batch_size = embedding.shape[0]
+            return self.clf(embedding.view(batch_size, 16, 256))
+
+        elif self.model_type == "inr2vec":
+            # INR2Vec classifier expects flat embedding
+            return self.clf(embedding)
+
+        else:
+            raise ValueError(f"classify_embedding() not supported for model_type: {self.model_type}")
+
+    def get_embedding_dim(self) -> int:
+        """
+        Get the embedding dimension.
+
+        Returns:
+            Embedding dimension (flat)
+        """
+        if self.model_type == "nft":
+            # NFT: 16 * 256 = 4096
+            return 16 * self.nfnet.encoder[-1].latent_dim
+
+        elif self.model_type == "inr2vec":
+            # INR2Vec: embed_dim from encoder
+            return self.encoder.embed_dim
+
+        else:
+            raise ValueError(f"get_embedding_dim() not supported for model_type: {self.model_type}")
+
+    def supports_embedding(self) -> bool:
+        """Check if this model type supports embedding-based attacks (i2e)."""
+        return self.model_type in ("nft", "inr2vec")
+
 
 class Attacks:
     """
@@ -1516,7 +1614,7 @@ class Attacks:
     SUPPORTED_ATTACK_TYPES = ["gaussian", "transfer", "e2e", "i2i", "i2i-hypernet", "i2e-fd", "i2e-naive", "i2i-fd", "i2i-naive"]
     SUPPORTED_ATTACK_SPACES = ["image", "inr", "embedding"]
     SUPPORTED_DATASETS = ["mnist", "fashion", "cifar"]
-    SUPPORTED_DEFENSES = ["gaussian_noise", "diffusion", "embedding_at", "full_pipeline_at", None]
+    SUPPORTED_DEFENSES = ["gaussian_noise", "diffusion", "embedding_at", "full_pipeline_at", "adversarial", None]
 
     def __init__(self,
                  attack_space: str,
@@ -1717,13 +1815,22 @@ class Attacks:
                 model="nft", dataset=self.dataset_name, inr_config=self.inr_config, latent_dim=latent_dim
             )
 
+        # For inr2vec, also check classifier checkpoint
+        elif self.victim_model == "inr2vec":
+            classifier_ckpt_path = os.path.join(
+                self.path_config.get_basemodel_dir(
+                    model="inr2vec", dataset=self.dataset_name, inr_config=self.inr_config
+                ),
+                "classifier", "ckpts", "best.pt"
+            )
+
         if os.path.exists(ckpt_path):
-            # For NFT, also verify config exists and classifier checkpoint exists
+            # For NFT and inr2vec, also verify classifier checkpoint exists
             if config_path and not os.path.exists(config_path):
                 print(f"Base model checkpoint found but config missing: {config_path}")
                 print(f"Retraining to generate complete checkpoint...")
             elif classifier_ckpt_path and not os.path.exists(classifier_ckpt_path):
-                print(f"NFT encoder checkpoint found: {ckpt_path}")
+                print(f"{self.victim_model.upper()} encoder checkpoint found: {ckpt_path}")
                 print(f"But classifier checkpoint missing: {classifier_ckpt_path}")
                 print(f"Training classifier only...")
                 # Train only the classifier, not the encoder
@@ -1851,6 +1958,63 @@ class Attacks:
             config=config,
             device=str(self.device),
         )
+
+    def load_at_defended_victim(self, victim_wrapper: 'VictimWrapper', testloader: DataLoader) -> 'VictimWrapper':
+        """Load adversarially trained weights into victim wrapper if AT defense is enabled.
+
+        Args:
+            victim_wrapper: The VictimWrapper instance to update
+            testloader: DataLoader for model initialization
+
+        Returns:
+            VictimWrapper with AT defense weights loaded (or original if not AT defense)
+        """
+        if not self.defense_enabled:
+            return victim_wrapper
+
+        if self.defense_type not in ("embedding_at", "full_pipeline_at", "adversarial"):
+            return victim_wrapper
+
+        # Determine AT checkpoint path
+        at_type = 'embedding' if self.defense_type in ('adversarial', 'embedding_at') else 'full_pipeline'
+        defense_checkpoint = self.defense_params.get("checkpoint")
+
+        if defense_checkpoint is None:
+            defense_checkpoint = os.path.join(
+                self.path_config.get_basemodel_dir(
+                    model=self.victim_model, dataset=self.dataset_name, inr_config=self.inr_config
+                ),
+                f"adversarial_{at_type}",
+                "best.pt"
+            )
+
+        if not os.path.exists(defense_checkpoint):
+            print(f"Warning: AT defense checkpoint not found: {defense_checkpoint}")
+            print("Running with base model (no AT defense applied)")
+            return victim_wrapper
+
+        print(f"Loading adversarial training defense from: {defense_checkpoint}")
+        ckpt = torch.load(defense_checkpoint, weights_only=False, map_location=self.device)
+
+        # Load weights based on AT type
+        if at_type == 'embedding':
+            # Embedding AT: Load encoder and classifier separately
+            if 'encoder' in ckpt and ckpt['encoder'] is not None:
+                if hasattr(victim_wrapper, 'nfnet') and victim_wrapper.nfnet is not None:
+                    victim_wrapper.nfnet.load_state_dict(ckpt['encoder'])
+                    print("  Loaded AT encoder weights")
+            if 'classifier' in ckpt and ckpt['classifier'] is not None:
+                if hasattr(victim_wrapper, 'clf') and victim_wrapper.clf is not None:
+                    victim_wrapper.clf.load_state_dict(ckpt['classifier'])
+                    print("  Loaded AT classifier weights")
+        else:
+            # Full pipeline AT: Load entire victim_wrapper state
+            if 'victim_wrapper' in ckpt:
+                victim_wrapper.load_state_dict(ckpt['victim_wrapper'])
+                print("  Loaded full AT victim wrapper weights")
+
+        print(f"AT defense loaded successfully (type={at_type})")
+        return victim_wrapper
 
     def get_result_dict(self, result: Any = None) -> Dict[str, Any]:
         """Standardize result format across all attack types.
@@ -2376,7 +2540,7 @@ class Attacks:
 
         # Image-space attacks (default / main use case)
         if self.attack_space == "image":
-            assert self.attack_type in ("gaussian", "transfer", "e2e", "i2i-hypernet", "i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive")
+            assert self.attack_type in ("gaussian", "transfer", "e2e", "i2i-hypernet", "i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive", "inr2vec", "mlp")
             # Gaussian / transfer – use pre-generated or on-the-fly generated x_adv / inr_adv
             if self.attack_type in ("gaussian", "transfer"):
                 return self._run_image_perturbation_attack(**kwargs)
@@ -2388,7 +2552,7 @@ class Attacks:
 
             # Hypernet: train or attack (i2i or i2i-hypernet are the same)
             if self.attack_type == "i2i-hypernet":  # image to inr via hypernet
-                assert self.victim_model in ("nfn", "nft", "scalegmn", "dws", "inr2vec"), "i2i attack only supports NFN, NFT, DWS, or ScaleGMN victim models"
+                assert self.victim_model in ("nfn", "nft", "scalegmn", "dws", "inr2vec", "mlp"), "i2i attack only supports NFN, NFT, DWS, or ScaleGMN victim models"
                 # Optional hyperparameter search mode
                 if kwargs.get("i2i_search", False):
                     return self.run_i2i_hparam_search(**kwargs)
@@ -2407,8 +2571,9 @@ class Attacks:
                 inr_loader = self._build_original_and_inr_loader()
                 victim_dict = self._load_victim_model(self.victim_model, self.dataset_name, inr_loader, **kwargs)
                 victim_wrapped = VictimWrapper(self.victim_model, victim_dict, device=self.device)
+                # Apply AT defense if enabled
+                victim_wrapped = self.load_at_defended_victim(victim_wrapped, inr_loader)
                 victim_wrapped.eval()
-
 
                 print(f"Training hypernet for {self.attack_type} attack...")
                 surrogate = run_train_hypernet(
@@ -2419,12 +2584,16 @@ class Attacks:
                     **kwargs)
                 
                 print(f"Running hypernet attack for {self.attack_type} attack...")
+                # Get denoiser if defense is enabled
+                denoiser = self.get_diffusion_denoiser()
                 result = run_hypernet_attack(
-                    dataset_name=self.dataset_name, 
-                    surrogate=surrogate, 
+                    dataset_name=self.dataset_name,
+                    surrogate=surrogate,
                     victim=victim_wrapped,
                     victim_model=self.victim_model,
                     base_path=self.base_path,
+                    denoiser=denoiser,
+                    defense_mode=self.defense_params.get("mode", "denoise_only") if self.defense_enabled else None,
                     **kwargs)
                 
                 self.wandb.log({
@@ -2439,7 +2608,7 @@ class Attacks:
             # Similar to i2e but predicts INR weights instead of embeddings
             # Note: Only NFT and NFN are supported because they have the encoder-decoder structure
             if self.attack_type in ("i2i-fd", "i2i-naive"):
-                assert self.victim_model in ("nfn", "nft", "dws", "scalegmn"), "i2i attack only supports NFN and NFT victim models (they have encoder-decoder structure with inr2array)"
+                assert self.victim_model in ("nfn", "nft", "dws", "scalegmn", "inr2vec", "mlp"), "i2i attack only supports NFN and NFT victim models (they have encoder-decoder structure with inr2array)"
                 # Ensure exp_ckpt_path is set using PathConfig
                 if "exp_ckpt_path" not in kwargs or kwargs["exp_ckpt_path"] is None:
                     kwargs["exp_ckpt_path"] = self.path_config.ensure_attack_checkpoint_dir(
@@ -2454,6 +2623,8 @@ class Attacks:
                 inr_loader = self._build_original_and_inr_loader()
                 victim_dict = self._load_victim_model(self.victim_model, self.dataset_name, inr_loader, **kwargs)
                 victim_wrapped = VictimWrapper(self.victim_model, victim_dict, device=self.device)
+                # Apply AT defense if enabled
+                victim_wrapped = self.load_at_defended_victim(victim_wrapped, inr_loader)
                 victim_wrapped.eval()
 
                 surrogate = run_train_i2i_surrogate(
@@ -2465,12 +2636,16 @@ class Attacks:
                     type="FD" if self.attack_type == "i2i-fd" else "Naive"
                 )
                 print(f"Running i2i surrogate attack for {self.attack_type} attack...")
+                # Get denoiser if defense is enabled
+                denoiser = self.get_diffusion_denoiser()
                 result = run_i2i_surrogate_attack(
                     dataset_name=self.dataset_name,
                     surrogate=surrogate,
                     victim=victim_wrapped,
                     type="FD" if self.attack_type == "i2i-fd" else "Naive",
                     base_path=self.base_path,
+                    denoiser=denoiser,
+                    defense_mode=self.defense_params.get("mode", "denoise_only") if self.defense_enabled else None,
                     **kwargs
                 )
                 self.wandb.log({
@@ -2483,7 +2658,7 @@ class Attacks:
             # Surrogate: train or attack (i2e: image-to-embedding)
             # Note: i2e attacks only support NFT victim model (requires embedding stage)
             if self.attack_type in ("i2e-fd", "i2e-naive"):
-                assert self.victim_model in ("nft", "inr2vec"), "i2e attack only supports NFT or Inr2Vec victim models"
+                assert self.victim_model in ("nft", "inr2vec", "mlp"), "i2e attack only supports NFT, Inr2Vec, or MLP victim models"
                 # Ensure exp_ckpt_path is set using PathConfig
                 if "exp_ckpt_path" not in kwargs or kwargs["exp_ckpt_path"] is None:
                     kwargs["exp_ckpt_path"] = self.path_config.ensure_attack_checkpoint_dir(
@@ -2504,6 +2679,8 @@ class Attacks:
                 inr_loader = self._build_original_and_inr_loader()
                 victim_dict = self._load_victim_model(self.victim_model, self.dataset_name, inr_loader, **kwargs)
                 victim_wrapped = VictimWrapper(self.victim_model, victim_dict, device=self.device)
+                # Apply AT defense if enabled
+                victim_wrapped = self.load_at_defended_victim(victim_wrapped, inr_loader)
                 victim_wrapped.eval()
 
                 surrogate = run_train_i2e_surrogate(
@@ -2515,13 +2692,16 @@ class Attacks:
                     base_path=self.base_path,
                     **kwargs,
                 )
+                # Get denoiser if defense is enabled
+                denoiser = self.get_diffusion_denoiser()
                 return run_i2e_surrogate_attack(
                     dataset_name=self.dataset_name,
                     surrogate=surrogate,
                     victim=victim_wrapped,
                     type="FD" if self.attack_type == "i2e-fd" else "Naive",
                     base_path=self.base_path,
-
+                    denoiser=denoiser,
+                    defense_mode=self.defense_params.get("mode", "denoise_only") if self.defense_enabled else None,
                     **kwargs
                 )
             
@@ -3132,8 +3312,8 @@ class Attacks:
                 nfnet.train()
                 clf.train()
 
-
-            return {"nfnet": nfnet, "clf": clf}
+            result = {"nfnet": nfnet, "clf": clf}
+            return self._apply_at_defense_to_dict(result, dataset_name, victim_model)
 
         if victim_model == "nfn":
 
@@ -3209,7 +3389,8 @@ class Attacks:
                 nfnet.eval()
             else:
                 nfnet.train()
-            return {"nfnet": nfnet}
+            result = {"nfnet": nfnet}
+            return self._apply_at_defense_to_dict(result, dataset_name, victim_model)
 
         if victim_model == "scalegmn":
             # Load ScaleGMN model
@@ -3258,7 +3439,8 @@ class Attacks:
                 model.eval()
             else:
                 model.train()
-            return {"scalegmn": model, "config": conf}
+            result = {"scalegmn": model, "config": conf}
+            return self._apply_at_defense_to_dict(result, dataset_name, victim_model)
 
         if victim_model == "mwt":
             # Load MWT model components
@@ -3324,13 +3506,14 @@ class Attacks:
                 siren_rgb.train()
                 classifier.train()
                 meta_sgd.train()
-            return {
+            result = {
                 "siren_rgb": siren_rgb,
                 "classifier": classifier,
                 "meta_sgd": meta_sgd,
                 "PI": PI,
                 "config": conf
             }
+            return self._apply_at_defense_to_dict(result, dataset_name, victim_model)
 
         if victim_model == "dws":
             # Add DWSNets to path
@@ -3389,9 +3572,10 @@ class Attacks:
                     print(f"Warning: DWS checkpoint not found at {ckpt_path}")
 
                 model.eval()
-            else: 
+            else:
                 model.train()
-            return {"dws": model, "config": {}, "weight_shapes": weight_shapes, "bias_shapes": bias_shapes}
+            result = {"dws": model, "config": {}, "weight_shapes": weight_shapes, "bias_shapes": bias_shapes}
+            return self._apply_at_defense_to_dict(result, dataset_name, victim_model)
 
         if victim_model == "inr2vec":
             # Load INR2Vec encoder and classifier
@@ -3475,14 +3659,20 @@ class Attacks:
                     encoder.load_state_dict(ckpt["encoder"])
                     print(f"Loaded INR2Vec encoder from {encoder_ckpt_path}")
                 else:
-                    print(f"Warning: INR2Vec encoder checkpoint not found at {encoder_ckpt_path}")
+                    raise FileNotFoundError(
+                        f"INR2Vec encoder checkpoint not found at {encoder_ckpt_path}. "
+                        f"Run ensure_basemodel_trained() first or train the model manually."
+                    )
 
                 if os.path.exists(classifier_ckpt_path):
                     clf_ckpt = torch.load(classifier_ckpt_path, weights_only=False, map_location=self.device)
                     classifier.load_state_dict(clf_ckpt["net"])
                     print(f"Loaded INR2Vec classifier from {classifier_ckpt_path}")
                 else:
-                    print(f"Warning: INR2Vec classifier checkpoint not found at {classifier_ckpt_path}")
+                    raise FileNotFoundError(
+                        f"INR2Vec classifier checkpoint not found at {classifier_ckpt_path}. "
+                        f"Run ensure_basemodel_trained() first or train the classifier manually."
+                    )
 
                 encoder.eval()
                 classifier.eval()
@@ -3490,9 +3680,84 @@ class Attacks:
                 encoder.train()
                 classifier.train()
 
-            return {"encoder": encoder, "clf": classifier, "hidden_dim": hidden_dim}
+            print(f"[DEBUG _load_victim_model inr2vec] hidden_dim: {hidden_dim}")
+            print(f"[DEBUG _load_victim_model inr2vec] encoder_ckpt_path: {encoder_ckpt_path}")
+            print(f"[DEBUG _load_victim_model inr2vec] classifier_ckpt_path: {classifier_ckpt_path}")
+            print(f"[DEBUG _load_victim_model inr2vec] self.inr_config: {self.inr_config}")
+            result = {"encoder": encoder, "clf": classifier, "hidden_dim": hidden_dim}
+            return self._apply_at_defense_to_dict(result, dataset_name, victim_model)
 
         raise ValueError(f"Unsupported victim_model: {victim_model}")
+
+    def _apply_at_defense_to_dict(
+        self,
+        victim_dict: Dict[str, Any],
+        dataset_name: str,
+        victim_model: str,
+    ) -> Dict[str, Any]:
+        """Apply adversarial training defense weights to victim model dict.
+
+        This is used for gaussian/transfer attacks that work with model dicts
+        instead of VictimWrapper.
+
+        Args:
+            victim_dict: Dictionary containing model components
+            dataset_name: Dataset name
+            victim_model: Victim model type
+
+        Returns:
+            Updated victim_dict with AT defense weights if enabled
+        """
+        if not self.defense_enabled:
+            return victim_dict
+
+        if self.defense_type not in ("embedding_at", "full_pipeline_at", "adversarial"):
+            return victim_dict
+
+        # Determine AT checkpoint path
+        at_type = 'embedding' if self.defense_type in ('adversarial', 'embedding_at') else 'full_pipeline'
+        defense_checkpoint = self.defense_params.get("checkpoint")
+
+        if defense_checkpoint is None:
+            defense_checkpoint = os.path.join(
+                self.path_config.get_basemodel_dir(
+                    model=victim_model, dataset=dataset_name, inr_config=self.inr_config
+                ),
+                f"adversarial_{at_type}",
+                "best.pt"
+            )
+
+        if not os.path.exists(defense_checkpoint):
+            print(f"Warning: AT defense checkpoint not found: {defense_checkpoint}")
+            print("Running with base model (no AT defense applied)")
+            return victim_dict
+
+        print(f"Loading adversarial training defense from: {defense_checkpoint}")
+        ckpt = torch.load(defense_checkpoint, weights_only=False, map_location=self.device)
+
+        # Load weights based on AT type and model type
+        if at_type == 'embedding':
+            # Embedding AT: Load encoder and classifier separately
+            if 'encoder' in ckpt and ckpt['encoder'] is not None:
+                # Map to correct key based on model type
+                if 'nfnet' in victim_dict and victim_dict['nfnet'] is not None:
+                    victim_dict['nfnet'].load_state_dict(ckpt['encoder'])
+                    print("  Loaded AT encoder weights -> nfnet")
+                elif 'encoder' in victim_dict and victim_dict['encoder'] is not None:
+                    victim_dict['encoder'].load_state_dict(ckpt['encoder'])
+                    print("  Loaded AT encoder weights -> encoder")
+            if 'classifier' in ckpt and ckpt['classifier'] is not None:
+                if 'clf' in victim_dict and victim_dict['clf'] is not None:
+                    victim_dict['clf'].load_state_dict(ckpt['classifier'])
+                    print("  Loaded AT classifier weights -> clf")
+        else:
+            # Full pipeline AT: More complex - would need to reconstruct VictimWrapper
+            # For now, warn that this mode requires VictimWrapper-based attacks
+            print(f"Warning: full_pipeline_at defense requires VictimWrapper-based attacks")
+            print("Use surrogate attacks (i2i-*, i2e-*) for full pipeline AT evaluation")
+
+        print(f"AT defense loaded successfully (type={at_type})")
+        return victim_dict
 
     # ------------------------------
     # Evaluation on perturbed dataset (shared for gaussian/transfer)

@@ -7,7 +7,7 @@ description: "Train all models and attack with all methods"
 # Shared configuration
 defaults:
   base_path: /mnt/data0/jayoung/INR-Robustness
-  output_dir: /home/user/jayoung/INR-Robustness/src/results
+  output_dir: /root/INR-Robustness/src/results
 
 # Default INR configuration
 inr_config:
@@ -23,9 +23,9 @@ models:
   - inr2vec
 
 datasets:
-  - mnist
-  - fashion
   - cifar
+  # - fashion
+  # - mnist
 
 attacks:
   # Image-space attacks

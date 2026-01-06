@@ -61,8 +61,17 @@ def main(surrogate=None,
          device='cuda',
          wandb_manager: Optional[WandbManager] = None,
          base_path=None,
+         denoiser=None,
+         defense_mode=None,
          **kwargs,
          ):
+    """
+    Run i2i surrogate attack (i2i-fd or i2i-naive).
+
+    Defense parameters:
+        denoiser: Optional DiffusionDenoiser for defense
+        defense_mode: 'denoise_only' or 'refit' (refit refits INR after denoising)
+    """
     # Extract optional INR config from kwargs
     siren_path = kwargs.pop("siren_path", None)
     inr_config = kwargs.pop("inr_config", None)
@@ -102,6 +111,14 @@ def main(surrogate=None,
     sample_wsfeat = WeightSpaceFeatures(*sample_batch[0]).to("cpu")
     weight_shapes = [tuple(w.shape[1:]) for w in sample_wsfeat.weights]
     bias_shapes = [tuple(b.shape[1:]) for b in sample_wsfeat.biases]
+
+    # Debug: Print shapes and config
+    # print(f"[DEBUG attack_surrogate_i2i] weight_shapes: {weight_shapes}")
+    # print(f"[DEBUG attack_surrogate_i2i] bias_shapes: {bias_shapes}")
+    # print(f"[DEBUG attack_surrogate_i2i] inr_config: {inr_config}")
+    # print(f"[DEBUG attack_surrogate_i2i] victim type: {type(victim)}")
+    # if hasattr(victim, 'hidden_dim'):
+    #     print(f"[DEBUG attack_surrogate_i2i] victim.hidden_dim: {victim.hidden_dim}")
 
     c_out = 3 if dataset_name == "cifar" else 1
     size = 32 if dataset_name == "cifar" else 28
@@ -166,6 +183,10 @@ def main(surrogate=None,
         amp=True,
         device=device,
     )
+    # Defense info
+    if denoiser is not None:
+        print(f"Defense enabled: mode={defense_mode}")
+
     print(f"PGD attack initialized with eps={eps}, alpha={gamma}, steps={steps}, norm={norm}")
 
     for i, (inrs, imgs, labels) in tqdm(enumerate(testloader)):
@@ -186,15 +207,21 @@ def main(surrogate=None,
             clean_correct += (clean_pred == labels).sum().item()
             clean_total += labels.numel()
 
-            # Adversarial accuracy
-            adv_logits, adv_wsfeat = model(adv_imgs, return_wsfeat=True)
+            # Adversarial accuracy - apply defense if denoiser is provided
+            if denoiser is not None:
+                adv_imgs_defended = denoiser(adv_imgs)
+                adv_logits, adv_wsfeat = model(adv_imgs_defended, return_wsfeat=True)
+            else:
+                adv_logits, adv_wsfeat = model(adv_imgs, return_wsfeat=True)
             adv_pred = adv_logits.argmax(dim=1)
             adv_correct += (adv_pred == labels).sum().item()
             adv_total += labels.numel()
 
         # Visualization every 10 batches
         if i % 10 == 1:
-            fig, axes = plt.subplots(4, 4, figsize=(12, 12))
+            # Add column for denoised image if denoiser is available
+            n_cols = 5 if denoiser is not None else 4
+            fig, axes = plt.subplots(4, n_cols, figsize=(3 * n_cols, 12))
             for j in range(4):
                 # Original image
                 x_img = torch.permute(imgs[j], (1, 2, 0)).detach().cpu()
@@ -229,6 +256,15 @@ def main(surrogate=None,
                 axes[j, 3].imshow(adv_recon_img)
                 axes[j, 3].set_title("Adv INR Recon")
                 axes[j, 3].axis("off")
+
+                # Denoised image if denoiser is available
+                if denoiser is not None:
+                    x_denoised = torch.permute(adv_imgs_defended[j], (1, 2, 0)).detach().cpu()
+                    x_denoised = (x_denoised + 1.0) / 2.0
+                    x_denoised = x_denoised.clamp(0, 1).numpy()
+                    axes[j, 4].imshow(x_denoised)
+                    axes[j, 4].set_title("Denoised Image")
+                    axes[j, 4].axis("off")
 
             plt.tight_layout()
             exp_plot_path = kwargs.get("exp_plot_path", ".")

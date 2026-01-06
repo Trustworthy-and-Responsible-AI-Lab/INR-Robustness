@@ -3,6 +3,7 @@ Train a diffusion model on images.
 """
 
 import argparse
+import os
 
 from improved_diffusion import dist_util, logger
 from improved_diffusion.image_datasets import load_data
@@ -20,6 +21,35 @@ def main():
     args = create_argparser().parse_args()
 
     dist_util.setup_dist()
+
+    # Initialize wandb if enabled
+    if args.use_wandb and dist_util.get_rank() == 0:
+        import wandb
+        wandb.init(
+            project=args.wandb_project,
+            name=args.wandb_run_name or f"ddpm_{args.data_name}_{args.image_size}",
+            config={
+                "data_name": args.data_name,
+                "image_size": args.image_size,
+                "num_channels": args.num_channels,
+                "num_res_blocks": args.num_res_blocks,
+                "attention_resolutions": args.attention_resolutions,
+                "dropout": args.dropout,
+                "learn_sigma": args.learn_sigma,
+                "diffusion_steps": args.diffusion_steps,
+                "noise_schedule": args.noise_schedule,
+                "use_kl": args.use_kl,
+                "lr": args.lr,
+                "batch_size": args.batch_size,
+                "schedule_sampler": args.schedule_sampler,
+            }
+        )
+        # Configure logger with wandb
+        log_format = "stdout,log,csv,wandb"
+    else:
+        log_format = "stdout,log,csv"
+
+    os.environ["OPENAI_LOG_FORMAT"] = log_format
     logger.configure()
 
     logger.log("creating model and diffusion...")
@@ -69,6 +99,11 @@ def main():
         lr_anneal_steps=args.lr_anneal_steps,
     ).run_loop()
 
+    # Finish wandb run
+    if args.use_wandb and dist_util.get_rank() == 0:
+        import wandb
+        wandb.finish()
+
 
 def create_argparser():
     defaults = dict(
@@ -86,6 +121,10 @@ def create_argparser():
         resume_checkpoint="",
         use_fp16=False,
         fp16_scale_growth=1e-3,
+        # WandB settings
+        use_wandb=False,
+        wandb_project="improved-diffusion",
+        wandb_run_name="",
     )
     defaults.update(model_and_diffusion_defaults())
     parser = argparse.ArgumentParser()

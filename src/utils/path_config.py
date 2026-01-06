@@ -425,10 +425,16 @@ class PathConfig:
         extra_aug: Optional[int] = None,
     ) -> str:
         """Get path to inr2array model checkpoint."""
-        return os.path.join(
-            self.get_inr2array_dir(model, dataset, inr_config, latent_dim, extra_aug),
-            "embeddings.pt"
-        )
+        if model == "nft":
+            return os.path.join(
+                self.get_inr2array_dir(model, dataset, inr_config, latent_dim, extra_aug),
+                "embeddings.pt"
+            )
+        elif model == "inr2vec":
+            return os.path.join(
+                self.get_basemodel_dir(model, dataset, inr_config, extra_aug=extra_aug),
+                "embeddings", "embeddings.pt"
+            )
 
     def get_inr2array_checkpoint(
         self,

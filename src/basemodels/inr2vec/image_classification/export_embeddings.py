@@ -89,7 +89,7 @@ def export_embeddings(config: Dict[str, Any]) -> None:
 
     # Load checkpoint
     ckpt_path = Path(config["ckpt_path"])
-    ckpt = torch.load(ckpt_path, map_location="cuda")
+    ckpt = torch.load(ckpt_path, map_location="cuda", weights_only=False)
 
     # Get saved config
     saved_config = ckpt.get("config", config)
