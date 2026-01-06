@@ -124,6 +124,49 @@ class CurriculumClsWeight:
         self.current_step += 1
 
 
+class CurriculumLossWeights:
+    """
+    Curriculum learning that scales up reconstruction losses when cls_loss is introduced.
+
+    After delay_steps, other loss weights (img, kl, fw) are scaled up by recon_scale_factor
+    to counterbalance the newly introduced cls_loss.
+    """
+    def __init__(self, cls_weight, delay_steps, recon_scale_factor=2.5, warmup_steps=1, lr_decay_factor=0.1):
+        self.cls_weight = cls_weight
+        self.delay_steps = delay_steps
+        self.recon_scale_factor = recon_scale_factor  # Scale factor for img/kl/fw after cls starts
+        self.warmup_steps = warmup_steps  # Steps to ramp up cls_weight
+        self.lr_decay_factor = lr_decay_factor  # LR multiplier after delay (e.g., 0.1 = 10x smaller)
+        self.current_step = 0
+        self._lr_decayed = False  # Track if LR decay has been applied
+
+    def get_cls_weight(self):
+        if self.current_step < self.delay_steps:
+            return 0.0
+        adjusted_step = self.current_step - self.delay_steps
+        progress = min(adjusted_step / max(self.warmup_steps, 1), 1.0)
+        return self.cls_weight * progress
+
+    def get_recon_scale(self):
+        """Returns scale factor for reconstruction losses (img, kl, fw)."""
+        if self.current_step < self.delay_steps:
+            return 1.0
+        # Ramp up scale factor along with cls_weight
+        adjusted_step = self.current_step - self.delay_steps
+        progress = min(adjusted_step / max(self.warmup_steps, 1), 1.0)
+        return 1.0 + (self.recon_scale_factor - 1.0) * progress
+
+    def should_decay_lr(self):
+        """Returns True once when it's time to decay LR (at delay_steps)."""
+        if not self._lr_decayed and self.current_step >= self.delay_steps:
+            self._lr_decayed = True
+            return True
+        return False
+
+    def step(self):
+        self.current_step += 1
+
+
 def image_hypernetwork_loss_with_cls(mask, kl, fw, cls_weight, model_output, gt, victim=None, convert_fn=None):
     """
     Hypernetwork loss with classification loss through victim model.
@@ -132,32 +175,51 @@ def image_hypernetwork_loss_with_cls(mask, kl, fw, cls_weight, model_output, gt,
         mask: Optional mask for image loss
         kl: Weight for latent loss
         fw: Weight for hypo weight loss
-        cls_weight: Weight for classification loss (can be float or CurriculumClsWeight)
+        cls_weight: Weight for classification loss (can be float, CurriculumClsWeight, or CurriculumLossWeights)
         model_output: Model output containing 'model_out', 'latent_vec', 'hypo_params'
         gt: Ground truth containing 'img' and 'label'
         victim: VictimWrapper for classification (optional, required if cls_weight > 0)
         convert_fn: Function to convert hypo_params to WeightSpaceFeatures
 
     Returns:
-        Dictionary of losses
+        Dictionary of losses (includes _weight entries for logging curriculum progress)
     """
-    losses = {
-        'img_loss': image_mse(mask, model_output, gt)['img_loss'],
-        'latent_loss': kl * latent_loss(model_output),
-        'hypo_weight_loss': fw * hypo_weight_loss(model_output)
-    }
-
-    # Handle curriculum learning for cls_weight
-    if isinstance(cls_weight, CurriculumClsWeight):
+    # Handle different curriculum learning modes
+    recon_scale = 1.0
+    if isinstance(cls_weight, CurriculumLossWeights):
+        current_cls_weight = cls_weight.get_cls_weight()
+        recon_scale = cls_weight.get_recon_scale()
+        cls_weight.step()
+    elif isinstance(cls_weight, CurriculumClsWeight):
         current_cls_weight = cls_weight.get_weight()
         cls_weight.step()
     else:
         current_cls_weight = cls_weight
 
+    # Compute raw losses (unweighted)
+    raw_img_loss = image_mse(mask, model_output, gt)['img_loss']
+    raw_latent_loss = latent_loss(model_output)
+    raw_hypo_weight_loss = hypo_weight_loss(model_output)
+
+    # Apply recon_scale to reconstruction losses (to counterbalance cls_loss)
+    losses = {
+        'img_loss': recon_scale * raw_img_loss,
+        'latent_loss': recon_scale * kl * raw_latent_loss,
+        'hypo_weight_loss': recon_scale * fw * raw_hypo_weight_loss,
+        # Log curriculum weights for monitoring
+        'recon_scale_weight': torch.tensor(recon_scale),
+        'current_cls_weight': torch.tensor(current_cls_weight),
+        # Log raw (unweighted) losses for comparison
+        'raw_img_loss': raw_img_loss.detach(),
+        'raw_latent_loss': raw_latent_loss.detach(),
+        'raw_hypo_weight_loss': raw_hypo_weight_loss.detach(),
+    }
+
     # Add classification loss if victim is provided and cls_weight > 0
     if victim is not None and convert_fn is not None and current_cls_weight > 0:
         cls_loss_val = classification_loss(model_output, gt, victim, convert_fn)
         losses['cls_loss'] = current_cls_weight * cls_loss_val
+        losses['raw_cls_loss'] = cls_loss_val.detach()
 
     return losses
 

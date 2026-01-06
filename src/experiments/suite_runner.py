@@ -678,7 +678,8 @@ class ExperimentSuite:
             kl_weight = attack_params.get("kl_weight", 0.1)
             fw_weight = attack_params.get("fw_weight", 100)
             cls_weight = attack_params.get("cls_weight", 0.1)
-            param_parts = [str(lr), str(kl_weight), str(fw_weight), str(cls_weight)]
+            recon_scale_factor = attack_params.get("recon_scale_factor", 1.0)
+            param_parts = [str(lr), str(kl_weight), str(fw_weight), str(cls_weight), str(recon_scale_factor)]
 
         elif attack_type in ("i2i-fd", "i2e-fd"):
             lr = attack_params.get("lr", 5e-5)

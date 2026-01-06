@@ -7,7 +7,7 @@ from .meta_modules import *
 from .utils import *
 from .training import *
 from .loss_functions import *
-from .loss_functions import CurriculumClsWeight
+from .loss_functions import CurriculumClsWeight, CurriculumLossWeights
 
 from torch.utils.data import DataLoader
 import configargparse
@@ -135,7 +135,9 @@ def main(dataset_name,
      # Check for curriculum learning option
      use_curriculum = kwargs.get('use_curriculum', True)  # Default: use curriculum
      curriculum_delay_epochs = kwargs.get('curriculum_delay_epochs', 50)  # Delay before cls_loss starts
-     curriculum_warmup_epochs = kwargs.get('curriculum_warmup_epochs', 100)  # Epochs to ramp up cls_loss
+     curriculum_warmup_epochs = kwargs.get('curriculum_warmup_epochs', 10)  # Epochs to ramp up cls_loss
+     recon_scale_factor = kwargs.get('recon_scale_factor', 1.0)  # Scale factor for recon losses when cls starts
+     lr_decay_factor = kwargs.get('lr_decay_factor', 0.1)  # LR decay factor when cls starts (0.1 = 10x smaller)
 
      # Use loss with classification if victim is provided
      if victim is not None and cls_weight > 0:
@@ -144,17 +146,35 @@ def main(dataset_name,
                steps_per_epoch = len(coord_dataset) // batch_size
                delay_steps = curriculum_delay_epochs * steps_per_epoch
                warmup_steps = curriculum_warmup_epochs * steps_per_epoch
-               curriculum_cls_weight = CurriculumClsWeight(
-                    target_weight=cls_weight,
-                    warmup_steps=warmup_steps,
-                    delay_steps=delay_steps
-               )
-               print(f"Using curriculum learning for cls_loss:")
-               print(f"  - Delay: {curriculum_delay_epochs} epochs ({delay_steps} steps)")
-               print(f"  - Warmup: {curriculum_warmup_epochs} epochs ({warmup_steps} steps)")
-               print(f"  - Target cls_weight: {cls_weight}")
-               loss_fn = partial(image_hypernetwork_loss_with_cls, None, kl_weight, fw_weight, curriculum_cls_weight,
-                                victim=victim, convert_fn=convert_fn)
+
+               if recon_scale_factor > 1.0:
+                    # Use CurriculumLossWeights: scale up recon losses to counterbalance cls_loss
+                    curriculum_weights = CurriculumLossWeights(
+                         cls_weight=cls_weight,
+                         delay_steps=delay_steps,
+                         recon_scale_factor=recon_scale_factor,
+                         warmup_steps=warmup_steps
+                    )
+                    print(f"Using curriculum learning with recon scaling:")
+                    print(f"  - Delay: {curriculum_delay_epochs} epochs ({delay_steps} steps)")
+                    print(f"  - Warmup: {curriculum_warmup_epochs} epochs ({warmup_steps} steps)")
+                    print(f"  - cls_weight: {cls_weight}")
+                    print(f"  - recon_scale_factor: {recon_scale_factor}x (applied to img/kl/fw after delay)")
+                    loss_fn = partial(image_hypernetwork_loss_with_cls, None, kl_weight, fw_weight, curriculum_weights,
+                                     victim=victim, convert_fn=convert_fn)
+               else:
+                    # Use CurriculumClsWeight: only ramp up cls_weight
+                    curriculum_cls_weight = CurriculumClsWeight(
+                         target_weight=cls_weight,
+                         warmup_steps=warmup_steps,
+                         delay_steps=delay_steps
+                    )
+                    print(f"Using curriculum learning for cls_loss:")
+                    print(f"  - Delay: {curriculum_delay_epochs} epochs ({delay_steps} steps)")
+                    print(f"  - Warmup: {curriculum_warmup_epochs} epochs ({warmup_steps} steps)")
+                    print(f"  - Target cls_weight: {cls_weight}")
+                    loss_fn = partial(image_hypernetwork_loss_with_cls, None, kl_weight, fw_weight, curriculum_cls_weight,
+                                     victim=victim, convert_fn=convert_fn)
           else:
                loss_fn = partial(image_hypernetwork_loss_with_cls, None, kl_weight, fw_weight, cls_weight,
                                 victim=victim, convert_fn=convert_fn)
@@ -165,12 +185,15 @@ def main(dataset_name,
 
      root_path = exp_ckpt_path
 
-     # Set early stopping to start when cls_loss begins (if using curriculum)
+     # Set early stopping and LR decay to start when cls_loss begins (if using curriculum)
      if use_curriculum and victim is not None and cls_weight > 0:
           early_stopping_start = curriculum_delay_epochs
+          lr_decay_epoch = curriculum_delay_epochs
           print(f"Early stopping will start at epoch {early_stopping_start} (when cls_loss begins)")
+          print(f"LR will decay by {lr_decay_factor}x at epoch {lr_decay_epoch}")
      else:
           early_stopping_start = 0
+          lr_decay_epoch = None
 
      model = train(model=model,
                     train_dataloader=dataloader,
@@ -185,7 +208,9 @@ def main(dataset_name,
                     wandb_manager=wandb_manager,
                     image_resolution=image_resolution,
                     epochs_til_image_log=10,
-                    early_stopping_start_epoch=early_stopping_start)
+                    early_stopping_start_epoch=early_stopping_start,
+                    lr_decay_epoch=lr_decay_epoch,
+                    lr_decay_factor=lr_decay_factor)
      return model
 
 if __name__ == "__main__":

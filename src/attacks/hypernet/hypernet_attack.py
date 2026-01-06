@@ -247,17 +247,32 @@ def main(surrogate=None,
             x_adv_img = builder.build_img_from_wts_and_bs(wsfeats_adv, if_wsfeat=True)
             x_img = builder.build_img_from_wts_and_bs(wsfeats_clean, if_wsfeat=True)
 
-            x = (x + 1.0) / 2.0
-            fig, axes = plt.subplots(4, 2, figsize=(6, 4 * 2))
+            x_raw = (x + 1.0) / 2.0  # Denormalize raw image
+            fig, axes = plt.subplots(4, 3, figsize=(9, 4 * 2))
             for j in range(4):
-                axes[j, 0].imshow(x_img[j].detach().cpu().numpy())
-                # axes[j, 1].imshow(x_adv_img[j].permute(1, 2, 0).detach().cpu().numpy())
-                axes[j, 1].imshow(x_adv_img[j].detach().cpu().numpy())
+                # Get images for this sample
+                raw_img = x_raw[j].permute(1, 2, 0).detach().cpu()
+                clean_img = torch.tensor(x_img[j].detach().cpu().numpy())
+                perturbed_img = torch.tensor(x_adv_img[j].detach().cpu().numpy())
 
-                axes[j, 0].set_title(f"Clean Original")
-                axes[j, 1].set_title("Perturbed Original")
+                # Compute PSNR (between raw and reconstructions)
+                mse_clean = ((raw_img - clean_img) ** 2).mean()
+                mse_perturbed = ((raw_img - perturbed_img) ** 2).mean()
+                psnr_clean = 10 * torch.log10(1.0 / mse_clean) if mse_clean > 0 else float('inf')
+                psnr_perturbed = 10 * torch.log10(1.0 / mse_perturbed) if mse_perturbed > 0 else float('inf')
 
-                axes[j, 0].axis("off"), axes[j, 1].axis("off")
+                # Raw input image
+                axes[j, 0].imshow(raw_img.numpy())
+                # Clean reconstruction from hypernet
+                axes[j, 1].imshow(clean_img.numpy())
+                # Perturbed reconstruction from hypernet
+                axes[j, 2].imshow(perturbed_img.numpy())
+
+                axes[j, 0].set_title("Raw Image")
+                axes[j, 1].set_title(f"Clean Recon\nPSNR: {psnr_clean:.2f} dB")
+                axes[j, 2].set_title(f"Perturbed Recon\nPSNR: {psnr_perturbed:.2f} dB")
+
+                axes[j, 0].axis("off"), axes[j, 1].axis("off"), axes[j, 2].axis("off")
 
             plt.tight_layout()
             exp_plot_path = kwargs.get("exp_plot_path", ".")

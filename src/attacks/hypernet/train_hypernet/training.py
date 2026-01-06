@@ -95,7 +95,8 @@ def log_reconstruction_images(model, model_input, gt, wandb_manager, epoch, imag
 def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_checkpoint, model_dir, loss_fn,
           summary_fn, val_dataloader=None, double_precision=False, clip_grad=False, use_lbfgs=False, loss_schedules=None,
           wandb_manager: Optional[WandbManager] = None, image_resolution=None, epochs_til_image_log=10,
-          use_amp=True, early_stopping_patience=20, early_stopping_start_epoch=0):
+          use_amp=True, early_stopping_patience=20, early_stopping_start_epoch=0,
+          lr_decay_epoch=None, lr_decay_factor=0.1):
     """
     Training loop with mixed precision, cosine annealing LR, and early stopping.
 
@@ -103,6 +104,8 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
         use_amp: Use automatic mixed precision (default True)
         early_stopping_patience: Stop if no improvement for this many epochs (default 20)
         early_stopping_start_epoch: Don't check early stopping before this epoch (default 0)
+        lr_decay_epoch: Epoch at which to decay LR (None = no decay, use with curriculum)
+        lr_decay_factor: Factor to multiply LR by at lr_decay_epoch (default 0.1 = 10x smaller)
     """
     optim = torch.optim.Adam(lr=lr, params=model.parameters())
 
@@ -112,8 +115,14 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
         optim = torch.optim.LBFGS(lr=lr, params=model.parameters(), max_iter=50000, max_eval=50000,
                                   history_size=50, line_search_fn='strong_wolfe')
 
-    # Learning rate scheduler
-    scheduler = CosineAnnealingLR(optim, T_max=epochs, eta_min=lr * 0.01)
+    # Learning rate scheduler (for phase 1: reconstruction)
+    # If lr_decay_epoch is set, use cosine annealing until that epoch, then decay
+    if lr_decay_epoch is not None:
+        scheduler = CosineAnnealingLR(optim, T_max=lr_decay_epoch, eta_min=lr * 0.1)
+    else:
+        scheduler = CosineAnnealingLR(optim, T_max=epochs, eta_min=lr * 0.01)
+
+    lr_decayed = False  # Track if LR decay has been applied
 
     # Mixed precision scaler
     scaler = amp.GradScaler(enabled=use_amp and not use_lbfgs)
@@ -180,6 +189,9 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
 
                 train_loss = 0.
                 loss_strs = []
+                # Entries to skip when computing total loss (logging-only)
+                log_only_prefixes = ('raw_', 'recon_scale_', 'current_cls_')
+
                 for loss_name, loss in losses.items():
                     single_loss = loss.mean()
 
@@ -191,6 +203,11 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
 
                     if wandb_manager is not None:
                         wandb_manager.log({loss_name: single_loss.item()})
+
+                    # Skip logging-only entries from total loss
+                    if loss_name.startswith(log_only_prefixes):
+                        continue
+
                     train_loss += single_loss
                     loss_strs.append(f"{loss_name}={single_loss.item():.6f}")
 
@@ -254,8 +271,20 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
 
             total_steps += 1
 
-        # Step the scheduler at end of each epoch
-        scheduler.step()
+        # Step the scheduler at end of each epoch (only before lr_decay_epoch)
+        if lr_decay_epoch is None or epoch < lr_decay_epoch:
+            scheduler.step()
+
+        # Apply LR decay at lr_decay_epoch (for phase 2: classification fine-tuning)
+        if lr_decay_epoch is not None and epoch == lr_decay_epoch and not lr_decayed:
+            old_lr = optim.param_groups[0]['lr']
+            new_lr = lr * lr_decay_factor  # Decay from initial LR, not current
+            for param_group in optim.param_groups:
+                param_group['lr'] = new_lr
+            lr_decayed = True
+            print(f"[Epoch {epoch}] LR decayed: {old_lr:.2e} -> {new_lr:.2e} (factor={lr_decay_factor})")
+            if wandb_manager is not None:
+                wandb_manager.log({"lr_decay_applied": 1.0})
 
         # Log reconstruction images every epochs_til_image_log epochs
         if epoch % epochs_til_image_log == 0 and last_model_input is not None and image_resolution is not None:
