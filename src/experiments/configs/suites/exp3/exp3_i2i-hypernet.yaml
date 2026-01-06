@@ -11,10 +11,7 @@ defaults:
 
 # Use pre-trained models with default INRs
 models:
-  - nft
-  - nfn
-  - scalegmn
-  - dws
+  - inr2vec
 
 datasets:
   - cifar

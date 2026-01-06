@@ -270,7 +270,7 @@ def main(surrogate=None,
 
             x_raw = (x + 1.0) / 2.0
             # Add denoised image visualization if denoiser is available
-            n_cols = 3 if denoiser is not None else 2
+            n_cols = 4 if denoiser is not None else 3
             fig, axes = plt.subplots(4, n_cols, figsize=(3 * n_cols, 4 * 2))
             for j in range(4):
                 # Get images for this sample
