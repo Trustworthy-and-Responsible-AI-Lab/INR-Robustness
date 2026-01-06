@@ -1,16 +1,13 @@
-from math import e
 import os
 import math
-import hydra
+import argparse
+from typing import Optional
+
 import torch
 from torch import nn
+from torch.utils.data import default_collate, DataLoader
 from tqdm import tqdm
-from omegaconf import OmegaConf
-from torch.utils.data import default_collate
-import argparse
-from torch.utils.data import DataLoader
 import matplotlib.pyplot as plt
-from typing import Optional
 
 from utils.wandb_manager import WandbManager
 from utils.path_config import PathConfig
@@ -21,10 +18,7 @@ from attacks.torchattacks.attacks.pgdl1 import PGDL1
 from attacks.torchattacks.attacks.pgdl2 import PGDL2
 
 from .train_hypernet.meta_modules import ConvolutionalNeuralProcessImplicit2DHypernet
-from basemodels.utils.nfn.nfn.common import network_spec_from_wsfeat, WeightSpaceFeatures, state_dict_to_tensors
-from basemodels.nft import TransformerClassifier
-from basemodels.utils.nfn.data_utils import SirenOriginalAndEmbeddingDataset
-from basemodels.inr2array import AutoEncoder
+from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures, state_dict_to_tensors
 from ..gaussian_perturb.make_gaussian_perturbed_samples import assert_within_eps
 
 class MLP(nn.Module):
@@ -55,43 +49,48 @@ def convert_to_state_dicts(hypo_params):
     return state_dicts
 
 class SurrogateClassifier(nn.Module):
-    """Image -> Embedding surrogate -> Classifier (logits)."""
-    def __init__(self, surrogate: nn.Module, classifier: nn.Module, nfnet: nn.Module=None, emb_shape=(16, 256)):
+    """Image -> Hypernet (INR weights) -> Victim model -> logits.
+
+    This class wraps a hypernet surrogate that generates INR weights from images,
+    and a victim model (VictimWrapper) that classifies INR weights.
+
+    Supports all victim model types: NFT, NFN, DWS, ScaleGMN, INR2Vec.
+    """
+    def __init__(self, surrogate: nn.Module, victim: nn.Module):
+        """
+        Args:
+            surrogate: Hypernet model that generates INR weights from images
+            victim: VictimWrapper that classifies INR weights (supports any model type)
+        """
         super().__init__()
         self.surrogate = surrogate
-        self.nfnet = nfnet if nfnet is not None else None
-        self.classifier = classifier 
-        self.emb_shape = emb_shape
+        self.victim = victim
 
     def forward(self, x, return_wts_and_bs=False):
-        b = x.shape[0]
-        # x = x.permute(0, 2, 3, 1)
-        # emb = self.surrogate.encoder(x)
-        # inr = self.surrogate.hyper_net(emb)
-        # inr, _ = self.surrogate.get_hypo_net_weights({'img_sparse': x}, eval=True)
-        inr, _ = self.surrogate.get_hypo_net_weights({'img_sparse': x}, eval=True)
+        """
+        Forward pass: Image -> INR weights -> Victim model -> logits.
+
+        Args:
+            x: Input images (B, C, H, W)
+            return_wts_and_bs: If True, also return the generated INR weights
+
+        Returns:
+            logits or (logits, wsfeat) if return_wts_and_bs=True
+        """
+        # Generate INR weights from images using hypernet
+        inr, _ = self.surrogate.get_hypo_net_weights({'img_sparse': x})
         hypo_params_state_dicts = convert_to_state_dicts(inr)
         wts_and_bs = [state_dict_to_tensors(sd) for sd in hypo_params_state_dicts]
         wts_and_bs = default_collate(wts_and_bs)
-        wts_and_bs = WeightSpaceFeatures(*wts_and_bs).to(x.device)
-        # weights_list_per_sample, biases_list_per_sample = [], []
-        # for sd in hypo_params_state_dicts:
-        #     ws, bs = state_dict_to_tensors(sd)
-        #     weights_list_per_sample.append(ws)
-        #     biases_list_per_sample.append(bs)
-        # weights_per_layer = list(zip(*weights_list_per_sample))
-        # biases_per_layer  = list(zip(*biases_list_per_sample))
-        # weights_batched = [torch.stack(tensors, dim=0).to(x.device) for tensors in weights_per_layer]
-        # biases_batched  = [torch.stack(tensors, dim=0).to(x.device) for tensors in biases_per_layer]
-        # wts_and_bs = WeightSpaceFeatures(tuple(weights_batched), tuple(biases_batched))
-        if self.nfnet is not None: # NFT
-            embedding = self.nfnet.encode(wts_and_bs)
-        else: # NFN 
-            embedding = wts_and_bs
+        wsfeat = WeightSpaceFeatures(*wts_and_bs).to(x.device)
+
+        # Use victim wrapper to get logits (handles all model types)
+        logits = self.victim(wsfeat)
+
         if return_wts_and_bs:
-            return self.classifier(embedding), wts_and_bs
+            return logits, wsfeat
         else:
-            return self.classifier(embedding)
+            return logits
 
 def main(surrogate=None,
          surrogate_ckpt=None,
@@ -104,6 +103,19 @@ def main(surrogate=None,
 ):
     """
     Run hypernet attack (i2i-hypernet).
+
+    This attack generates adversarial images that, when processed by the hypernet,
+    produce INR weights that fool the victim classifier. Supports all victim model
+    types: NFT, NFN, DWS, ScaleGMN, INR2Vec.
+
+    Args:
+        surrogate: Pre-loaded hypernet model (optional, will load from ckpt if None)
+        surrogate_ckpt: Path to hypernet checkpoint
+        dataset_name: 'mnist', 'fashion', or 'cifar'
+        victim: VictimWrapper instance (required) - handles all model architectures
+        device: Device to use
+        wandb_manager: Optional WandbManager for logging
+        base_path: Base path for data
 
     Additional kwargs for INR ablation studies:
         siren_path: Optional custom siren path
@@ -146,66 +158,28 @@ def main(surrogate=None,
         split="test",
         split_points=dataset_split_points,
     )
-    # testset: SirenOriginalAndEmbeddingDataset = hydra.utils.instantiate(cfg.dset, split="test")
-    testloader = DataLoader(testset, batch_size=128, shuffle=False, num_workers=8, drop_last=False)
+    testloader = DataLoader(testset, batch_size=64, shuffle=False, num_workers=8, drop_last=False)
 
-    # surrogate model
+    # surrogate model configuration
     in_ch = 3 if dataset_name == "cifar" else 1
     side = 32 if dataset_name == "cifar" else 28
-    emb_shape = (16, 256)
 
     if surrogate is None:
-        surrogate = ConvolutionalNeuralProcessImplicit2DHypernet(in_features=in_ch,
-                                                                 out_features=in_ch,
-                                                                 image_resolution=(side, side),
-                                                                 hidden_features=inr_hidden_features,
-                                                                 num_hidden_layers=inr_hidden_layers
-                                                                 ).to(device)
+        surrogate = ConvolutionalNeuralProcessImplicit2DHypernet(
+            in_features=in_ch,
+            out_features=in_ch,
+            image_resolution=(side, side),
+            hidden_features=inr_hidden_features,
+            num_hidden_layers=inr_hidden_layers
+        ).to(device)
 
-
-        # surrogate_ckpt = path_config.get_attack_checkpoint_path(
-        #     attack_type="i2i-hypernet",
-        #     dataset=dataset_name,
-        #     victim_model=victim_model,
-        # )
-        if os.path.exists(surrogate_ckpt):
+        if surrogate_ckpt and os.path.exists(surrogate_ckpt):
             surrogate.load_state_dict(torch.load(surrogate_ckpt, map_location="cpu", weights_only=False))
+            print(f"Loaded surrogate checkpoint from {surrogate_ckpt}")
     surrogate.eval()
-    # hid = surrogate.encoder(img)
-    # inr = surrogate.hyper_net(hid) -> nfn here
-    # embedding = surrogate.hypo_net(img, inr) 
 
-    # load inr2array model (NFN encoder)
-    # inr2array_cfg = OmegaConf.load(path_config.get_hydra_config(model=victim_model, dataset=dataset_name, subdir="inr2array", inr_config=inr_config))
-    # nfnet_state = torch.load(path_config.get_inr2array_checkpoint(model=victim_model, dataset=dataset_name, inr_config=inr_config), map_location="cpu", weights_only=False)
-
-    # Build NFN spec using a small sample from the data and current surrogate
-    # with torch.no_grad():
-    #     # return params, img, embedding, data_label
-
-    #     x_sample = next(iter(testloader))[1].to(device)
-    #     emb_sample = surrogate.encoder(x_sample)
-    #     params_sample = surrogate.hyper_net(emb_sample)
-    #     sd_list = convert_to_state_dicts(params_sample)
-    #     wnb = [state_dict_to_tensors(sd) for sd in sd_list]
-    #     wnb = default_collate(wnb)
-    #     wsfeat_sample = WeightSpaceFeatures(*wnb).to("cpu")
-    #     spec = network_spec_from_wsfeat(wsfeat_sample, set_all_dims=True)
-
-    # nfnet = hydra.utils.instantiate(inr2array_cfg.model, spec, dset_data_type=dataset_name, compile=False).to(device)
-    # nfnet.load_state_dict(nfnet_state)
-    # nfnet.eval()
-
-    # # for p in nfnet.parameters():
-    # #     p.requires_grad = False
-
-    # clf_state = torch.load(path_config.get_classifier_checkpoint(model=victim_model, dataset=dataset_name, inr_config=inr_config), map_location="cpu", weights_only=False)
-    # clf = TransformerClassifier().to(device)
-    # clf.load_state_dict(clf_state)
-    # clf.eval()
-
-    # Note: SurrogateClassifier takes (surrogate, classifier, nfnet)
-    model = SurrogateClassifier(surrogate, victim.clf, victim.nfnet).to(device)
+    # SurrogateClassifier wraps hypernet and victim (supports all model types)
+    model = SurrogateClassifier(surrogate, victim).to(device)
 
     # evaluation
     clean_correct, adv_correct, total = 0, 0, 0
@@ -231,7 +205,7 @@ def main(surrogate=None,
         eps = eps_scaled
 
     gamma = 2 * eps / steps
-    builder = BatchedINRBuilder(batch_size=64, 
+    builder = BatchedINRBuilder(
                                 sidelen=side, 
                                 hidden_features=inr_hidden_features, 
                                 hidden_layers=inr_hidden_layers, 
@@ -303,42 +277,13 @@ def main(surrogate=None,
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset_name", type=str, default="mnist")
-    parser.add_argument("--victim_model", type=str, default="nft")
-    parser.add_argument("--wandb", action="store_true", help="Enable wandb logging")
-    args = parser.parse_args()
+    # NOTE: Standalone execution requires loading victim model.
+    # For proper usage, run via suite_runner.py or run_attacks.py which handle model loading.
+    # This block is for reference/testing only.
+    raise NotImplementedError(
+        "Standalone execution is not supported. "
+        "Use suite_runner.py or run_attacks.py to run hypernet attack, "
+        "which properly loads the victim model (VictimWrapper)."
+    )
 
-    # Initialize wandb manager for standalone execution (project defaults to INR-Robustness-exp)
-    wandb_manager = WandbManager(enabled=args.wandb)
-    if args.wandb:
-        run_name = wandb_manager.generate_run_name(
-            dataset=args.dataset_name,
-            model=args.victim_model,
-            attack_type="hypernet",
-        )
-        wandb_manager.init_run(
-            name=run_name,
-            group=f"hypernet_attack_{args.dataset_name}",
-            tags=wandb_manager.generate_tags(
-                dataset=args.dataset_name,
-                model=args.victim_model,
-                attack_type="hypernet",
-            ),
-            config=dict(
-                dataset=args.dataset_name,
-                victim_model=args.victim_model,
-            ),
-            job_type="attack",
-        )
-
-    try:
-        _ = main(
-            dataset_name=args.dataset_name,
-            victim_model=args.victim_model,
-            wandb_manager=wandb_manager,
-        )
-    finally:
-        wandb_manager.finish_run()
-
-    # This attack is available for NFN, NFT, and ScaleGMN.
+    # This attack is available for all victim model types: NFT, NFN, DWS, ScaleGMN, INR2Vec.

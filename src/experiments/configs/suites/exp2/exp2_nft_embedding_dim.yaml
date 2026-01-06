@@ -14,14 +14,14 @@ models:
   - nft
 
 datasets:
-  - mnist
-  - cifar
+  # - mnist
+  # - cifar
   - fashion
   
 embedding_dims: 
-  - 64
+  # - 64
   - 128
-  - 512
+  # - 512
 
 attacks:
   # Image-space attacks
@@ -60,12 +60,12 @@ attacks:
       epochs: 100
 
 
-  # - attack_space: image
-  #   attack_type: i2e-naive
-  #   params:
-  #     lr: 5.0e-05
-  #     lam_emb: 1.0
-  #     epochs: 100
+  - attack_space: image
+    attack_type: i2e-naive
+    params:
+      lr: 5.0e-05
+      lam_emb: 1.0
+      epochs: 100
 
 
   - attack_space: image

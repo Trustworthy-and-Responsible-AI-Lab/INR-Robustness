@@ -199,7 +199,7 @@ class PathConfig:
         if checkpoint_name:
             filename = checkpoint_name
         elif attack_type.lower() == "i2i-hypernet":
-            filename = "model_final.pth"
+            filename = "checkpoints/model_final.pth"
         elif attack_type.lower() in ("i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive"):
             filename = "best_surrogate.pt"
         elif attack_type.lower() == "transfer":
@@ -456,6 +456,70 @@ class PathConfig:
         return os.path.join(
             self.get_classifier_dir(model, dataset, inr_config, latent_dim, extra_aug),
             "best.pt"
+        )
+
+    # =========================================================================
+    # INR2Vec Specific Paths
+    # =========================================================================
+
+    def get_inr2vec_encoder_dir(
+        self,
+        dataset: str,
+        inr_config: Optional[Any] = None,
+        extra_aug: Optional[int] = None,
+    ) -> str:
+        """Get INR2Vec encoder directory."""
+        return os.path.join(
+            self.get_basemodel_dir("inr2vec", dataset, inr_config, extra_aug=extra_aug),
+            "encoder"
+        )
+
+    def get_inr2vec_encoder_checkpoint(
+        self,
+        dataset: str,
+        inr_config: Optional[Any] = None,
+        extra_aug: Optional[int] = None,
+    ) -> str:
+        """Get path to INR2Vec encoder checkpoint."""
+        return os.path.join(
+            self.get_inr2vec_encoder_dir(dataset, inr_config, extra_aug),
+            "ckpts", "best.pt"
+        )
+
+    def get_inr2vec_classifier_dir(
+        self,
+        dataset: str,
+        inr_config: Optional[Any] = None,
+        extra_aug: Optional[int] = None,
+    ) -> str:
+        """Get INR2Vec classifier directory."""
+        return os.path.join(
+            self.get_basemodel_dir("inr2vec", dataset, inr_config, extra_aug=extra_aug),
+            "classifier"
+        )
+
+    def get_inr2vec_classifier_checkpoint(
+        self,
+        dataset: str,
+        inr_config: Optional[Any] = None,
+        extra_aug: Optional[int] = None,
+    ) -> str:
+        """Get path to INR2Vec classifier checkpoint."""
+        return os.path.join(
+            self.get_inr2vec_classifier_dir(dataset, inr_config, extra_aug),
+            "ckpts", "best.pt"
+        )
+
+    def get_inr2vec_embeddings_path(
+        self,
+        dataset: str,
+        inr_config: Optional[Any] = None,
+        extra_aug: Optional[int] = None,
+    ) -> str:
+        """Get path to INR2Vec embeddings file."""
+        return os.path.join(
+            self.get_basemodel_dir("inr2vec", dataset, inr_config, extra_aug=extra_aug),
+            "embeddings", "embeddings.pt"
         )
 
     # =========================================================================

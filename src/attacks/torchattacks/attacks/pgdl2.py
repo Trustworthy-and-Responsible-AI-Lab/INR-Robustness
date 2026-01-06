@@ -88,7 +88,7 @@ class PGDL2(Attack):
                 cost, adv_images, retain_graph=False, create_graph=False
             )[0]
             grad_norms = (
-                torch.norm(grad.view(batch_size, -1), p=2, dim=1)
+                torch.norm(grad.reshape(batch_size, -1), p=2, dim=1)
                 + self.eps_for_division
             )  # nopep8
             grad = grad / grad_norms.view(batch_size, 1, 1, 1)

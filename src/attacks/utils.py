@@ -83,7 +83,6 @@ def dws_to_wsfeat(weights, biases):
 
 class BatchedINRBuilder:
     def __init__(self, 
-                 batch_size, 
                  sidelen, 
                  hidden_features=32, 
                  hidden_layers=1, 
@@ -535,7 +534,7 @@ DATA_MAP = {
     "mnist": torchvision.datasets.MNIST,
 }
 
-def load_data(dname, perturbed=False, data_path=None):
+def load_data(dname, data_path=None):
     DEF_TFM = transforms.Compose([transforms.ToTensor(), transforms.Normalize(torch.Tensor([0.5]), torch.Tensor([0.5]))])
     
     trainset = DATA_MAP[dname](root=data_path, train=True, download=True, transform=DEF_TFM)

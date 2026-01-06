@@ -236,7 +236,7 @@ def train_surrogate(trainloader,
     for epoch in range(epochs):
         epoch_loss = 0
         for b_idx, batch in tqdm(enumerate(trainloader), desc=f"Epoch {epoch}"):
-            with autocast(enabled=True):
+            with torch.amp.autocast('cuda', enabled=False):
                 loss, metrics = step(
                     batch=batch,
                     celoss=celoss,
@@ -254,10 +254,15 @@ def train_surrogate(trainloader,
                     # victim_model=victim_model,
                     device=device
                 )
+
+            if loss.item() != loss.item():  # NaN check
+                raise ValueError(f"NaN loss encountered during train i2i-{type}.")
+
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
 
+            
             # wandb scalars
             log_dict = dict(metrics)
             log_dict["fd/alpha"] = float(alpha) if type == 'FD' else None
@@ -469,9 +474,9 @@ def main(dataset_name=None,
         split="test",
         split_points=dataset_split_points,
     )
-    trainloader = DataLoader(trainset, batch_size=512, shuffle=True, num_workers=8, drop_last=False)
-    valloader = DataLoader(valset, batch_size=512, shuffle=False, num_workers=8, drop_last=False)
-    testloader = DataLoader(testset, batch_size=512, shuffle=False, num_workers=8, drop_last=False)
+    trainloader = DataLoader(trainset, batch_size=64, shuffle=True, num_workers=4, drop_last=False)
+    valloader = DataLoader(valset, batch_size=64, shuffle=False, num_workers=4, drop_last=False)
+    testloader = DataLoader(testset, batch_size=64, shuffle=False, num_workers=4, drop_last=False)
 
     sample_batch = next(iter(trainloader))
     sample_wsfeat = WeightSpaceFeatures(*sample_batch[0]).to("cpu")
@@ -507,7 +512,6 @@ def main(dataset_name=None,
         print(f"Model will be saved to {exp_ckpt_path}")
 
         builder = BatchedINRBuilder(
-            batch_size=512,
             sidelen=size,
             hidden_features=inr_hidden_features,
             hidden_layers=inr_hidden_layers,

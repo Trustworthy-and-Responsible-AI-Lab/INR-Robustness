@@ -61,7 +61,7 @@ def main(
     os.makedirs(x_adv_out_dir, exist_ok=True)
     os.makedirs(inr_adv_out_dir, exist_ok=True)
 
-    builder = BatchedINRBuilder(batch_size=64, 
+    builder = BatchedINRBuilder(
                                 sidelen=sidelen, 
                                 hidden_features=hidden_features, 
                                 hidden_layers=hidden_layers, 

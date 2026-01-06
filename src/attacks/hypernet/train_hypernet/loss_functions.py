@@ -77,6 +77,91 @@ def image_hypernetwork_loss(mask, kl, fw, model_output, gt):
             'hypo_weight_loss': fw * hypo_weight_loss(model_output)}
 
 
+def classification_loss(model_output, gt, victim, convert_fn):
+    """
+    Compute classification loss through victim model.
+
+    Args:
+        model_output: Contains 'hypo_params' from hypernet
+        gt: Contains 'label' for classification target
+        victim: VictimWrapper that classifies INR weights
+        convert_fn: Function to convert hypo_params to WeightSpaceFeatures
+
+    Returns:
+        Cross-entropy loss
+    """
+    hypo_params = model_output['hypo_params']
+    labels = gt['label']
+
+    # Convert hypo_params to WeightSpaceFeatures
+    wsfeat = convert_fn(hypo_params)
+
+    # Get predictions from victim
+    logits = victim(wsfeat)
+
+    # Compute cross-entropy loss
+    ce_loss = F.cross_entropy(logits, labels)
+
+    return ce_loss
+
+
+class CurriculumClsWeight:
+    """Curriculum learning for cls_weight: ramps up from 0 to target over warmup_steps."""
+    def __init__(self, target_weight, warmup_steps, delay_steps=0):
+        self.target_weight = target_weight
+        self.warmup_steps = warmup_steps
+        self.delay_steps = delay_steps  # Steps before cls_loss kicks in
+        self.current_step = 0
+
+    def get_weight(self):
+        if self.current_step < self.delay_steps:
+            return 0.0
+        adjusted_step = self.current_step - self.delay_steps
+        progress = min(adjusted_step / max(self.warmup_steps, 1), 1.0)
+        return self.target_weight * progress
+
+    def step(self):
+        self.current_step += 1
+
+
+def image_hypernetwork_loss_with_cls(mask, kl, fw, cls_weight, model_output, gt, victim=None, convert_fn=None):
+    """
+    Hypernetwork loss with classification loss through victim model.
+
+    Args:
+        mask: Optional mask for image loss
+        kl: Weight for latent loss
+        fw: Weight for hypo weight loss
+        cls_weight: Weight for classification loss (can be float or CurriculumClsWeight)
+        model_output: Model output containing 'model_out', 'latent_vec', 'hypo_params'
+        gt: Ground truth containing 'img' and 'label'
+        victim: VictimWrapper for classification (optional, required if cls_weight > 0)
+        convert_fn: Function to convert hypo_params to WeightSpaceFeatures
+
+    Returns:
+        Dictionary of losses
+    """
+    losses = {
+        'img_loss': image_mse(mask, model_output, gt)['img_loss'],
+        'latent_loss': kl * latent_loss(model_output),
+        'hypo_weight_loss': fw * hypo_weight_loss(model_output)
+    }
+
+    # Handle curriculum learning for cls_weight
+    if isinstance(cls_weight, CurriculumClsWeight):
+        current_cls_weight = cls_weight.get_weight()
+        cls_weight.step()
+    else:
+        current_cls_weight = cls_weight
+
+    # Add classification loss if victim is provided and cls_weight > 0
+    if victim is not None and convert_fn is not None and current_cls_weight > 0:
+        cls_loss_val = classification_loss(model_output, gt, victim, convert_fn)
+        losses['cls_loss'] = current_cls_weight * cls_loss_val
+
+    return losses
+
+
 def function_mse(model_output, gt):
     return {'func_loss': ((model_output['model_out'] - gt['func']) ** 2).mean()}
 

@@ -145,8 +145,20 @@ SIREN_kwargs = {
         "outermost_linear": True,
     },
 }
-def get_batch_siren(dset_type, device="cuda"):
-    siren = Siren(**SIREN_kwargs[dset_type])
+def get_batch_siren(dset_type, siren_config=None, device="cuda"):
+    if siren_config:
+        siren_kwargs = {
+            "first_omega_0": siren_config['first_omega_0'],
+            "hidden_features": siren_config['hidden_features'],
+            "hidden_layers": siren_config['hidden_layers'],
+            "hidden_omega_0": siren_config['hidden_omega_0'],
+            "in_features": SIREN_kwargs[dset_type]['in_features'],
+            "out_features": SIREN_kwargs[dset_type]['out_features'],
+            "outermost_linear": SIREN_kwargs[dset_type]['outermost_linear'],
+            }
+        siren = Siren(**siren_kwargs)
+    else:
+        siren = Siren(**SIREN_kwargs[dset_type])
     print(siren)
     func_model, initial_params = make_functional(siren)
     mgrid_len = 28 if dset_type in ["mnist", "fashion"] else 32
@@ -158,8 +170,20 @@ def get_batch_siren(dset_type, device="cuda"):
     return torch.vmap(func_inp, (0,)), initial_params
 
 
-def get_spatial_batch_siren(dset_type, device="cuda"):
-    siren = Siren(**SIREN_kwargs[dset_type])
+def get_spatial_batch_siren(dset_type, siren_config=None, device="cuda"):
+    if siren_config:
+        siren_kwargs = {
+            "first_omega_0": siren_config['first_omega_0'],
+            "hidden_features": siren_config['hidden_features'],
+            "hidden_layers": siren_config['hidden_layers'],
+            "hidden_omega_0": siren_config['hidden_omega_0'],
+            "in_features": SIREN_kwargs[dset_type]['in_features'],
+            "out_features": SIREN_kwargs[dset_type]['out_features'],
+            "outermost_linear": SIREN_kwargs[dset_type]['outermost_linear'],
+            }
+        siren = Siren(**siren_kwargs)
+    else:
+        siren = Siren(**SIREN_kwargs[dset_type])
     func_model, initial_params = make_functional(siren)
     mgrid_len = 28 if dset_type in ["mnist", "fashion"] else 32
     coords = get_mgrid(mgrid_len, 2).to(device)

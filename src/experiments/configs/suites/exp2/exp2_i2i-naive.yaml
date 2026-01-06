@@ -12,7 +12,7 @@ defaults:
 # Focus on subset of models (can be extended)
 models:
   - dws
-  - nft
+  # - nft
   - nfn
   - scalegmn
 
@@ -27,11 +27,11 @@ inr_ablations:
   # 2.1.1: Width ablation (hidden_features)
   - name: width_ablation
     configs:
-      - depth: 1
-        width: 16
-        scale: 30
-        augment_count: 1
-        training_steps: 5000
+      # - depth: 1
+      #   width: 16
+      #   scale: 30
+      #   augment_count: 1
+      #   training_steps: 5000
 
       - depth: 1
         width: 64
@@ -90,7 +90,7 @@ attacks:
   - attack_space: image
     attack_type: i2i-naive
     params:
-      lr: 5.0e-04
+      lr: 5.0e-05
       lam_inr: 100.0 # instead of lam_emb
       lam_cls: 0.1
       epochs: 100

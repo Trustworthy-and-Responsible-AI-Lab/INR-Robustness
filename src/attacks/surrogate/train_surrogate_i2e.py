@@ -170,9 +170,14 @@ def train_surrogate(trainloader,
                                     if_FD=type=='FD', 
                                     device=device
                                     )
+                
+            if loss.item() != loss.item():  # NaN check
+                raise ValueError(f"NaN loss encountered during train i2i-{type}.")
+            
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
+            
 
             # wandb scalars
             log_dict = dict(metrics)
@@ -360,9 +365,9 @@ def main(dataset_name=None,
         split="test",
         split_points=dataset_split_points,
     )
-    trainloader = DataLoader(trainset, batch_size=512, shuffle=True, num_workers=8, drop_last=False)
-    valloader = DataLoader(valset, batch_size=512, shuffle=False, num_workers=8, drop_last=False)
-    testloader = DataLoader(testset, batch_size=512, shuffle=False, num_workers=8, drop_last=False)
+    trainloader = DataLoader(trainset, batch_size=64, shuffle=True, num_workers=4, drop_last=False)
+    valloader = DataLoader(valset, batch_size=64, shuffle=False, num_workers=4, drop_last=False)
+    testloader = DataLoader(testset, batch_size=64, shuffle=False, num_workers=4, drop_last=False)
 
 
     c_out = 3 if dataset_name == "cifar" else 1
@@ -387,7 +392,6 @@ def main(dataset_name=None,
         print(f"Model will be saved to {exp_ckpt_path}")
 
         builder = BatchedINRBuilder(
-            batch_size=512,
             sidelen=size,
             hidden_features=inr_hidden_features,
             hidden_layers=inr_hidden_layers,
