@@ -338,22 +338,28 @@ class PathConfig:
         Get INR config subdirectory name for ablation studies.
 
         Args:
-            inr_config: INRConfig object or dict with depth, width, scale
+            inr_config: INRConfig object or dict with depth, width, scale, inr_type
 
         Returns:
-            Subdirectory name like "inr_depth2_width64_scale30" or None for default config
+            Subdirectory name like "inr_depth2_width64_scale30", "ffn", or None for default config
         """
         # Extract config values (handle both object and dict)
         if hasattr(inr_config, 'depth'):
             depth = inr_config.depth
             width = inr_config.width
             scale = inr_config.scale
+            inr_type = getattr(inr_config, 'inr_type', 'siren')
         elif isinstance(inr_config, dict):
             depth = inr_config.get('depth', 1)
             width = inr_config.get('width', 32)
             scale = inr_config.get('scale', 30)
+            inr_type = inr_config.get('inr_type', 'siren')
         else:
             return None
+
+        # Handle FFN type
+        if inr_type == "ffn":
+            return "ffn"
 
         # Check if using default config (no subdirectory needed)
         if depth == 1 and width == 32 and scale == 30:
@@ -469,15 +475,15 @@ class PathConfig:
         inr_config: Optional[Any] = None,
     ) -> str:
         """
-        Get siren weights directory.
+        Get siren/FFN weights directory.
 
         Args:
             dataset: Dataset name
             prefix: Siren prefix (default: "randinit_smaller")
-            inr_config: Optional INRConfig object or dict with depth, width, scale
+            inr_config: Optional INRConfig object or dict with depth, width, scale, inr_type
 
         Returns:
-            Path to siren weights directory
+            Path to siren/FFN weights directory
         """
         # If inr_config provided, use it to determine path
         if inr_config is not None:
@@ -495,29 +501,36 @@ class PathConfig:
         inr_config: Any,
     ) -> str:
         """
-        Get siren directory based on INR configuration.
+        Get siren/FFN directory based on INR configuration.
 
-        Supports ablation studies with different SIREN architectures.
+        Supports ablation studies with different SIREN architectures and FFN.
 
         Args:
             dataset: Dataset name
-            inr_config: INRConfig object or dict with depth, width, scale
+            inr_config: INRConfig object or dict with depth, width, scale, inr_type
 
         Returns:
-            Path to siren weights directory for this INR config
+            Path to siren/FFN weights directory for this INR config
         """
         # Extract config values (handle both object and dict)
         if hasattr(inr_config, 'depth'):
             depth = inr_config.depth
             width = inr_config.width
             scale = inr_config.scale
+            inr_type = getattr(inr_config, 'inr_type', 'siren')
         elif isinstance(inr_config, dict):
             depth = inr_config.get('depth', 1)
             width = inr_config.get('width', 32)
             scale = inr_config.get('scale', 30)
+            inr_type = inr_config.get('inr_type', 'siren')
         else:
             raise ValueError(f"inr_config must be INRConfig object or dict, got {type(inr_config)}")
 
+        # Handle FFN type
+        if inr_type == "ffn":
+            return os.path.join(self.base_path, "ffns", dataset)
+
+        # Handle SIREN type
         # Check if using default config (no ablation)
         if depth == 1 and width == 32 and scale == 30:
             # Use standard siren path for default config

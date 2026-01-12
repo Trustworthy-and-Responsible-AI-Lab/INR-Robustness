@@ -293,6 +293,10 @@ class ExperimentSuite:
         """
         experiments = []
 
+        # Check INR type from config (default to siren)
+        inr_config_dict = self.config.get("inr_config", {})
+        inr_type = inr_config_dict.get("inr_type", "siren")
+
         # Check if this is an INR ablation suite
         if "inr_ablations" in self.config:
             experiments = self._generate_inr_ablation_experiments()
@@ -304,6 +308,8 @@ class ExperimentSuite:
             experiments = self._generate_embedding_dim_ablation_experiments()
         elif "extra_aug" in self.config:
             experiments = self._generate_num_inr_ablation_experiments()
+        elif inr_type == "ffn":
+            experiments = self._generate_ffn_experiments()
         else:
             experiments = self._generate_standard_experiments()
 
@@ -342,6 +348,45 @@ class ExperimentSuite:
                 attack_params=dict(attack.get("params", {})),
                 base_path=self.base_path,
                 # gpu_ids=self.gpu_ids,
+            )
+            experiments.append(exp)
+
+        return experiments
+
+    def _generate_ffn_experiments(self) -> List[ExperimentConfig]:
+        """Generate experiments for FFN (Fourier Feature Networks).
+
+        FFN experiments use a different INR representation with path:
+        {base_path}/raw/ffns/{dataset_name}/ffn_{label}s
+        """
+        experiments = []
+
+        models = self.config.get("models", [])
+        datasets = self.config.get("datasets", [])
+        attacks = self.config.get("attacks", [])
+
+        # Create FFN INR config
+        ffn_inr_config = INRConfig(inr_type="ffn")
+
+        # Cartesian product: models × datasets × attacks
+        for model, dataset, attack in itertools.product(models, datasets, attacks):
+            exp_id = f"{self.suite_name}_{dataset}_{model}_{attack.attack_type}_{len(experiments):03d}"
+
+            if attack.attack_type.startswith("i2e") and model in ["dws", "nfn", "scalegmn", "mwt"]:
+                continue
+            if model == "mwt" and attack.attack_type not in ["gaussian", "transfer"]:
+                continue
+
+            exp = ExperimentConfig(
+                experiment_id=exp_id,
+                suite_name=self.suite_name,
+                dataset=dataset,
+                victim_model=model,
+                attack_space=attack.attack_space,
+                attack_type=attack.attack_type,
+                inr_config=ffn_inr_config,
+                attack_params=dict(attack.get("params", {})),
+                base_path=self.base_path,
             )
             experiments.append(exp)
 

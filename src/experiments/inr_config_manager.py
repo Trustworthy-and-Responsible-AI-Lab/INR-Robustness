@@ -18,7 +18,7 @@ from pathlib import Path
 
 @dataclass
 class INRConfig:
-    """Configuration for SIREN INR generation and lookup.
+    """Configuration for SIREN/FFN INR generation and lookup.
 
     Attributes:
         depth: Number of hidden layers (0, 1, 3)
@@ -26,23 +26,29 @@ class INRConfig:
         scale: Frequency scaling factor first_omega_0 (10, 30, 60)
         augment_count: Number of augmented INRs per image (1, 5, 10, 20)
         training_steps: Number of optimization steps (default 5000)
+        inr_type: Type of INR representation ("siren" or "ffn")
     """
     depth: int = 1
     width: int = 32
     scale: int = 30
     augment_count: int = 1
     training_steps: int = 5000
+    inr_type: str = "siren"
 
     def __post_init__(self):
         """Validate configuration parameters."""
-        if self.depth not in [0, 1, 3]:
-            raise ValueError(f"depth must be 0, 1, or 3, got {self.depth}")
-        if self.width not in [16, 32, 64]:
-            raise ValueError(f"width must be 16, 32, or 64, got {self.width}")
-        if self.scale not in [10, 30, 60]:
-            raise ValueError(f"scale must be 10, 30, or 60, got {self.scale}")
-        if self.augment_count not in [1, 5, 10, 20]:
-            raise ValueError(f"augment_count must be 1, 5, 10, or 20, got {self.augment_count}")
+        if self.inr_type not in ["siren", "ffn"]:
+            raise ValueError(f"inr_type must be 'siren' or 'ffn', got {self.inr_type}")
+        # Skip SIREN-specific validation for FFN
+        if self.inr_type == "siren":
+            if self.depth not in [0, 1, 3]:
+                raise ValueError(f"depth must be 0, 1, or 3, got {self.depth}")
+            if self.width not in [16, 32, 64]:
+                raise ValueError(f"width must be 16, 32, or 64, got {self.width}")
+            if self.scale not in [10, 30, 60]:
+                raise ValueError(f"scale must be 10, 30, or 60, got {self.scale}")
+            if self.augment_count not in [1, 5, 10, 20]:
+                raise ValueError(f"augment_count must be 1, 5, 10, or 20, got {self.augment_count}")
 
     def get_inr_path(self, base_path: str, dataset: str, prefix: str = "randinit_smaller") -> str:
         """Get path to INR weights directory.
@@ -54,9 +60,15 @@ class INRConfig:
 
         Returns:
             Path to INR directory following structure:
-            {base_path}/sirens/ablation_siren/
+            For SIREN: {base_path}/sirens/ablation_siren/
                 depth{depth}_width{width}_scale{scale}/{dataset}/
+            For FFN: {base_path}/raw/ffns/{dataset}/
         """
+        # Handle FFN type
+        if self.inr_type == "ffn":
+            return os.path.join(base_path, "ffns", dataset)
+
+        # Handle SIREN type
         # Check if using default config (no ablation)
         if self.depth == 1 and self.width == 32 and self.scale == 30:
             # Use standard siren path for default config
@@ -77,7 +89,7 @@ class INRConfig:
         Args:
             base_path: Root path
             dataset: Dataset name
-            prefix: SIREN prefix
+            prefix: SIREN prefix (ignored for FFN)
 
         Returns:
             True if INRs exist, False otherwise
@@ -88,8 +100,11 @@ class INRConfig:
         if not os.path.exists(inr_path):
             return False
 
-        # For default config, check standard structure
-        if self.depth == 1 and self.width == 32 and self.scale == 30:
+        # For FFN, check for ffn_{label}s directories
+        if self.inr_type == "ffn":
+            expected_labels = [f"ffn_{i}s" for i in range(10)]
+        # For default SIREN config, check standard structure
+        elif self.depth == 1 and self.width == 32 and self.scale == 30:
             # Check for label directories (e.g., randinit_smaller_0s, ..., randinit_smaller_9s)
             expected_labels = [f"{prefix}_{i}s" for i in range(10)]
         else:
@@ -112,6 +127,7 @@ class INRConfig:
             "scale": self.scale,
             "augment_count": self.augment_count,
             "training_steps": self.training_steps,
+            "inr_type": self.inr_type,
         }
 
     @classmethod
@@ -121,6 +137,8 @@ class INRConfig:
 
     def __str__(self) -> str:
         """String representation."""
+        if self.inr_type == "ffn":
+            return f"FFN(aug={self.augment_count})"
         return f"INR(d={self.depth}, w={self.width}, s={self.scale}, aug={self.augment_count})"
 
 

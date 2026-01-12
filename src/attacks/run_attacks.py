@@ -425,13 +425,15 @@ def train_mwt(dataset_name: str, base_path: str,
     return os.path.join(save_dir, "best.pt")
 
 
-def _ensure_dws_splits_json(siren_path: str, dataset_name: str, extra_augs: int = 0):
+def _ensure_dws_splits_json(siren_path: str, dataset_name: str, extra_augs: int = 0, prefix: str = "randinit_smaller"):
     """
     Ensure splits.json exists for DWS training. Generate if not present.
 
     Args:
-        siren_path: Path to SIREN weights directory
+        siren_path: Path to SIREN/FFN weights directory
         dataset_name: 'mnist', 'fashion', or 'cifar'
+        extra_augs: Number of extra augmentations
+        prefix: INR prefix ('randinit_smaller' for SIREN, 'ffn' for FFN)
     """
     import json
     import re
@@ -446,13 +448,12 @@ def _ensure_dws_splits_json(siren_path: str, dataset_name: str, extra_augs: int 
 
     print(f"Generating splits.json for {siren_path}...")
 
-    # Find all SIREN weight files
-    prefix = "randinit_smaller"
+    # Find all SIREN/FFN weight files
     idx_pattern = r"net(\d+)\.pth"
     label_pattern = r"_(\d)s"
     idx_to_path, idx_to_label = {}, {}
 
-    
+
     for sp in glob.glob(f"{siren_path}/{prefix}_[0-9]s/*.pth"):
         idx = int(re.search(idx_pattern, sp).group(1))
         idx_to_path[idx] = sp
@@ -587,9 +588,14 @@ def train_dws(dataset_name: str, base_path: str,
 
     # if kwargs.get('extra_aug', 0) > 0:
     #     siren_path = os.path.join(siren_path,)
+    # Determine INR prefix based on inr_config
+    inr_prefix = "randinit_smaller"
+    if inr_config is not None and hasattr(inr_config, 'inr_type') and inr_config.inr_type == "ffn":
+        inr_prefix = "ffn"
+
     # Ensure splits.json and statistics.pth exist for DWS (generate if missing)
     if siren_path is not None:
-        _ensure_dws_splits_json(siren_path, dataset_name, extra_augs=kwargs.get('extra_aug', 0))
+        _ensure_dws_splits_json(siren_path, dataset_name, extra_augs=kwargs.get('extra_aug', 0), prefix=inr_prefix)
         _ensure_dws_statistics(siren_path, dataset_name, extra_augs=kwargs.get('extra_aug', 0))
 
     # Get INR-config-aware save directory
@@ -903,15 +909,26 @@ class Attacks:
             raise ValueError(f"inr_config must be INRConfig object or dict, got {type(inr_config)}")
 
     def get_siren_path(self):
-        """Get SIREN path (custom or default).
+        """Get SIREN/FFN path (custom or default).
 
         Returns:
-            Path to SIREN weights directory
+            Path to SIREN/FFN weights directory
         """
         if self.custom_siren_path:
             return self.custom_siren_path
         else:
             return os.path.join(self.base_path, "sirens", f"siren_{self.dataset_name}_wts")
+
+    def get_inr_prefix(self):
+        """Get INR prefix for data loading.
+
+        Returns:
+            Prefix string for INR weights (e.g., 'randinit_smaller' for SIREN, 'ffn' for FFN)
+        """
+        if self.inr_config is not None and hasattr(self.inr_config, 'inr_type'):
+            if self.inr_config.inr_type == "ffn":
+                return "ffn"
+        return "randinit_smaller"
 
     def _get_basemodel_checkpoint_path(self, **kwargs) -> str:
         """Get the expected base model checkpoint path based on victim model and INR config.
@@ -1902,8 +1919,8 @@ class Attacks:
         self,
     ) -> DataLoader:
 
-        dset = SirenAndOriginalDataset(siren_path=self.get_siren_path(), 
-                                       siren_prefix="randinit_smaller", 
+        dset = SirenAndOriginalDataset(siren_path=self.get_siren_path(),
+                                       siren_prefix=self.get_inr_prefix(),
                                        data_path=os.path.join(self.base_path, "raw"),
                                        split="test",
                                        split_points=[45000, 50000] if self.dataset_name == "cifar" else [55000, 60000],
@@ -1920,7 +1937,7 @@ class Attacks:
 
         dset = PerturbedDataset(
             siren_path=siren_path,
-            siren_prefix="randinit_smaller",
+            siren_prefix=self.get_inr_prefix(),
             data_path=os.path.join(self.base_path, "raw"),
             embedding_path=embedding_path,
             split="test",
@@ -1953,7 +1970,7 @@ class Attacks:
 
         dset = PerturbedDataset(
             siren_path=siren_path,
-            siren_prefix="randinit_smaller",
+            siren_prefix=self.get_inr_prefix(),
             data_path=os.path.join(self.base_path, "raw"),
             embedding_path=embedding_path,
             split="test",  # Adversarial samples are generated only for test set
@@ -2792,7 +2809,7 @@ class Attacks:
         )
         dset = SirenOriginalAndEmbeddingDataset(
             siren_path=siren_path,
-            siren_prefix="randinit_smaller",
+            siren_prefix=self.get_inr_prefix(),
             data_path=os.path.join(self.base_path, "raw"),
             embedding_path=embedding_path,
             split="test",
