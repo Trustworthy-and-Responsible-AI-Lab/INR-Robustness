@@ -3,8 +3,9 @@
 
 # Update these paths
 # MODEL_PATH="path/to/model050000.pt"  # Your trained model checkpoint
-MODEL_PATH="/tmp/openai-2026-01-05-17-22-20-317717/model220000.pt"
-OUTPUT_PATH="samples_fashion.png"
+# MODEL_PATH="/tmp/openai-2026-01-05-17-22-20-317717/model220000.pt"
+MODEL_PATH="/tmp/openai-2026-01-06-08-57-58-211292/model160000.pt"
+OUTPUT_PATH="samples_mnist.png"
 
 # Must match your training config
 MODEL_FLAGS="--image_size 28 --in_channels 1 --num_channels 128 --num_res_blocks 2 --learn_sigma True --attention_resolutions 14,7"

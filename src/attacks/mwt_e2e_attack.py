@@ -16,6 +16,7 @@ from basemodels.utils.mwt.tconfig import get_config
 from basemodels.utils.mwt.train import build_classifier, forward
 from attacks.utils import BatchedINRBuilder
 
+from attacks.utils import DEFAULT_EPS
 from attacks.torchattacks.attacks.pgd import PGD
 from attacks.torchattacks.attacks.pgdl1 import PGDL1
 from attacks.torchattacks.attacks.pgdl2 import PGDL2
@@ -140,10 +141,7 @@ def main(dataset_name=None,
     # evaluation
     clean_correct, adv_correct, total = 0, 0, 0
 
-    if kwargs.get("eps") is not None:
-        eps = kwargs["eps"]
-    else:
-        eps = 0.3 if dataset_name == "mnist" else 0.03
+    eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
     steps = kwargs.get("steps", 20)
     norm = kwargs.get("norm", "linf")
     eps_scaled = eps * 2

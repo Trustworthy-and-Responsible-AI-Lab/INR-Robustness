@@ -5,8 +5,9 @@ This module implements defense mechanisms that use diffusion models to
 purify adversarial perturbations before classification.
 
 Modes:
-- denoise_only: Denoise image in image space
-- refit: Denoise image, then refit INR from denoised image (most robust)
+- denoise_only: Denoise image in image space (use pre-computed INR weights)
+- refit: Denoise image, then refit INR from denoised image (slow but most robust)
+- surrogate: Denoise image, then use surrogate to predict INR weights (fast alternative to refit)
 
 References:
 - Nie et al., "Diffusion Models for Adversarial Purification" (2022)
@@ -14,9 +15,18 @@ References:
 
 import torch
 import torch.nn as nn
-from typing import Optional, Callable, Dict, Any
+from typing import Optional, Callable
 from dataclasses import dataclass
-from pathlib import Path
+import time
+import logging
+
+# Setup logging for denoising defense
+logger = logging.getLogger(__name__)
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter('[%(name)s] %(message)s'))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
 
 
 @dataclass
@@ -25,35 +35,28 @@ class DiffusionConfig:
     timestep: int = 100           # Diffusion timestep for denoising
     multistep: bool = False       # Use multi-step reverse (slower, potentially better)
     ddim_steps: int = 10          # Number of DDIM steps (only used if multistep=True)
-    mode: str = 'denoise_only'    # 'denoise_only' or 'refit'
+    mode: str = 'denoise_only'    # 'denoise_only', 'refit', or 'surrogate'
     model_path: Optional[str] = None  # Path to diffusion model checkpoint
 
 
 # Dataset-specific default configurations
-# MODEL_FLAGS="--image_size 32 --num_channels 128 --num_res_blocks 3 --learn_sigma True --dropout 0.3"
-# DIFFUSION_FLAGS="--diffusion_steps 4000 --noise_schedule cosine --use_kl True"
-# TRAIN_FLAGS="--lr 1e-4 --batch_size 128 --schedule_sampler loss-second-moment"
 DATASET_CONFIGS = {
     'cifar': {
         'image_size': 32,
-        # "num_channels": 128,
-        # "num_res_blocks": 3,
-        # "learn_sigma": True,
-        # "dropout": 0.3,
         'channels': 3,
         'model_name': 'cifar10_uncond_50M_500K.pt',
-        'normalize_range': (-1, 1),  # Expected input range
+        'normalize_range': (-1, 1),
     },
     'mnist': {
         'image_size': 28,
         'channels': 1,
-        'model_name': 'mnist_diffusion.pt',  # User needs to provide
+        'model_name': 'mnist_diffusion.pt',
         'normalize_range': (-1, 1),
     },
     'fashion': {
         'image_size': 28,
         'channels': 1,
-        'model_name': 'fashion_diffusion.pt',  # User needs to provide
+        'model_name': 'fashion_diffusion.pt',
         'normalize_range': (-1, 1),
     },
 }
@@ -98,13 +101,43 @@ class DiffusionDenoiser(nn.Module):
         if self._diffusion_model is not None:
             return
 
-        if self.dataset == 'cifar':
-            self._load_cifar_diffusion()
-        else:
-            self._load_generic_diffusion()
+        # Dataset-specific model configurations for improved_diffusion
+        DIFFUSION_ARGS = {
+            'cifar': {
+                "image_size": 32,
+                "num_channels": 128,
+                "num_res_blocks": 3,
+                "attention_resolutions": "16,8",
+                "dropout": 0.3,
+                "learn_sigma": True,
+                "diffusion_steps": 4000,
+                "noise_schedule": "cosine",
+                "in_channels": 3,
+            },
+            'fashion': {
+                "image_size": 28,
+                "num_channels": 128,
+                "num_res_blocks": 2,
+                "attention_resolutions": "14,7",
+                "dropout": 0.2,
+                "learn_sigma": True,
+                "diffusion_steps": 1000,
+                "noise_schedule": "cosine",
+                "in_channels": 1,
+            },
+            'mnist': {
+                "image_size": 28,
+                "num_channels": 128,
+                "num_res_blocks": 2,
+                "attention_resolutions": "14,7",
+                "dropout": 0.2,
+                "learn_sigma": True,
+                "diffusion_steps": 1000,
+                "noise_schedule": "cosine",
+                "in_channels": 1,
+            }
+        }
 
-    def _load_cifar_diffusion(self):
-        """Load CIFAR-10 diffusion model using improved_diffusion."""
         try:
             # Add improved_diffusion to path (it's in defences/improved-diffusion/)
             import sys
@@ -116,50 +149,54 @@ class DiffusionDenoiser(nn.Module):
             from improved_diffusion.script_util import (
                 model_and_diffusion_defaults,
                 create_model_and_diffusion,
-                args_to_dict,
             )
 
-            # CIFAR-10 model args (same as DRM.py)
-# MODEL_FLAGS="--image_size 32 --num_channels 128 --num_res_blocks 3 --learn_sigma True --dropout 0.3"
+            # Merge defaults with dataset-specific args
+            model_kwargs = model_and_diffusion_defaults()
+            model_kwargs.update(DIFFUSION_ARGS[self.dataset])
 
-            class Args:
-                image_size = 32
-                in_channels = 3  # CIFAR-10 is RGB
-                num_channels = 128
-                num_res_blocks = 3
-                num_heads = 4
-                num_heads_upsample = -1
-                attention_resolutions = "16,8"
-                dropout = 0.3
-                learn_sigma = True
-                sigma_small = False
-                class_cond = False
-                diffusion_steps = 4000
-                noise_schedule = "cosine"
-                timestep_respacing = ""
-                use_kl = False
-                predict_xstart = False
-                rescale_timesteps = True
-                rescale_learned_sigmas = True
-                use_checkpoint = False
-                use_scale_shift_norm = True
+            model, diffusion = create_model_and_diffusion(**model_kwargs)
 
-            model, diffusion = create_model_and_diffusion(
-                **args_to_dict(Args(), model_and_diffusion_defaults().keys())
-            )
+            # Find checkpoint path
+            ckpt_path = self.config.model_path
+            if ckpt_path is None:
+                # Try to find checkpoint in standard locations
+                base_dir = os.path.dirname(__file__)
+                project_root = os.path.dirname(os.path.dirname(base_dir))
 
-            # Load checkpoint
-            model_path = self.config.model_path
-            if model_path is None:
-                # Default path
-                # model_path = "cifar10/cifar10_uncond_50M_500K.pt"
-                ckpt_path = "/mnt/data0/jayoung/INR-Robustness/defence/cifar/cifar10_uncond_vlb_50M_500K.pt"
+                # Standard checkpoint locations to try
+                candidate_paths = []
+                if self.dataset == 'cifar':
+                    candidate_paths = [
+                        os.path.join(project_root, "defence", "cifar", "cifar10_uncond_vlb_50M_500K.pt"),
+                        os.path.join(base_dir, "checkpoints", "cifar", "cifar10_uncond_vlb_50M_500K.pt"),
+                    ]
+                elif self.dataset == 'mnist':
+                    candidate_paths = [
+                        os.path.join(project_root, "defence", "mnist", "mnist_diffusion.pt"),
+                        os.path.join(base_dir, "checkpoints", "mnist", "mnist_diffusion.pt"),
+                    ]
+                elif self.dataset == 'fashion':
+                    candidate_paths = [
+                        os.path.join(project_root, "defence", "fashion", "model220000.pt"),
+                        os.path.join(base_dir, "checkpoints", "fashion", "model220000.pt"),
+                    ]
 
-            if Path(ckpt_path).exists():
+                # Find first existing checkpoint
+                for path in candidate_paths:
+                    if os.path.exists(path):
+                        ckpt_path = path
+                        break
+
+            # Load checkpoint if found
+            if ckpt_path is not None and os.path.exists(ckpt_path):
+                print(f"Loading diffusion model from: {ckpt_path}")
                 model.load_state_dict(torch.load(ckpt_path, weights_only=False))
             else:
-                print(f"Warning: Diffusion model not found at {ckpt_path}")
-                print("Please download the model and set config.model_path")
+                print(f"Warning: Diffusion model checkpoint not found for {self.dataset}")
+                if 'candidate_paths' in dir():
+                    print(f"Searched paths: {candidate_paths}")
+                print("Please set config.model_path to the checkpoint location")
 
             model.eval().to(self.device)
             self._diffusion_model = model
@@ -168,145 +205,8 @@ class DiffusionDenoiser(nn.Module):
         except ImportError as e:
             raise ImportError(
                 f"Failed to import improved_diffusion: {e}. "
-                "Make sure improved_diffusion is in the defences directory."
+                "Make sure improved_diffusion is in the defences/improved-diffusion directory."
             )
-
-    def _load_generic_diffusion(self):
-        """
-        Load diffusion model for MNIST/Fashion-MNIST.
-
-        Supports both:
-        1. improved_diffusion format (trained with this codebase)
-        2. HuggingFace diffusers format
-        """
-        model_path = self.config.model_path
-        if model_path is None:
-            # Try default paths for improved_diffusion models
-            import os
-            base_path = os.environ.get("INR_ROBUSTNESS_BASE_PATH", "/mnt/data0/jayoung/INR-Robustness")
-            model_path = os.path.join(base_path, "defences", "diffusion", self.dataset, "model.pt")
-
-        if not Path(model_path).exists():
-            print(f"Warning: Diffusion model not found at {model_path}")
-            print(f"Please train a diffusion model for {self.dataset} or set config.model_path")
-            self._diffusion_model = None
-            self._diffusion = None
-            return
-
-        # First try improved_diffusion format (used in this codebase)
-        try:
-            import sys
-            import os
-            diffusion_path = os.path.join(os.path.dirname(__file__), "improved-diffusion")
-            if diffusion_path not in sys.path:
-                sys.path.insert(0, diffusion_path)
-
-            from improved_diffusion.script_util import (
-                model_and_diffusion_defaults,
-                create_model_and_diffusion,
-                args_to_dict,
-            )
-
-            # MNIST/Fashion-MNIST model args
-            cfg = self.dataset_config
-
-            class Args:
-                image_size = cfg['image_size']
-                num_channels = 128
-                num_res_blocks = 2
-                num_heads = 4
-                num_heads_upsample = -1
-                attention_resolutions = "16,8"
-                dropout = 0.1
-                learn_sigma = True
-                sigma_small = False
-                class_cond = False
-                diffusion_steps = 1000
-                noise_schedule = "cosine"
-                timestep_respacing = ""
-                use_kl = False
-                predict_xstart = False
-                rescale_timesteps = True
-                rescale_learned_sigmas = True
-                use_checkpoint = False
-                use_scale_shift_norm = True
-                in_channels = cfg['channels']
-                out_channels = cfg['channels']
-
-            model, diffusion = create_model_and_diffusion(
-                **args_to_dict(Args(), model_and_diffusion_defaults().keys())
-            )
-
-            checkpoint = torch.load(model_path, weights_only=False, map_location=self.device)
-            if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
-                model.load_state_dict(checkpoint['model_state_dict'])
-            else:
-                model.load_state_dict(checkpoint)
-            model.eval().to(self.device)
-            self._diffusion_model = model
-            self._diffusion = diffusion
-            print(f"Loaded improved_diffusion model from {model_path}")
-            return
-
-        except Exception as e:
-            print(f"Failed to load as improved_diffusion format: {e}")
-            print("Trying HuggingFace diffusers format...")
-
-        # Fallback: Try to load from HuggingFace diffusers format
-        try:
-            from diffusers import DDPMPipeline, DDPMScheduler, UNet2DModel
-
-            # Check if it's a diffusers checkpoint
-            if Path(model_path).is_dir():
-                # Load from directory (diffusers format)
-                pipeline = DDPMPipeline.from_pretrained(model_path)
-                self._diffusion_model = pipeline.unet.to(self.device)
-                self._diffusion = pipeline.scheduler
-            else:
-                # Load from single file (custom format)
-                checkpoint = torch.load(model_path, weights_only=False)
-                if isinstance(checkpoint, dict):
-                    # Assume it's a state dict
-                    model = self._create_unet_for_dataset()
-                    model.load_state_dict(checkpoint)
-                    model.to(self.device)
-                    self._diffusion_model = model
-                    self._diffusion = DDPMScheduler(num_train_timesteps=1000)
-                else:
-                    self._diffusion_model = checkpoint.to(self.device)
-
-        except ImportError:
-            print("Warning: diffusers library not installed. Install with: pip install diffusers")
-            self._diffusion_model = None
-            self._diffusion = None
-
-    def _create_unet_for_dataset(self) -> nn.Module:
-        """Create a UNet model appropriate for the dataset."""
-        try:
-            from diffusers import UNet2DModel
-
-            cfg = self.dataset_config
-            return UNet2DModel(
-                sample_size=cfg['image_size'],
-                in_channels=cfg['channels'],
-                out_channels=cfg['channels'],
-                layers_per_block=2,
-                block_out_channels=(128, 128, 256, 256),
-                down_block_types=(
-                    "DownBlock2D",
-                    "DownBlock2D",
-                    "AttnDownBlock2D",
-                    "DownBlock2D",
-                ),
-                up_block_types=(
-                    "UpBlock2D",
-                    "AttnUpBlock2D",
-                    "UpBlock2D",
-                    "UpBlock2D",
-                ),
-            )
-        except ImportError:
-            raise ImportError("diffusers library required for generic diffusion models")
 
     def denoise(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -318,42 +218,58 @@ class DiffusionDenoiser(nn.Module):
         Returns:
             Denoised images, same shape and range
         """
+        start_time = time.time()
+        logger.info(f"[Denoise] Starting denoising for batch of {x.shape[0]} images, shape={x.shape}")
+
+        load_start = time.time()
         self._load_diffusion_model()
+        load_time = time.time() - load_start
+        if load_time > 0.01:  # Only log if loading took noticeable time
+            logger.info(f"[Denoise] Model loading took {load_time:.3f}s")
 
         if self._diffusion_model is None:
             print("Warning: No diffusion model loaded, returning input unchanged")
             return x
 
         t = self.config.timestep
+        logger.info(f"[Denoise] Using timestep t={t}, multistep={self.config.multistep}")
 
-        if self.dataset == 'cifar':
-            return self._denoise_cifar(x, t)
-        else:
-            return self._denoise_generic(x, t)
+        denoise_start = time.time()
+        result = self._denoise(x, t)
+        denoise_time = time.time() - denoise_start
 
-    def _denoise_cifar(self, x: torch.Tensor, t: int) -> torch.Tensor:
-        """Denoise using CIFAR-10 improved_diffusion model."""
+        total_time = time.time() - start_time
+        logger.info(f"[Denoise] Denoising complete: {denoise_time:.3f}s (total: {total_time:.3f}s, {total_time/x.shape[0]:.3f}s/image)")
+
+        return result
+
+    def _denoise(self, x: torch.Tensor, t: int) -> torch.Tensor:
+        """Denoise using improved_diffusion model."""
         batch_size = x.shape[0]
         t_batch = torch.tensor([t] * batch_size, device=self.device)
 
         # Add noise (forward diffusion)
+        forward_start = time.time()
         noise = torch.randn_like(x)
         x_t = self._diffusion.q_sample(x_start=x, t=t_batch, noise=noise)
+        forward_time = time.time() - forward_start
+        logger.debug(f"[Denoise._denoise] Forward diffusion (q_sample): {forward_time:.4f}s")
 
         # Denoise (reverse diffusion)
+        reverse_start = time.time()
         with torch.no_grad():
             if self.config.multistep:
                 # Multi-step reverse with DDIM-style subsampling for speed
-                # Instead of t steps, use ddim_steps (default 10)
                 ddim_steps = self.config.ddim_steps
-                # Create subsampled timestep sequence
                 step_size = max(1, t // ddim_steps)
                 timesteps = list(range(t - 1, -1, -step_size))
                 if timesteps[-1] != 0:
                     timesteps.append(0)
 
+                logger.info(f"[Denoise._denoise] Multistep reverse: {len(timesteps)} steps (ddim_steps={ddim_steps})")
                 out = x_t
-                for i in timesteps:
+                for step_idx, i in enumerate(timesteps):
+                    step_start = time.time()
                     t_batch_i = torch.tensor([i] * batch_size, device=self.device)
                     out = self._diffusion.p_sample(
                         self._diffusion_model,
@@ -361,6 +277,10 @@ class DiffusionDenoiser(nn.Module):
                         t_batch_i,
                         clip_denoised=True
                     )['sample']
+                    if step_idx % max(1, len(timesteps) // 5) == 0:  # Log every ~20% progress
+                        logger.debug(f"[Denoise._denoise] Step {step_idx+1}/{len(timesteps)} (t={i}): {time.time() - step_start:.4f}s")
+                reverse_time = time.time() - reverse_start
+                logger.info(f"[Denoise._denoise] Multistep reverse complete: {reverse_time:.3f}s")
                 return out
             else:
                 # Single-step prediction of x_start (fastest)
@@ -370,50 +290,9 @@ class DiffusionDenoiser(nn.Module):
                     t_batch,
                     clip_denoised=True
                 )['pred_xstart']
+                reverse_time = time.time() - reverse_start
+                logger.info(f"[Denoise._denoise] Single-step reverse (p_sample): {reverse_time:.3f}s")
                 return out
-
-    def _denoise_generic(self, x: torch.Tensor, t: int) -> torch.Tensor:
-        """Denoise using generic diffusers model."""
-        try:
-            from diffusers import DDPMScheduler
-        except ImportError:
-            return x
-
-        batch_size = x.shape[0]
-
-        # Set timestep
-        self._diffusion.set_timesteps(1000)
-
-        # Add noise
-        noise = torch.randn_like(x)
-        timestep = torch.tensor([t] * batch_size, device=self.device)
-        x_t = self._diffusion.add_noise(x, noise, timestep)
-
-        # Denoise
-        with torch.no_grad():
-            if self.config.multistep:
-                # Multi-step reverse with DDIM-style subsampling for speed
-                ddim_steps = self.config.ddim_steps
-                step_size = max(1, t // ddim_steps)
-                timesteps = list(range(t, 0, -step_size))
-                if 0 not in timesteps:
-                    timesteps.append(0)
-
-                sample = x_t
-                for t_i in timesteps:
-                    if t_i == 0:
-                        break
-                    t_tensor = torch.tensor([t_i] * batch_size, device=self.device)
-                    model_output = self._diffusion_model(sample, t_tensor).sample
-                    sample = self._diffusion.step(model_output, t_i, sample).prev_sample
-                return sample
-            else:
-                # Single step prediction (approximate) - fastest
-                model_output = self._diffusion_model(x_t, timestep).sample
-                # Use predicted noise to recover x_0
-                alpha_t = self._diffusion.alphas_cumprod[t]
-                x_0_pred = (x_t - (1 - alpha_t).sqrt() * model_output) / alpha_t.sqrt()
-                return torch.clamp(x_0_pred, -1, 1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass - denoise the input."""
@@ -433,22 +312,30 @@ class DiffusionDefendedClassifier(nn.Module):
         inr_builder: Optional[Callable] = None,
         classifier: nn.Module = None,
         mode: str = 'denoise_only',
+        surrogate: Optional[nn.Module] = None,
+        surrogate_unflatten: Optional[Callable] = None,
     ):
         """
         Args:
             denoiser: DiffusionDenoiser instance
             inr_builder: Function to fit INR from image (for 'refit' mode)
             classifier: Base classifier (wsfeat -> logits)
-            mode: 'denoise_only' or 'refit'
+            mode: 'denoise_only', 'refit', or 'surrogate'
+            surrogate: Surrogate model for 'surrogate' mode (image -> INR weights)
+            surrogate_unflatten: Function to unflatten surrogate output to wsfeat
         """
         super().__init__()
         self.denoiser = denoiser
         self.inr_builder = inr_builder
         self.classifier = classifier
         self.mode = mode
+        self.surrogate = surrogate
+        self.surrogate_unflatten = surrogate_unflatten
 
         if mode == 'refit' and inr_builder is None:
             raise ValueError("'refit' mode requires inr_builder function")
+        if mode == 'surrogate' and (surrogate is None or surrogate_unflatten is None):
+            raise ValueError("'surrogate' mode requires surrogate model and unflatten function")
 
     def forward(
         self,
@@ -461,7 +348,7 @@ class DiffusionDefendedClassifier(nn.Module):
 
         Args:
             images: Input images (B, C, H, W)
-            wsfeat: Pre-computed INR weights (ignored in 'refit' mode)
+            wsfeat: Pre-computed INR weights (ignored in 'refit' and 'surrogate' modes)
             return_denoised: If True, also return denoised images
 
         Returns:
@@ -474,10 +361,15 @@ class DiffusionDefendedClassifier(nn.Module):
             # Fit new INR from denoised image
             new_wsfeat = self.inr_builder(denoised)
             logits = self.classifier(new_wsfeat)
+        elif self.mode == 'surrogate':
+            # Use surrogate to predict INR weights from denoised image
+            batch_size = images.shape[0]
+            flat_imgs = denoised.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+            pred_flat = self.surrogate(flat_imgs)
+            new_wsfeat = self.surrogate_unflatten(pred_flat)
+            logits = self.classifier(new_wsfeat)
         else:
             # Use existing weights with denoised image
-            # This mode is less meaningful for INR-based classifiers
-            # but included for completeness
             if wsfeat is not None:
                 logits = self.classifier(wsfeat)
             else:
@@ -501,7 +393,7 @@ class DiffusionRobustModelMultiDataset(nn.Module):
         dataset: str,
         classifier: Optional[nn.Module] = None,
         config: Optional[DiffusionConfig] = None,
-        classifier_type: str = 'vit',  # 'vit' or 'custom'
+        classifier_type: str = 'vit',
     ):
         """
         Args:

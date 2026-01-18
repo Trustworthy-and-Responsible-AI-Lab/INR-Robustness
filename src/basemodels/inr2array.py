@@ -393,7 +393,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
 
     train_sampler = sampler
     shuffle = sampler is None
-    bs = _get_cfg_value(cfg, 'bs', 64)
+    bs = _get_cfg_value(cfg, 'bs', 512)
     trainloader = DataLoader(trainset, batch_size=bs, shuffle=shuffle, num_workers=8, drop_last=True, sampler=train_sampler)
     valloader = DataLoader(valset, batch_size=bs, shuffle=False, num_workers=8, drop_last=True)
 
@@ -435,9 +435,16 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     decay_start = _get_cfg_value(cfg, 'decay_start', None)
     scheduler = get_linear_warmup_with_cos_decay(opt, total_steps=total_steps, warmup_steps=warmup_steps, decay_start=decay_start)
 
-    amp_enabled = _get_cfg_value(cfg, 'amp_enabled', False) and device.type == "cuda"
+    # Mixed precision training - support both 'train_mixed_precision' and legacy 'amp_enabled'
+    train_mixed_precision = _get_cfg_value(cfg, 'train_mixed_precision', _get_cfg_value(cfg, 'amp_enabled', False))
+    amp_enabled = train_mixed_precision and device.type == "cuda"
     scaler = torch.amp.GradScaler(enabled=amp_enabled)
     start_step, best_val_loss = 0, float("inf")
+
+    # Early stopping configuration
+    early_stopping_patience = _get_cfg_value(cfg, 'early_stopping_patience', None)  # None = disabled
+    early_stopping_min_delta = _get_cfg_value(cfg, 'early_stopping_min_delta', 0.0)
+    steps_without_improvement = 0
 
     if prev_ckpt is not None:
         model_for_eval.load_state_dict(prev_ckpt["nfnet"])
@@ -446,6 +453,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
         best_val_loss = prev_ckpt["best_val_loss"]
         scheduler.load_state_dict(prev_ckpt["scheduler"])
         scaler.load_state_dict(prev_ckpt["scaler"])
+        steps_without_improvement = prev_ckpt.get("steps_without_improvement", 0)
 
     batches_per_epoch = max(len(trainloader), 1)
     current_epoch = start_step // batches_per_epoch
@@ -527,9 +535,15 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
                     "val/recon_siren": [wandb.Image(Image.fromarray(x)) for x in new_siren],
                     "val/true_img": [wandb.Image(Image.fromarray(x)) for x in true_img],
                 }, step=step)
-            if val_loss_scalar < best_val_loss:
+
+            # Early stopping check
+            if val_loss_scalar < best_val_loss - early_stopping_min_delta:
                 torch.save(model_for_eval.state_dict(), os.path.join(cfg.inr2array_model_dir, "best_nfnet.pt"))
                 best_val_loss = val_loss_scalar
+                steps_without_improvement = 0
+            else:
+                steps_without_improvement += 1
+
             torch.save(
                 {
                     "step": step,
@@ -539,11 +553,18 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
                     "scaler": scaler.state_dict(),
                     "best_val_loss": best_val_loss,
                     "wandb_run_id": wandb_manager.get_run_id(),
+                    "steps_without_improvement": steps_without_improvement,
                 },
                 ckpt_path,
             )
             latest_val_loss = val_loss_scalar
             outer_pbar.set_description(f"train_loss: {train_loss_scalar:.3f}, val_loss: {latest_val_loss:.3f}")
+
+            # Check if early stopping should trigger
+            if early_stopping_patience is not None and steps_without_improvement >= early_stopping_patience:
+                print(f"Early stopping triggered at step {step}. No improvement for {steps_without_improvement} validation checks.")
+                wandb_manager.log({"early_stopped": True, "early_stop_step": step}, step=step)
+                break
 
         if debug:
             break

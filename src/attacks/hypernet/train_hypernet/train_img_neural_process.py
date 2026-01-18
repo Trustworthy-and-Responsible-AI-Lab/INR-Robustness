@@ -17,6 +17,19 @@ from utils.wandb_manager import WandbManager
 from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
 
 
+class LossFnWithModelInput:
+    """Wrapper to inject model_input into loss_fn that only expects (model_output, gt)."""
+    def __init__(self, base_loss_fn):
+        self.base_loss_fn = base_loss_fn
+        self.model_input = None
+
+    def set_model_input(self, model_input):
+        self.model_input = model_input
+
+    def __call__(self, model_output, gt):
+        return self.base_loss_fn(model_output, gt, model_input=self.model_input)
+
+
 def convert_hypo_params_to_wsfeat(hypo_params, device='cuda'):
     """
     Vectorized conversion of hypo_params to WeightSpaceFeatures.
@@ -61,6 +74,9 @@ def main(dataset_name,
          base_path=None,
          victim=None,
          wandb_manager: Optional[WandbManager] = None,
+         enable_fd=False,
+         lam_der=0.0,
+         alpha=0.001,
          **kwargs,
      ):
      """
@@ -81,6 +97,9 @@ def main(dataset_name,
          base_path: Base data path
          victim: VictimWrapper for classification loss (optional but recommended)
          wandb_manager: WandbManager for logging
+         enable_fd: Enable finite difference derivative loss (default: False)
+         lam_der: Weight for FD derivative loss (default: 0.0)
+         alpha: Perturbation magnitude for FD (default: 0.001)
          **kwargs: Additional arguments (inr_hidden_layers, inr_hidden_features, exp_ckpt_path)
      """
      inr_hidden_layers = kwargs.pop("inr_hidden_layers", 1)
@@ -132,6 +151,29 @@ def main(dataset_name,
      # Create convert function for classification loss
      convert_fn = partial(convert_hypo_params_to_wsfeat, device='cuda') if victim is not None else None
 
+     # Create INR builder for FD loss (if enabled)
+     builder = None
+     if enable_fd and lam_der > 0:
+          from attacks.utils import BatchedINRBuilder
+          inr_first_omega_0 = kwargs.get("inr_first_omega_0", 30.0)
+          size = 32 if dataset_name == 'cifar' else 28
+          c_out = 3 if dataset_name == 'cifar' else 1
+          builder = BatchedINRBuilder(
+               sidelen=size,
+               hidden_features=inr_hidden_features,
+               hidden_layers=inr_hidden_layers,
+               first_omega_0=inr_first_omega_0,
+               hidden_omega_0=inr_first_omega_0,
+               c_out=c_out,
+               steps=5000,
+               lr=5e-4,
+               amp=True,
+               device='cuda',
+          )
+          print(f"[FD] Finite difference derivative loss enabled:")
+          print(f"  - lam_der: {lam_der}")
+          print(f"  - alpha: {alpha}")
+
      # Check for curriculum learning option
      use_curriculum = kwargs.get('use_curriculum', True)  # Default: use curriculum
      curriculum_delay_epochs = kwargs.get('curriculum_delay_epochs', 50)  # Delay before cls_loss starts
@@ -160,8 +202,14 @@ def main(dataset_name,
                     print(f"  - Warmup: {curriculum_warmup_epochs} epochs ({warmup_steps} steps)")
                     print(f"  - cls_weight: {cls_weight}")
                     print(f"  - recon_scale_factor: {recon_scale_factor}x (applied to img/kl/fw after delay)")
-                    loss_fn = partial(image_hypernetwork_loss_with_cls, None, kl_weight, fw_weight, curriculum_weights,
-                                     victim=victim, convert_fn=convert_fn)
+                    base_loss_fn = partial(image_hypernetwork_loss_with_cls, None, kl_weight, fw_weight, curriculum_weights,
+                                          victim=victim, convert_fn=convert_fn,
+                                          enable_fd=enable_fd, lam_der=lam_der, alpha=alpha,
+                                          model=model, builder=builder)
+                    if enable_fd:
+                        loss_fn = LossFnWithModelInput(base_loss_fn)
+                    else:
+                        loss_fn = base_loss_fn
                else:
                     # Use CurriculumClsWeight: only ramp up cls_weight
                     curriculum_cls_weight = CurriculumClsWeight(
@@ -173,11 +221,23 @@ def main(dataset_name,
                     print(f"  - Delay: {curriculum_delay_epochs} epochs ({delay_steps} steps)")
                     print(f"  - Warmup: {curriculum_warmup_epochs} epochs ({warmup_steps} steps)")
                     print(f"  - Target cls_weight: {cls_weight}")
-                    loss_fn = partial(image_hypernetwork_loss_with_cls, None, kl_weight, fw_weight, curriculum_cls_weight,
-                                     victim=victim, convert_fn=convert_fn)
+                    base_loss_fn = partial(image_hypernetwork_loss_with_cls, None, kl_weight, fw_weight, curriculum_cls_weight,
+                                          victim=victim, convert_fn=convert_fn,
+                                          enable_fd=enable_fd, lam_der=lam_der, alpha=alpha,
+                                          model=model, builder=builder)
+                    if enable_fd:
+                        loss_fn = LossFnWithModelInput(base_loss_fn)
+                    else:
+                        loss_fn = base_loss_fn
           else:
-               loss_fn = partial(image_hypernetwork_loss_with_cls, None, kl_weight, fw_weight, cls_weight,
-                                victim=victim, convert_fn=convert_fn)
+               base_loss_fn = partial(image_hypernetwork_loss_with_cls, None, kl_weight, fw_weight, cls_weight,
+                                     victim=victim, convert_fn=convert_fn,
+                                     enable_fd=enable_fd, lam_der=lam_der, alpha=alpha,
+                                     model=model, builder=builder)
+               if enable_fd:
+                   loss_fn = LossFnWithModelInput(base_loss_fn)
+               else:
+                   loss_fn = base_loss_fn
      else:
           loss_fn = partial(image_hypernetwork_loss, None, kl_weight, fw_weight)
 
@@ -210,7 +270,11 @@ def main(dataset_name,
                     epochs_til_image_log=10,
                     early_stopping_start_epoch=early_stopping_start,
                     lr_decay_epoch=lr_decay_epoch,
-                    lr_decay_factor=lr_decay_factor)
+                    lr_decay_factor=lr_decay_factor,
+                    enable_fd=enable_fd,
+                    alpha=alpha,
+                    builder=builder,
+                    convert_fn=convert_fn)
      return model
 
 if __name__ == "__main__":

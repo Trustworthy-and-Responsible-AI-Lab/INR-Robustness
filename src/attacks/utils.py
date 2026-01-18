@@ -24,7 +24,7 @@ from basemodels.inr2array import AutoEncoder
 from basemodels.utils.nfn.siren_utils import get_mgrid, Siren
 from basemodels.utils.nfn.data_utils import state_dict_to_tensors
 from basemodels.utils.nfn.train_utils import set_seed
-
+DEFAULT_EPS = {"cifar": 0.03, "mnist": 0.3, "fashion": 0.1}
 
 def wsfeat_to_dws(wsfeat: WeightSpaceFeatures):
     """
@@ -171,8 +171,11 @@ class BatchedINRBuilder:
         img_tensor: [B, C, H, W] in [-1, 1]
         Returns batched_params_dict
         """
+        total_start = time.time()
         device = self.device
         batch_size, c_in, h, w = img_tensor.shape
+        print(f"[Refit] Starting INR refit for batch of {batch_size} images, shape={img_tensor.shape}, steps={self.steps}")
+
         # Sanity checks
         if h != w:
             raise ValueError(f"Expected square images, got H={h}, W={w}")
@@ -181,6 +184,7 @@ class BatchedINRBuilder:
             pass
         sidelen = h
 
+        init_start = time.time()
         targets_batched = img_tensor.permute(0, 2, 3, 1).contiguous().to(device) # Convert BCHW → BHWC
         coords_shared = get_mgrid(sidelen, 2).to(device)
 
@@ -204,8 +208,14 @@ class BatchedINRBuilder:
 
         _, batched_grad_fn = self._build_batched_loss_and_grad(model_template)
         adam_state = self._adam_init_state(batched_params)
-        for _ in range(self.steps):
-            if self.amp and self.device.type == 'cuda':
+        init_time = time.time() - init_start
+        print(f"[Refit] Initialization complete: {init_time:.3f}s")
+
+        # Optimization loop with progress logging
+        opt_start = time.time()
+        log_interval = max(1, self.steps // 10)  # Log ~10 times during optimization
+        for step in range(self.steps):
+            if self.amp and self.device == 'cuda':
                 with torch.amp.autocast('cuda', dtype=torch.float16):
                     grads = batched_grad_fn(model_template, batched_params, buffers, coords_shared, targets_batched)
             else:
@@ -213,12 +223,32 @@ class BatchedINRBuilder:
             with torch.no_grad():
                 batched_params, adam_state = self._adam_update_batched(batched_params, grads, adam_state, self.lr)
 
+            # Log progress at intervals
+            if (step + 1) % log_interval == 0 or step == 0:
+                elapsed = time.time() - opt_start
+                steps_per_sec = (step + 1) / elapsed
+                remaining = (self.steps - step - 1) / steps_per_sec if steps_per_sec > 0 else 0
+                print(f"[Refit] Step {step+1}/{self.steps} ({100*(step+1)/self.steps:.0f}%) - "
+                      f"{elapsed:.1f}s elapsed, {steps_per_sec:.1f} steps/s, ~{remaining:.1f}s remaining")
+
+        opt_time = time.time() - opt_start
+        print(f"[Refit] Optimization complete: {opt_time:.3f}s ({self.steps/opt_time:.1f} steps/s)")
+
+        # Finalization
+        final_start = time.time()
         state_dicts = [{k: v[i].detach().clone() for k, v in batched_params.items()} for i in range(batch_size)]
         wts_and_bs = []
         for sd in state_dicts:
             weights, biases = state_dict_to_tensors(sd)
             wts_and_bs.append((weights, biases))
         wts_and_bs = torch.utils.data.default_collate(wts_and_bs)
+        final_time = time.time() - final_start
+
+        total_time = time.time() - total_start
+        print(f"[Refit] Finalization: {final_time:.3f}s")
+        print(f"[Refit] Total refit time: {total_time:.3f}s ({total_time/batch_size:.3f}s/image)")
+        print(f"[Refit] Breakdown: init={init_time:.3f}s, opt={opt_time:.3f}s ({100*opt_time/total_time:.1f}%), final={final_time:.3f}s")
+
         return wts_and_bs, state_dicts
 
 
@@ -348,6 +378,8 @@ class BatchedINRBuilder:
         else:
             wsfeat = WeightSpaceFeatures(*wts_and_bs).to(self.device)
         coords_shared = get_mgrid(self.sidelen, 2).to(self.device)
+
+        # Create a single template model for functional_call
         model_template: Siren = Siren(
             in_features=2,
             out_features=self.c_out,
@@ -362,24 +394,15 @@ class BatchedINRBuilder:
         state_dicts = params_to_state_dicts(keys, wsfeat)
         imgs = []
         for sd in state_dicts:
-            with torch.no_grad() if not requires_grad else torch.enable_grad():
-                model_template: Siren = Siren(
-                    in_features=2,
-                    out_features=self.c_out,
-                    hidden_features=self.hidden_features,
-                    hidden_layers=self.hidden_layers,
-                    outermost_linear=True,
-                    first_omega_0=30.,
-                    hidden_omega_0=30.
-                ).to(self.device)
-
-            model_template.load_state_dict(sd)
-            img = model_template(coords_shared)[0]
-
             if requires_grad:
-                imgs.append(img.clone())
+                # Use functional_call to preserve gradient flow
+                img = functional_call(model_template, sd, (coords_shared,))[0]
+                imgs.append(img)
             else:
-                imgs.append(img.detach().clone())
+                with torch.no_grad():
+                    img = functional_call(model_template, sd, (coords_shared,))[0]
+                    imgs.append(img.detach().clone())
+
         imgs = torch.cat(imgs, dim=0)
         imgs = imgs.view(-1, self.sidelen, self.sidelen, self.c_out)
         imgs = (imgs + 1) / 2

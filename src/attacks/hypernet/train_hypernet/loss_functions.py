@@ -1,5 +1,6 @@
 import torch
 import torch.nn.functional as F
+import torch.autograd.forward_ad as fwAD
 
 from .diff_operators import *
 from .modules  import *
@@ -101,8 +102,9 @@ def classification_loss(model_output, gt, victim, convert_fn):
 
     # Compute cross-entropy loss
     ce_loss = F.cross_entropy(logits, labels)
+    acc = torch.tensor((logits.argmax(dim=1) == labels).float().mean())
 
-    return ce_loss
+    return ce_loss, acc
 
 
 class CurriculumClsWeight:
@@ -167,9 +169,112 @@ class CurriculumLossWeights:
         self.current_step += 1
 
 
-def image_hypernetwork_loss_with_cls(mask, kl, fw, cls_weight, model_output, gt, victim=None, convert_fn=None):
+def perturb_inr_params(hypo_params, alpha=0.001):
+    """Perturb INR parameters with uniform noise in [-alpha, alpha]."""
+    perturbed = {}
+    for key, weight in hypo_params.items():
+        noise = 2 * alpha * torch.rand_like(weight) - alpha
+        perturbed[key] = weight + noise
+    return perturbed
+
+
+def derivative_loss_fd(model, model_input, gt, hypo_params, alpha=0.001, builder=None, convert_fn=None):
     """
-    Hypernetwork loss with classification loss through victim model.
+    Compute finite difference derivative loss for hypernet.
+
+    Measures how well the hypernet's Jacobian (d_output/d_input) matches
+    the true image→INR derivative using finite differences.
+
+    Args:
+        model: Hypernet model
+        model_input: Input to hypernet (contains 'img_sparse')
+        gt: Ground truth (contains 'img' as flattened (B, H*W, C))
+        hypo_params: Predicted INR parameters from hypernet
+        alpha: Perturbation magnitude for finite differences
+        builder: BatchedINRBuilder for rendering INR to image
+        convert_fn: Function to convert hypo_params to WeightSpaceFeatures
+
+    Returns:
+        FD derivative loss (scalar tensor)
+    """
+    # Get input image (sparse image fed to hypernet)
+    img_sparse = model_input['img_sparse']  # (B, C, H, W)
+    device = img_sparse.device
+    batch_size = img_sparse.shape[0]
+
+    # Perturb INR parameters
+    perturbed_params = perturb_inr_params(hypo_params, alpha=alpha)
+
+    with torch.no_grad():
+        # Render perturbed INR to image
+        if builder is not None and convert_fn is not None:
+            # Convert to WeightSpaceFeatures and render using builder
+            perturbed_wsfeat = convert_fn(perturbed_params)
+            # Render to get image: (B, H, W, C)
+            x_p = builder.build_img_from_wts_and_bs(perturbed_wsfeat, if_wsfeat=True)
+            # Flatten to (B, H*W*C)
+            flat_x_p = x_p.reshape(batch_size, -1)
+        else:
+            # No builder available, return zero loss
+            return torch.tensor(0.0, device=device)
+
+    # Get original image from gt (already flattened: (B, H*W, C))
+    flat_x = gt['img'].reshape(batch_size, -1)  # (B, H*W*C)
+
+    # Finite difference target: (x_p - x) / alpha
+    delta_x = ((flat_x_p - flat_x) / alpha).detach()  # (B, H*W*C)
+
+    # Flatten INR parameters for derivative computation
+    flat_target_params = torch.cat([p.reshape(batch_size, -1) for p in hypo_params.values()], dim=1)
+    flat_perturbed_params = torch.cat([p.reshape(batch_size, -1) for p in perturbed_params.values()], dim=1)
+
+    # Finite difference in parameter space
+    delta_params = ((flat_perturbed_params - flat_target_params) / alpha).detach()
+
+    # Forward-mode AD to compute Jacobian-vector product
+    # Input: img_sparse, tangent: delta_x (reshaped to match img_sparse)
+    # Output: INR params, tangent: should match delta_params
+    with fwAD.dual_level():
+        # Flatten img_sparse: (B, C, H, W) -> (B, C*H*W)
+        flat_input = img_sparse.reshape(batch_size, -1)
+        dual_input = fwAD.make_dual(flat_input, delta_x)
+
+        # Reshape back to (B, C, H, W) for model input
+        C, H, W = img_sparse.shape[1:]
+        dual_img_sparse = dual_input.view(batch_size, C, H, W)
+
+        # Run forward pass with dual numbers
+        dual_model_input = {'img_sparse': dual_img_sparse}
+        # Copy other inputs
+        for k, v in model_input.items():
+            if k != 'img_sparse':
+                dual_model_input[k] = v
+
+        dual_output = model(dual_model_input)
+
+        # Extract tangent from output parameters
+        tangents = []
+        for key in hypo_params.keys():
+            if key in dual_output['hypo_params']:
+                _, tangent = fwAD.unpack_dual(dual_output['hypo_params'][key])
+                tangents.append(tangent.reshape(batch_size, -1))
+
+        if len(tangents) == 0:
+            # Dual numbers not propagated, return zero loss
+            return torch.tensor(0.0, device=device)
+
+        d_hat = torch.cat(tangents, dim=1)  # (B, total_params)
+
+    # Compute MSE between predicted and target derivatives
+    loss_der = (d_hat - delta_params).pow(2).mean()
+
+    return loss_der
+
+
+def image_hypernetwork_loss_with_cls(mask, kl, fw, cls_weight, model_output, gt, victim=None, convert_fn=None,
+                                      enable_fd=False, lam_der=0.0, alpha=0.001, model=None, model_input=None, builder=None):
+    """
+    Hypernetwork loss with classification loss through victim model and optional FD loss.
 
     Args:
         mask: Optional mask for image loss
@@ -180,6 +285,12 @@ def image_hypernetwork_loss_with_cls(mask, kl, fw, cls_weight, model_output, gt,
         gt: Ground truth containing 'img' and 'label'
         victim: VictimWrapper for classification (optional, required if cls_weight > 0)
         convert_fn: Function to convert hypo_params to WeightSpaceFeatures
+        enable_fd: Enable finite difference derivative loss (default: False)
+        lam_der: Weight for FD derivative loss (default: 0.0)
+        alpha: Perturbation magnitude for FD (default: 0.001)
+        model: Hypernet model (required if enable_fd=True)
+        model_input: Model input dict (required if enable_fd=True)
+        builder: BatchedINRBuilder for rendering (required if enable_fd=True)
 
     Returns:
         Dictionary of losses (includes _weight entries for logging curriculum progress)
@@ -202,24 +313,48 @@ def image_hypernetwork_loss_with_cls(mask, kl, fw, cls_weight, model_output, gt,
     raw_hypo_weight_loss = hypo_weight_loss(model_output)
 
     # Apply recon_scale to reconstruction losses (to counterbalance cls_loss)
+    # Note: Don't use torch.tensor() on existing tensors - it breaks the computation graph
     losses = {
         'img_loss': recon_scale * raw_img_loss,
         'latent_loss': recon_scale * kl * raw_latent_loss,
         'hypo_weight_loss': recon_scale * fw * raw_hypo_weight_loss,
-        # Log curriculum weights for monitoring
-        'recon_scale_weight': torch.tensor(recon_scale),
-        'current_cls_weight': torch.tensor(current_cls_weight),
-        # Log raw (unweighted) losses for comparison
-        'raw_img_loss': raw_img_loss.detach(),
-        'raw_latent_loss': raw_latent_loss.detach(),
-        'raw_hypo_weight_loss': raw_hypo_weight_loss.detach(),
+        # Log curriculum weights for monitoring (detached, no gradients needed)
+        'recon_scale_weight': torch.as_tensor(recon_scale),
+        'current_cls_weight': torch.as_tensor(current_cls_weight),
+        # Log raw (unweighted) losses for comparison (detached clones)
+        'raw_img_loss': raw_img_loss.detach().clone(),
+        'raw_latent_loss': raw_latent_loss.detach().clone(),
+        'raw_hypo_weight_loss': raw_hypo_weight_loss.detach().clone(),
     }
 
     # Add classification loss if victim is provided and cls_weight > 0
     if victim is not None and convert_fn is not None and current_cls_weight > 0:
-        cls_loss_val = classification_loss(model_output, gt, victim, convert_fn)
+        cls_loss_val, acc = classification_loss(model_output, gt, victim, convert_fn)
         losses['cls_loss'] = current_cls_weight * cls_loss_val
-        losses['raw_cls_loss'] = cls_loss_val.detach()
+        losses['raw_cls_loss'] = cls_loss_val.detach().clone()
+        losses['accuracy'] = torch.as_tensor(acc)
+
+    # Add finite difference derivative loss if enabled
+    if enable_fd and lam_der > 0 and model is not None and model_input is not None:
+        # Compute FD loss in float32 for numerical stability
+        with torch.amp.autocast('cuda', enabled=False):
+            hypo_params = model_output['hypo_params']
+            # Convert to float32
+            hypo_params_f32 = {k: v.float() for k, v in hypo_params.items()}
+            model_input_f32 = {k: v.float() if isinstance(v, torch.Tensor) else v for k, v in model_input.items()}
+            gt_f32 = {k: v.float() if isinstance(v, torch.Tensor) else v for k, v in gt.items()}
+
+            fd_loss_val = derivative_loss_fd(
+                model=model,
+                model_input=model_input_f32,
+                gt=gt_f32,
+                hypo_params=hypo_params_f32,
+                alpha=alpha,
+                builder=builder,
+                convert_fn=convert_fn
+            )
+            losses['der_loss'] = lam_der * fd_loss_val
+            losses['raw_der_loss'] = fd_loss_val.detach().clone()
 
     return losses
 

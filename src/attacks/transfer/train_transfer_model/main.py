@@ -103,7 +103,7 @@ def main(data_name: str,
         return net
     # Data
     print('==> Preparing data..')
-    trainloader, testloader, num_classes = load_data(data_name, data_path=f"{base_path}/data")
+    trainloader, testloader = load_data(data_name, data_path=f"{base_path}/data")
 
     if device == 'cuda':
         net = torch.nn.DataParallel(net)

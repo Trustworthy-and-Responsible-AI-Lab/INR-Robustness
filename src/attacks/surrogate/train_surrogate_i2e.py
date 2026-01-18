@@ -20,9 +20,11 @@ from torch.func import functional_call, vmap, grad
 from basemodels.utils.nfn.siren_utils import Siren as TemplateSiren, get_mgrid as nfn_get_mgrid
 from attacks.utils import BatchedINRBuilder
 from ..gaussian_perturb.make_gaussian_perturbed_samples import assert_within_eps
-from torch.cuda.amp import autocast, GradScaler
+from torch.amp import autocast
 from utils.wandb_manager import WandbManager
 from utils.path_config import PathConfig
+from .cnn_surrogates import I2ECNN, create_cnn_surrogate
+from ..hypernet.train_hypernet.loss_functions import CurriculumClsWeight
 
 
 def get_v(x):
@@ -80,8 +82,20 @@ def step(batch,
     batch_size = labels.shape[0]
 
     flat_embs = embs.view(batch_size, -1)
+
+    # Determine if using CNN or MLP surrogate
+    is_cnn_surrogate = isinstance(surrogate, (I2ECNN,)) or hasattr(surrogate, 'cnn')
+
+    # Always compute flat_x for FD mode (needed for forward-mode AD)
     flat_x = imgs.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
-    pred_embs = surrogate(flat_x)                       # (B, E)
+
+    # Handle both MLP (flattened input) and CNN (image input) surrogates
+    if is_cnn_surrogate:
+        # CNN surrogate expects (B, C, H, W) input
+        pred_embs = surrogate(imgs)                         # (B, E)
+    else:
+        # MLP surrogate expects flattened input
+        pred_embs = surrogate(flat_x)                       # (B, E)
 
     loss_emb = (pred_embs - flat_embs).pow(2).mean()
 
@@ -106,10 +120,17 @@ def step(batch,
         delta_x = ((x_p - imgs)/alpha).detach()                        # (B,C,H,W)
         delta_emb = ((perturbed_embs - flat_embs) / alpha).detach()   # (B, E)
 
+        # Forward-mode AD to compute Jacobian-vector product
         with fwAD.dual_level():
-            flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
-            dual_input = fwAD.make_dual(flat_x, flat_delta_x)
-            _, d_hat = fwAD.unpack_dual(surrogate(dual_input))  # (B, E)
+            if is_cnn_surrogate:
+                # CNN surrogate: use image-shaped input (B, C, H, W)
+                dual_input = fwAD.make_dual(imgs, delta_x)
+                _, d_hat = fwAD.unpack_dual(surrogate(dual_input))  # (B, E)
+            else:
+                # MLP surrogate: use flattened input
+                flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                dual_input = fwAD.make_dual(flat_x, flat_delta_x)
+                _, d_hat = fwAD.unpack_dual(surrogate(dual_input))  # (B, E)
 
         loss_der = (d_hat - delta_emb).pow(2).mean()
         loss = loss + lam_der * loss_der # + lam_cls * loss_cls
@@ -144,6 +165,8 @@ def train_surrogate(trainloader,
                     device='cuda',
                     wandb_manager: Optional[WandbManager] = None,
                     patience: int = 10,
+                    cls_warmup_steps: int = 500,
+                    cls_delay_steps: int = 200,
                     ):
 
     opt = torch.optim.AdamW(surrogate.parameters(), lr=lr, weight_decay=0.01, betas=(0.9, 0.999), eps=1e-8)
@@ -154,36 +177,50 @@ def train_surrogate(trainloader,
     epochs_without_improvement = 0
     surrogate.train()
 
+    # Curriculum learning for cls_weight: delay then ramp up
+    cls_scheduler = CurriculumClsWeight(
+        target_weight=lam_cls,
+        warmup_steps=cls_warmup_steps,
+        delay_steps=cls_delay_steps,
+    )
+    print(f"Curriculum cls_weight: delay={cls_delay_steps}, warmup={cls_warmup_steps}, target={lam_cls}")
+
     for epoch in range(epochs):
         epoch_loss = 0
         for b_idx, batch in tqdm(enumerate(trainloader)):
-            with autocast(enabled=True):
-                loss, metrics = step(batch=batch, 
-                                    celoss=celoss, 
-                                    surrogate=surrogate, 
-                                    victim=victim,
-                                    # nfnet=nfnet, 
-                                    # clf=clf, 
-                                    builder=builder, 
-                                    alpha=alpha, 
-                                    lam_emb=lam_emb,
-                                    lam_der=lam_der, 
-                                    lam_cls=lam_cls, 
-                                    if_FD=type=='FD', 
-                                    device=device
-                                    )
-                
+            # Get current cls_weight from curriculum scheduler
+            current_lam_cls = cls_scheduler.get_weight()
+
+            # Disable autocast - forward-mode AD doesn't work with AMP
+            loss, metrics = step(batch=batch,
+                                celoss=celoss,
+                                surrogate=surrogate,
+                                victim=victim,
+                                # nfnet=nfnet,
+                                # clf=clf,
+                                builder=builder,
+                                alpha=alpha,
+                                lam_emb=lam_emb,
+                                lam_der=lam_der,
+                                lam_cls=current_lam_cls,
+                                if_FD=type=='FD',
+                                device=device
+                                )
+
             if loss.item() != loss.item():  # NaN check
-                raise ValueError(f"NaN loss encountered during train i2i-{type}.")
-            
+                raise ValueError(f"NaN loss encountered during train i2e-{type}.")
+
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
-            
+
+            # Step the curriculum scheduler
+            cls_scheduler.step()
 
             # wandb scalars
             log_dict = dict(metrics)
             log_dict["fd/alpha"] = float(alpha) if type == 'FD' else None
+            log_dict["curriculum/cls_weight"] = current_lam_cls
             if wandb_manager:
                 wandb_manager.log(log_dict, step=global_step)
 
@@ -243,21 +280,21 @@ def evaluate_surrogate(testloader,
     total_loss, total_acc, n_batches = 0.0, 0.0, 0
     with torch.no_grad():
         for batch in tqdm(testloader):
-            with autocast(enabled=True):
-                loss, metrics = step(batch=batch, 
-                                    celoss=celoss, 
-                                    surrogate=surrogate, 
-                                    victim=victim,
-                                    # nfnet=nfnet, 
-                                    # clf=clf, 
-                                    builder=builder, 
-                                    alpha=alpha, 
-                                    lam_emb=lam_emb,
-                                    lam_der=lam_der, 
-                                    lam_cls=lam_cls, 
-                                    if_FD=type=='FD',
-                                    device=device
-                                    )
+            # Disable autocast - forward-mode AD doesn't work with AMP
+            loss, metrics = step(batch=batch,
+                                celoss=celoss,
+                                surrogate=surrogate,
+                                victim=victim,
+                                # nfnet=nfnet,
+                                # clf=clf,
+                                builder=builder,
+                                alpha=alpha,
+                                lam_emb=lam_emb,
+                                lam_der=lam_der,
+                                lam_cls=lam_cls,
+                                if_FD=type=='FD',
+                                device=device
+                                )
             total_loss += float(metrics["loss/total"])
             total_acc += float(metrics["acc/batch"])
             n_batches += 1
@@ -272,21 +309,17 @@ def main(dataset_name=None,
          type=None,
          surrogate=None,
          victim=None,
-        #  nfnet=None,
-        #  clf=None,
          builder=None,
          alpha=0.6/7,
          lr=5e-4,
          lam_der=1.0,
          lam_emb=1.0,
          lam_cls=1.0,
-         wandb_project=None,
          device='cuda',
          exp_ckpt_path=None,
          epochs=100,
          patience=10,
          wandb_manager: Optional[WandbManager] = None,
-        #  victim_model='nft',
          base_path=None,
          **kwargs,
          ):
@@ -308,9 +341,9 @@ def main(dataset_name=None,
     # exp_ckpt_path = exp_ckpt_path or kwargs.get('exp_ckpt_path', None)
     # base_path = path_config.get_basemodel_dir(model=victim_model, dataset=dataset_name, inr_config=inr_config)
 
-    eps = 0.3 if dataset_name == "mnist" else 0.03
-    eps_scaled = eps * 2
-    alpha = eps_scaled / 20 if alpha is None else alpha
+    # eps = 0.3 if dataset_name == "mnist" else 0.03
+    # eps_scaled = eps * 2
+    # alpha = eps_scaled / 20 if alpha is None else alpha
 
     # Load dataset config - try INR-config-aware path first, fall back to base
     # cfg_path = path_config.get_hydra_config(
@@ -367,9 +400,9 @@ def main(dataset_name=None,
         split="test",
         split_points=dataset_split_points,
     )
-    trainloader = DataLoader(trainset, batch_size=64, shuffle=True, num_workers=4, drop_last=False)
-    valloader = DataLoader(valset, batch_size=64, shuffle=False, num_workers=4, drop_last=False)
-    testloader = DataLoader(testset, batch_size=64, shuffle=False, num_workers=4, drop_last=False)
+    trainloader = DataLoader(trainset, batch_size=128, shuffle=True, num_workers=4, drop_last=False)
+    valloader = DataLoader(valset, batch_size=128, shuffle=False, num_workers=4, drop_last=False)
+    testloader = DataLoader(testset, batch_size=128, shuffle=False, num_workers=4, drop_last=False)
 
 
     c_out = 3 if dataset_name == "cifar" else 1
@@ -378,23 +411,58 @@ def main(dataset_name=None,
     # Use VictimWrapper's get_embedding_dim() for model-agnostic embedding size
     embedding_dim = victim.get_embedding_dim()
     print(f"Embedding dimension: {embedding_dim}")
+    
+    surrogate_arch = kwargs.pop("surrogate_arch", 'mlp')
+    # Create surrogate based on architecture choice
+    if surrogate_arch == 'mlp':
+        surrogate = MLP(
+            in_features=c_out * size * size,
+            out_features=embedding_dim,
+            hidden_features=512,
+            hidden_layers=3,
+        ).cuda()
+    elif surrogate_arch.startswith('cnn_'):
+        # CNN-based surrogates (>15M params)
+        cnn_type = surrogate_arch.replace('cnn_', '')  # 'resnet', 'vgg', 'unet'
+        surrogate = I2ECNN(
+            in_channels=c_out,
+            embed_dim=embedding_dim,
+        ).cuda() if cnn_type == 'resnet' else create_cnn_surrogate(
+            surrogate_type=cnn_type,
+            in_channels=c_out,
+            out_features=embedding_dim,
+        ).cuda()
+    else:
+        raise ValueError(f"Unknown surrogate_arch: {surrogate_arch}. "
+                        f"Choose from 'mlp', 'cnn_resnet', 'cnn_vgg', 'cnn_unet'")
 
-    surrogate = MLP(
-        in_features=c_out * size * size,
-        out_features=embedding_dim,
-        hidden_features=512,
-        hidden_layers=3,
-    ).cuda()
-
+    print(f"Surrogate architecture: {surrogate_arch}")
+    print(f"Surrogate model parameters: {sum(p.numel() for p in surrogate.parameters()) / 1e6:.2f}M")
     
     if not os.path.exists(exp_ckpt_path):
         os.makedirs(exp_ckpt_path, exist_ok=True)
 
-    if os.path.exists(os.path.join(exp_ckpt_path, "best_surrogate.pt")): # best_surrogate.pt exists, then load it
-        surrogate.load_state_dict(torch.load(os.path.join(exp_ckpt_path, "best_surrogate.pt"), weights_only=False))
+    ckpt_path = os.path.join(exp_ckpt_path, "best_surrogate.pt")
+    if os.path.exists(ckpt_path):
+        # Check if checkpoint matches current architecture before loading
+        ckpt_state = torch.load(ckpt_path, weights_only=False)
+        # Check output dimension matches (last layer weight shape)
+        # ckpt_out_dim = None
+        # for key in reversed(list(ckpt_state.keys())):
+        #     if 'weight' in key:
+        #         ckpt_out_dim = ckpt_state[key].shape[0]
+        #         break
+
+        # if ckpt_out_dim is not None and ckpt_out_dim != embedding_dim:
+        #     print(f"WARNING: Checkpoint output dim ({ckpt_out_dim}) != expected ({embedding_dim})")
+        #     print(f"Deleting stale checkpoint and retraining...")
+        #     os.remove(ckpt_path)
+        # else:
+        surrogate.load_state_dict(ckpt_state)
         print(f"Loaded surrogate from {exp_ckpt_path}")
         return surrogate
     else:
+    # Train new surrogate
         print(f"Model will be saved to {exp_ckpt_path}")
 
         builder = BatchedINRBuilder(

@@ -86,14 +86,19 @@ class PathConfig:
             Path to checkpoint directory
         """
         attack_type_lower = attack_type.lower()
-        inr_name = f"depth{inr_params.depth}_width{inr_params.width}_scale{inr_params.scale}"
-        
+
+        # Handle None inr_params with default base config
+        if inr_params is not None:
+            inr_name = f"depth{inr_params.depth}_width{inr_params.width}_scale{inr_params.scale}"
+        else:
+            inr_name = "depth1_width32_scale30"  # default base config
 
         if attack_type_lower == "i2i-hypernet":
             # Hypernet attack checkpoints
+            subdir = f"{dataset}_{victim_model}" if victim_model else dataset
             path = os.path.join(
                 self.base_path, "attacks", "checkpoints",
-                "surrogate", "i2i_hyper", dataset
+                "surrogate", "i2i_hyper", subdir
             )
             # return os.path.join(
             #     self.base_path, "attacks", "checkpoints",
@@ -118,16 +123,19 @@ class PathConfig:
 
         elif attack_type_lower == "i2e-fd":
             # I2E FD surrogate checkpoints (only works with nft)
+            subdir = f"{dataset}_{victim_model}" if victim_model else dataset
             path =  os.path.join(
                 self.base_path, "attacks", "checkpoints",
-                "surrogate", "i2e_fd", dataset
+                "surrogate", "i2e_fd", subdir
             )
 
         elif attack_type_lower == "i2e-naive":
             # I2E Naive surrogate checkpoints (only works with nft)
+            subdir = f"{dataset}_{victim_model}" if victim_model else dataset
+
             path =  os.path.join(
                 self.base_path, "attacks", "checkpoints",
-                "surrogate", "i2e_naive", dataset
+                "surrogate", "i2e_naive", subdir
             )
 
         elif attack_type_lower == "transfer":
@@ -153,10 +161,10 @@ class PathConfig:
         if inr_name != "depth1_width32_scale30": # base
             path = os.path.join(path, inr_name)
 
-        if latent_dim != 256 and attack_type_lower not in ("gaussian", "transfer", "e2e"):
+        if latent_dim is not None and latent_dim != 256 and attack_type_lower not in ("gaussian", "transfer", "e2e"):
             path = os.path.join(path, f"latent_dim_{latent_dim}")
 
-        if extra_aug > 0 and attack_type_lower not in ("gaussian", "transfer", "e2e"):
+        if extra_aug is not None and extra_aug > 0 and attack_type_lower not in ("gaussian", "transfer", "e2e"):
             path = os.path.join(path, f"extra_aug_{extra_aug}")
 
         return path
@@ -217,6 +225,7 @@ class PathConfig:
         inr_params: Optional[Any] = None,
         latent_dim: Optional[int] = None,
         extra_aug: Optional[int] = None,
+        surrogate_arch: Optional[str] = None,
         **kwargs,
     ) -> str:
         """
@@ -232,6 +241,7 @@ class PathConfig:
             inr_params=inr_params,
             latent_dim=latent_dim,
             extra_aug=extra_aug,
+            surrogate_arch=surrogate_arch,
             **kwargs,
         )
         os.makedirs(ckpt_dir, exist_ok=True)
@@ -348,12 +358,18 @@ class PathConfig:
             depth = inr_config.depth
             width = inr_config.width
             scale = inr_config.scale
+            inr_type = getattr(inr_config, 'inr_type', 'siren')
         elif isinstance(inr_config, dict):
             depth = inr_config.get('depth', 1)
             width = inr_config.get('width', 32)
             scale = inr_config.get('scale', 30)
+            inr_type = inr_config.get('inr_type', 'siren')
         else:
             return None
+
+        # Handle FFN type
+        if inr_type == "ffn":
+            return "ffn"
 
         # Check if using default config (no subdirectory needed)
         if depth == 1 and width == 32 and scale == 30:
@@ -432,7 +448,7 @@ class PathConfig:
             )
         elif model == "inr2vec":
             return os.path.join(
-                self.get_basemodel_dir(model, dataset, inr_config, extra_aug=extra_aug),
+                self.get_basemodel_dir(model, dataset, inr_config, latent_dim, extra_aug=extra_aug),
                 "embeddings", "embeddings.pt"
             )
 
@@ -581,13 +597,20 @@ class PathConfig:
             depth = inr_config.depth
             width = inr_config.width
             scale = inr_config.scale
+            inr_type = getattr(inr_config, 'inr_type', 'siren')
         elif isinstance(inr_config, dict):
             depth = inr_config.get('depth', 1)
             width = inr_config.get('width', 32)
             scale = inr_config.get('scale', 30)
+            inr_type = inr_config.get('inr_type', 'siren')
         else:
             raise ValueError(f"inr_config must be INRConfig object or dict, got {type(inr_config)}")
 
+        # Handle FFN type
+        if inr_type == "ffn":
+            return os.path.join(self.base_path, "ffns", dataset)
+
+        # Handle SIREN type
         # Check if using default config (no ablation)
         if depth == 1 and width == 32 and scale == 30:
             # Use standard siren path for default config

@@ -14,11 +14,14 @@ import sys
 import json
 import argparse
 import itertools
+import gc
 from dataclasses import dataclass, field, asdict
 from typing import Dict, Any, List, Optional
 from pathlib import Path
 from datetime import datetime
 import time
+
+import torch
 
 # Add src to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -293,6 +296,10 @@ class ExperimentSuite:
         """
         experiments = []
 
+        # Check INR type from config (default to siren)
+        inr_config_dict = self.config.get("inr_config", {})
+        inr_type = inr_config_dict.get("inr_type", "siren")
+
         # Check if this is an INR ablation suite
         if "inr_ablations" in self.config:
             experiments = self._generate_inr_ablation_experiments()
@@ -304,6 +311,8 @@ class ExperimentSuite:
             experiments = self._generate_embedding_dim_ablation_experiments()
         elif "extra_aug" in self.config:
             experiments = self._generate_num_inr_ablation_experiments()
+        elif inr_type == "ffn":
+            experiments = self._generate_ffn_experiments()
         else:
             experiments = self._generate_standard_experiments()
 
@@ -342,6 +351,45 @@ class ExperimentSuite:
                 attack_params=dict(attack.get("params", {})),
                 base_path=self.base_path,
                 # gpu_ids=self.gpu_ids,
+            )
+            experiments.append(exp)
+
+        return experiments
+
+    def _generate_ffn_experiments(self) -> List[ExperimentConfig]:
+        """Generate experiments for FFN (Fourier Feature Networks).
+
+        FFN experiments use a different INR representation with path:
+        {base_path}/raw/ffns/{dataset_name}/ffn_{label}s
+        """
+        experiments = []
+
+        models = self.config.get("models", [])
+        datasets = self.config.get("datasets", [])
+        attacks = self.config.get("attacks", [])
+
+        # Create FFN INR config
+        ffn_inr_config = INRConfig(inr_type="ffn")
+
+        # Cartesian product: models × datasets × attacks
+        for model, dataset, attack in itertools.product(models, datasets, attacks):
+            exp_id = f"{self.suite_name}_{dataset}_{model}_{attack.attack_type}_{len(experiments):03d}"
+
+            if attack.attack_type.startswith("i2e") and model in ["dws", "nfn", "scalegmn", "mwt"]:
+                continue
+            if model == "mwt" and attack.attack_type not in ["gaussian", "transfer"]:
+                continue
+
+            exp = ExperimentConfig(
+                experiment_id=exp_id,
+                suite_name=self.suite_name,
+                dataset=dataset,
+                victim_model=model,
+                attack_space=attack.attack_space,
+                attack_type=attack.attack_type,
+                inr_config=ffn_inr_config,
+                attack_params=dict(attack.get("params", {})),
+                base_path=self.base_path,
             )
             experiments.append(exp)
 
@@ -403,7 +451,7 @@ class ExperimentSuite:
             ablation_name = f"embed_dim_{embedding_dim}"
             for model, dataset, attack in itertools.product(models, datasets, attacks):
                 exp_id = f"{self.suite_name}_{ablation_name}_{dataset}_{model}_{attack.attack_type}_{embedding_dim}_{len(experiments):03d}"
-                if model != "nft":
+                if model not in ["nft", "inr2vec"]:
                     continue
                 params = dict(attack.get("params", {}))
                 params["latent_dim"] = embedding_dim
@@ -673,24 +721,51 @@ class ExperimentSuite:
         # Build param string for subdirectory naming
         param_parts = []
 
+
         if attack_type == "i2i-hypernet":
+            old_path = attack_params.get("old_path", False)
             lr = attack_params.get("lr", 5e-5)
             kl_weight = attack_params.get("kl_weight", 0.1)
             fw_weight = attack_params.get("fw_weight", 100)
             cls_weight = attack_params.get("cls_weight", 0.1)
             recon_scale_factor = attack_params.get("recon_scale_factor", 1.0)
-            param_parts = [str(lr), str(kl_weight), str(fw_weight), str(cls_weight), str(recon_scale_factor)]
+            # FD loss parameters (optional)
+            enable_fd = attack_params.get("enable_fd", False)
+            lam_der = attack_params.get("lam_der", 0.0)
+            alpha = attack_params.get("alpha", 0.001)
 
+            if old_path:
+                param_parts = [
+                            str(lr),
+                            str(kl_weight),
+                            str(fw_weight),
+                            str(cls_weight),
+                            str(recon_scale_factor)
+                            ]
+
+            else:
+                param_parts = ["lr", str(lr),
+                            "kl_weight", str(kl_weight),
+                            "fw_weight", str(fw_weight),
+                            "cls_weight", str(cls_weight),
+                            "recon_scale_factor", str(recon_scale_factor)]
+
+                # Add FD parameters to path if enabled
+                if enable_fd:
+                    param_parts.extend(["enable_fd", str(enable_fd),
+                                    "lam_der", str(lam_der),
+                                    "alpha", str(alpha)])
+                
         elif attack_type in ("i2i-fd", "i2e-fd"):
             lr = attack_params.get("lr", 5e-5)
             lam_emb = attack_params.get("lam_emb", 1.0)
             lam_inr = attack_params.get("lam_inr", 100.0)
             lam_der = attack_params.get("lam_der", 0.1 if attack_type == 'i2i-fd' else 0.001)
-            lam_cls = attack_params.get("lam_cls", 0.1)
+            lam_cls = attack_params.get("lam_cls", "")
             # lam_recon = attack_params.get("lam_recon", 0.1)
             alpha = attack_params.get("alpha", 0.0001)
             param_parts = [str(lr), str(lam_emb) if attack_type == 'i2e-fd' else str(lam_inr), str(lam_der), str(lam_cls) if attack_type == 'i2i-fd' else "", str(alpha)]
-            
+
         elif attack_type in ("i2i-naive", "i2e-naive"):
             lr = attack_params.get("lr", 5e-5)
             lam_inr = attack_params.get("lam_inr", 100.0)
@@ -784,6 +859,50 @@ class ExperimentSuite:
                     "params": exp.defense_config.params,
                 })
 
+                # Train AT defense if required and checkpoint doesn't exist
+                if exp.defense_config.requires_training and exp.defense_config.type in ("embedding_at", "full_pipeline"):
+                    # Determine AT checkpoint path - include attack_type for full_pipeline AT
+                    at_type = 'embedding' if exp.defense_config.type == 'embedding_at' else 'full_pipeline'
+                    path_config = PathConfig(base_path=exp.base_path)
+                    if at_type == 'full_pipeline':
+                        # For full_pipeline AT, include attack_type in path
+                        defense_checkpoint = os.path.join(
+                            path_config.get_basemodel_dir(
+                                model=exp.victim_model, dataset=exp.dataset, inr_config=exp.inr_config
+                            ),
+                            f"adversarial_{at_type}_{exp.attack_type}",
+                            "best.pt"
+                        )
+                    else:
+                        defense_checkpoint = os.path.join(
+                            path_config.get_basemodel_dir(
+                                model=exp.victim_model, dataset=exp.dataset, inr_config=exp.inr_config
+                            ),
+                            f"adversarial_{at_type}",
+                            "best.pt"
+                        )
+
+                    if not os.path.exists(defense_checkpoint):
+                        print(f"  Training AT defense (checkpoint not found: {defense_checkpoint})")
+                        # Extract AT training params from defense config
+                        at_params = dict(exp.defense_config.params)
+                        # Use training config from suite if available
+                        training_config = self.config.get("training", {})
+                        at_params.setdefault("num_epochs", training_config.get("epochs", 100))
+                        at_params.setdefault("batch_size", training_config.get("batch_size", 64))
+                        at_params.setdefault("lr", training_config.get("lr", 1e-4))
+
+                        # Train the defense
+                        defense_result = mgr.train_defense(
+                            defense_type=exp.defense_config.type,
+                            **at_params
+                        )
+                        if defense_result.get("status") == "failed":
+                            raise RuntimeError(f"Failed to train AT defense: {defense_result.get('error')}")
+                        print(f"  AT defense training completed: {defense_result}")
+                    else:
+                        print(f"  Using existing AT defense checkpoint: {defense_checkpoint}")
+
             # Prepare attack parameters
             attack_params = dict(exp.attack_params)
 
@@ -844,7 +963,13 @@ class ExperimentSuite:
 
         finally:
             # Always finish wandb run for this experiment
-            self.wandb_manager.finish_run()
+            # self.wandb_manager.finish_run()
+
+            # Clean up GPU memory to prevent OOM on subsequent experiments
+            if 'mgr' in locals():
+                del mgr
+            gc.collect()
+            torch.cuda.empty_cache()
 
     def _print_suite_plan(self) -> Dict[str, Any]:
         """Print experiment plan without executing."""

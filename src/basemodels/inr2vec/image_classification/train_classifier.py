@@ -107,11 +107,13 @@ class ImageEmbeddingClassifier:
         layers_dim = config.get("layers_dim", [embed_dim, 256, 128])
         if layers_dim[0] != embed_dim:
             layers_dim = [embed_dim] + layers_dim[1:]
+            # Update config with corrected layers_dim so checkpoint saves correct value
+            config["layers_dim"] = layers_dim
 
         self.num_classes = config.get("num_classes", 10)
         net = FcClassifier(layers_dim, self.num_classes)
         self.net = net.cuda()
-
+        print(net)
         # Optimizer and scheduler
         lr = config.get("lr", 1e-3)
         wd = config.get("wd", 1e-4)

@@ -26,6 +26,7 @@ from utils.path_config import PathConfig
 from utils.config_utils import load_config
 from functools import partial
 
+from attacks.utils import DEFAULT_EPS
 # makers / runners we will reuse
 from attacks.gaussian_perturb.make_gaussian_perturbed_samples import main as make_gaussian
 from attacks.transfer.train_transfer_model.main import main as train_transfer_model
@@ -47,7 +48,6 @@ from attacks.scalegmn_utils import ScaleGMNINRWrapper, wsfeat_to_pyg_batch, get_
 
 # Defense imports
 from defences import (
-    GaussianDefendedClassifier,
     create_defended_model,
     DiffusionDenoiser,
     DiffusionConfig,
@@ -56,8 +56,6 @@ from defences import (
     ATConfig,
     EmbeddingSpaceAT,
     FullPipelineAT,
-    FullPipelineATWithPGDWSFeat,
-    create_at_trainer,
 )
 
 
@@ -694,16 +692,19 @@ def train_inr2vec(dataset_name: str, base_path: str,
     extra_aug = kwargs.get('extra_aug', 0)
     wandb_manager = kwargs.get('wandb_manager', None)
 
-    # Use PathConfig for INR-config-aware paths
-    path_config = PathConfig(base_path=base_path)
-
     # Determine siren path
     if siren_path is None:
         siren_path = path_config.get_siren_dir(dataset=dataset_name, inr_config=inr_config)
 
+    latent_dim = kwargs.get('latent_dim', 256)
+    extra_aug = kwargs.get('extra_aug', 0)
+
+    # Use PathConfig for INR-config-aware paths
+    path_config = PathConfig(base_path=base_path)
+
     # Determine save directories (INR-config-aware)
     base_model_dir = path_config.get_basemodel_dir(
-        model="inr2vec", dataset=dataset_name, inr_config=inr_config, extra_aug=extra_aug
+        model="inr2vec", dataset=dataset_name, inr_config=inr_config, extra_aug=extra_aug, latent_dim=latent_dim
     )
     encoder_dir = os.path.join(base_model_dir, "encoder")
     classifier_dir = os.path.join(base_model_dir, "classifier")
@@ -734,7 +735,7 @@ def train_inr2vec(dataset_name: str, base_path: str,
             "val_bs": kwargs.get("batch_size", 64),
             "encoder": {
                 "hidden_dims": kwargs.get("encoder_hidden_dims", [128, 256, 512]),
-                "embedding_dim": kwargs.get("latent_dim", 256),
+                "embedding_dim": latent_dim,
             },
             "decoder": {
                 "hidden_dim": kwargs.get("decoder_hidden_dim", 256),
@@ -798,8 +799,8 @@ def train_inr2vec(dataset_name: str, base_path: str,
 
         classifier_config = {
             "embeddings_path": embeddings_path,
-            "split_points": kwargs.get("split_points", [55000, 60000]),
-            "layers_dim": kwargs.get("classifier_layers", [256, 256, 128]),
+            "split_points": kwargs.get("split_points", [55000, 60000] if dataset_name != "cifar" else [45000, 50000]),
+            "layers_dim": kwargs.get("classifier_layers", [latent_dim, 256, 128]),
             "num_classes": 10,
             "train_bs": kwargs.get("classifier_batch_size", 128),
             "val_bs": kwargs.get("classifier_batch_size", 128),
@@ -835,7 +836,7 @@ def _load_victim_for_at(
     Helper function to load victim models for adversarial training.
 
     Args:
-        victim_model: Model type ('nft', 'nfn', 'dws', 'scalegmn')
+        victim_model: Model type ('nft', 'nfn', 'dws', 'scalegmn', 'inr2vec')
         dataset_name: Dataset name
         base_path: Base path for data
         device: Device to use
@@ -891,14 +892,68 @@ def _load_victim_for_at(
         return {"nfnet": nfnet, "clf": clf}
 
     elif victim_model == "nfn":
+        from basemodels.utils.nfn.models import MlpHead
+        from basemodels.utils.nfn.nfn.layers import GaussianFourierFeatureTransform, IOSinusoidalEncoding
+
         config_path = os.path.join(SRC_DIR, "basemodels", "configs", "nfn.yaml")
         cfg = load_config(config_path)
         cfg.hidden_features = inr_hidden_features
         cfg.hidden_layers = inr_hidden_layers
         cfg.first_omega_0 = inr_first_omega_0
 
-        nfnet = InvariantNFN(spec, cfg.hidden_size, cfg.num_layers, cfg.num_classes, use_bn=cfg.use_bn,
-                             hidden_features=cfg.hidden_features, hidden_layers=cfg.hidden_layers).to(device)
+        # Extract model params from nfnet config (matching nfn.py)
+        nfnet_cfg = cfg.nfnet if hasattr(cfg, 'nfnet') else cfg.get('nfnet', {})
+        if hasattr(nfnet_cfg, 'to_dict'):
+            nfnet_cfg = nfnet_cfg.to_dict()
+        elif hasattr(nfnet_cfg, '_data'):
+            nfnet_cfg = dict(nfnet_cfg._data)
+
+        hchannels = nfnet_cfg.get('hchannels', [512, 512, 512])
+        mode = nfnet_cfg.get('mode', 'NP')
+        feature_dropout = nfnet_cfg.get('feature_dropout', 0.0)
+        normalize = nfnet_cfg.get('normalize', False)
+        lnorm = nfnet_cfg.get('lnorm', None)
+        append_stats = nfnet_cfg.get('append_stats', False)
+
+        # Create head_cls factory from head config
+        head_cfg = nfnet_cfg.get('head', {})
+        head_cls = partial(
+            MlpHead,
+            num_out=head_cfg.get('num_out', 10),
+            dropout=head_cfg.get('dropout', 0.5),
+            lnorm=head_cfg.get('lnorm', False),
+            sigmoid=head_cfg.get('sigmoid', False),
+            pool_mode=mode,
+        )
+
+        # Create inp_enc_cls factory from inp_enc config
+        inp_enc_cfg = nfnet_cfg.get('inp_enc', {})
+        inp_enc_cls = partial(
+            GaussianFourierFeatureTransform,
+            mapping_size=inp_enc_cfg.get('mapping_size', 128),
+            scale=inp_enc_cfg.get('scale', 10),
+        ) if inp_enc_cfg else None
+
+        # Create pos_enc_cls factory from pos_enc config
+        pos_enc_cfg = nfnet_cfg.get('pos_enc', {})
+        pos_enc_cls = partial(
+            IOSinusoidalEncoding,
+            max_freq=pos_enc_cfg.get('max_freq', 10),
+            num_bands=pos_enc_cfg.get('num_bands', 6),
+        ) if pos_enc_cfg else None
+
+        nfnet = InvariantNFN(
+            network_spec=spec,
+            hchannels=hchannels,
+            head_cls=head_cls,
+            mode=mode,
+            feature_dropout=feature_dropout,
+            normalize=normalize,
+            lnorm=lnorm,
+            append_stats=append_stats,
+            inp_enc_cls=inp_enc_cls,
+            pos_enc_cls=pos_enc_cls,
+        ).to(device)
 
         nfn_ckpt = path_config.get_classifier_checkpoint(model="nfn", dataset=dataset_name, inr_config=inr_config)
         if os.path.exists(nfn_ckpt):
@@ -932,7 +987,8 @@ def _load_victim_for_at(
     elif victim_model == "scalegmn":
         from basemodels.scalegmn.model import ScaleGMN
 
-        config_path = os.path.join(SRC_DIR, "basemodels", "configs", "scalegmn.yaml")
+        # Use dataset-specific config
+        config_path = os.path.join(SRC_DIR, "basemodels", "configs", f"scalegmn_{dataset_name}.yaml")
         with open(config_path, 'r') as f:
             cfg = yaml.safe_load(f)
 
@@ -944,6 +1000,66 @@ def _load_victim_for_at(
 
         return {"scalegmn": scalegmn, "config": cfg}
 
+    elif victim_model == "inr2vec":
+        from basemodels.inr2vec.models.encoder import Encoder
+        from basemodels.inr2vec.models.fc_classifier import FcClassifier
+
+        # Get latent_dim from kwargs or use default
+        latent_dim = 256  # Default embedding dimension
+
+        # Determine checkpoint paths
+        base_model_dir = path_config.get_basemodel_dir(
+            model="inr2vec", dataset=dataset_name, inr_config=inr_config, latent_dim=latent_dim
+        )
+        encoder_ckpt = os.path.join(base_model_dir, "encoder", "ckpts", "best.pt")
+        classifier_ckpt = os.path.join(base_model_dir, "classifier", "ckpts", "best.pt")
+
+        # Load encoder
+        if os.path.exists(encoder_ckpt):
+            ckpt = torch.load(encoder_ckpt, weights_only=False)
+            saved_config = ckpt.get("config", {})
+            encoder_cfg = saved_config.get("encoder", {})
+
+            # Get input_dim from the saved encoder's first layer weight shape
+            # The encoder first layer has shape [hidden_dims[0], input_dim, 1]
+            encoder_state = ckpt["encoder"]
+            first_layer_weight = encoder_state.get("layers.0.weight")
+            if first_layer_weight is not None:
+                input_dim = first_layer_weight.shape[1]
+            else:
+                # Fallback: calculate from INR width (hidden_dim + 1 for middle layer format)
+                input_dim = inr_hidden_features + 1
+
+            encoder = Encoder(
+                input_dim,
+                encoder_cfg.get("hidden_dims", [128, 256, 512]),
+                encoder_cfg.get("embedding_dim", latent_dim),
+            ).to(device)
+            encoder.load_state_dict(ckpt["encoder"])
+            print(f"Loaded INR2Vec encoder from {encoder_ckpt} (input_dim={input_dim})")
+        else:
+            raise FileNotFoundError(f"INR2Vec encoder checkpoint not found at {encoder_ckpt}")
+
+        # Load classifier
+        if os.path.exists(classifier_ckpt):
+            clf_ckpt = torch.load(classifier_ckpt, weights_only=False)
+            clf_config = clf_ckpt.get("config", {})
+            layers_dim = clf_config.get("layers_dim", [latent_dim, 256, 128])
+            if layers_dim[0] != latent_dim:
+                layers_dim = [latent_dim] + layers_dim[1:]
+            num_classes = clf_config.get("num_classes", 10)
+
+            clf = FcClassifier(layers_dim, num_classes).to(device)
+            clf.load_state_dict(clf_ckpt["net"])  # Key is "net", not "model"
+            print(f"Loaded INR2Vec classifier from {classifier_ckpt}")
+        else:
+            raise FileNotFoundError(f"INR2Vec classifier checkpoint not found at {classifier_ckpt}")
+
+        # mlp_hidden_dim is the INR width, used for converting wsfeat to matrix format
+        mlp_hidden_dim = saved_config.get("mlp_hidden_dim", inr_hidden_features)
+
+        return {"encoder": encoder, "clf": clf, "hidden_dim": latent_dim, "mlp_hidden_dim": mlp_hidden_dim}
+
     else:
         raise ValueError(f"Unsupported victim_model for AT: {victim_model}")
 
@@ -953,6 +1069,7 @@ def train_adversarial(
     base_path: str,
     victim_model: str = "nft",
     at_type: str = "embedding",
+    attack_type: str = "i2i-naive",
     **kwargs
 ) -> Dict[str, str]:
     """
@@ -961,11 +1078,15 @@ def train_adversarial(
     Args:
         dataset_name: 'mnist', 'fashion', or 'cifar'
         base_path: Base path for data and checkpoints
-        victim_model: Base model type ('nft', 'nfn', 'dws', 'scalegmn')
+        victim_model: Base model type ('nft', 'nfn', 'dws', 'scalegmn', 'inr2vec')
         at_type: Adversarial training type:
             - 'embedding': Embedding-space AT (NFT only)
             - 'full_pipeline': Weight-space AT
             - 'full_pipeline_icop': Weight-space AT with ICOP projection
+        attack_type: Attack type for full_pipeline AT:
+            - 'i2i-naive': Uses MLP surrogate (default)
+            - 'i2i-hypernet': Uses hypernetwork for differentiable attacks
+            - 'i2i-fd': Uses finite difference gradient estimation
         **kwargs: Additional arguments:
             - eps: Perturbation bound (default: 0.1)
             - steps: PGD steps (default: 10)
@@ -996,11 +1117,17 @@ def train_adversarial(
     if siren_path is None:
         siren_path = path_config.get_siren_dir(dataset=dataset_name, inr_config=inr_config)
 
-    # Setup directories
-    defense_dir = os.path.join(
-        path_config.get_basemodel_dir(model=victim_model, dataset=dataset_name, inr_config=inr_config),
-        f"adversarial_{at_type}"
-    )
+    # Setup directories - include attack_type for full_pipeline AT
+    if at_type in ("full_pipeline", "full_pipeline_icop"):
+        defense_dir = os.path.join(
+            path_config.get_basemodel_dir(model=victim_model, dataset=dataset_name, inr_config=inr_config),
+            f"adversarial_{at_type}_{attack_type}"
+        )
+    else:
+        defense_dir = os.path.join(
+            path_config.get_basemodel_dir(model=victim_model, dataset=dataset_name, inr_config=inr_config),
+            f"adversarial_{at_type}"
+        )
     os.makedirs(defense_dir, exist_ok=True)
 
     # Dataset
@@ -1021,8 +1148,8 @@ def train_adversarial(
 
     # AT Config
     at_config = ATConfig(
-        eps=kwargs.get('eps', 0.1),
-        steps=kwargs.get('steps', 10),
+        eps=kwargs.get('eps', DEFAULT_EPS[dataset_name]),
+        steps=kwargs.get('steps', 20),
         alpha=kwargs.get('alpha', None),
         lambda_adv=kwargs.get('lambda_adv', 0.5),
         random_start=kwargs.get('random_start', True),
@@ -1113,41 +1240,168 @@ def train_adversarial(
             device=device
         )
 
-        # Create renderer for ICOP projection if needed
-        renderer = None
-        eps_img = kwargs.get('eps_img', 0.3 if dataset_name == "mnist" else 0.03)
+        # Create INR builder for image-space adversarial training
+        sidelen = 28 if dataset_name in ("mnist", "fashion") else 32
+        c_out = 1 if dataset_name in ("mnist", "fashion") else 3
 
-        if at_type == "full_pipeline_icop":
-            # Create INR renderer for image-space projection
-            sidelen = 28 if dataset_name in ("mnist", "fashion") else 32
-            c_out = 1 if dataset_name in ("mnist", "fashion") else 3
+        builder = BatchedINRBuilder(
+            sidelen=sidelen,
+            hidden_features=inr_config.width if inr_config else 32,
+            hidden_layers=inr_config.depth if inr_config else 1,
+            first_omega_0=inr_config.scale if inr_config else 30.0,
+            c_out=c_out,
+            steps=kwargs.get('inr_steps', 1000),  # Fewer steps for AT speed
+            device=device
+        )
 
-            builder = BatchedINRBuilder(
-                sidelen=sidelen,
-                hidden_features=inr_config.width if inr_config else 32,
-                hidden_layers=inr_config.depth if inr_config else 1,
-                first_omega_0=inr_config.scale if inr_config else 30.0,
-                c_out=c_out,
-                device=device
+        # Get weight/bias shapes from sample batch
+        first_batch = next(iter(train_loader))
+        sample_wsfeat = WeightSpaceFeatures(*first_batch[0]).to("cpu")
+        weight_shapes = [tuple(w.shape[1:]) for w in sample_wsfeat.weights]
+        bias_shapes = [tuple(b.shape[1:]) for b in sample_wsfeat.biases]
+
+        print(f"Setting up AT with attack_type: {attack_type}")
+
+        # Attack-specific AT setup
+        if attack_type == "i2i-naive":
+            # i2i-naive: Uses MLP surrogate for differentiable PGD
+            from attacks.surrogate.train_surrogate_i2i import I2IMLP, get_inr_param_count_from_shapes
+            total_params = get_inr_param_count_from_shapes(weight_shapes, bias_shapes)
+
+            surrogate = I2IMLP(
+                in_features=c_out * sidelen * sidelen,
+                out_features=total_params,
+                hidden_features=512,
+                hidden_layers=3,
+            ).to(device)
+
+            # Try to load pre-trained surrogate
+            surrogate_dir = path_config.get_attack_checkpoint_dir(
+                attack_type="i2i-naive",
+                dataset=dataset_name,
+                victim_model=victim_model,
+                inr_params=inr_config,
             )
+            surrogate_ckpt = os.path.join(surrogate_dir, "best_surrogate.pt")
+            if os.path.exists(surrogate_ckpt):
+                print(f"Loading pre-trained MLP surrogate from {surrogate_ckpt}")
+                surrogate.load_state_dict(torch.load(surrogate_ckpt, weights_only=False))
+            else:
+                print(f"Warning: MLP surrogate not found at {surrogate_ckpt}")
+                print("Training MLP surrogate model first...")
+                from attacks.surrogate.train_surrogate_i2i import main as train_surrogate_main
+                train_surrogate_main(
+                    dataset_name=dataset_name,
+                    victim=victim_wrapper,
+                    base_path=base_path,
+                    siren_path=siren_path,
+                    exp_ckpt_path=surrogate_dir,
+                    inr_hidden_layers=inr_config.depth if inr_config else 1,
+                    inr_hidden_features=inr_config.width if inr_config else 32,
+                    inr_first_omega_0=inr_config.scale if inr_config else 30.0,
+                )
+                if os.path.exists(surrogate_ckpt):
+                    surrogate.load_state_dict(torch.load(surrogate_ckpt, weights_only=False))
+                else:
+                    raise RuntimeError(f"Surrogate training did not produce checkpoint at {surrogate_ckpt}")
+                print("MLP surrogate training completed.")
 
-            def renderer_fn(wsfeat):
-                return builder.build_img_from_wts_and_bs(wsfeat, if_wsfeat=True)
+            surrogate.eval()
 
-            renderer = renderer_fn
-
-            at_trainer = FullPipelineATWithPGDWSFeat(
-                model=victim_wrapper,
-                config=at_config,
-                renderer=renderer,
-                eps_img=eps_img,
-                proj_mode='icop',
-            )
-        else:
+            # Full pipeline AT uses torchattacks PGD with MLP surrogate
             at_trainer = FullPipelineAT(
                 model=victim_wrapper,
+                inr_builder=builder,
                 config=at_config,
-                proj_mode='weight_linf',
+                surrogate=surrogate,
+                weight_shapes=weight_shapes,
+                bias_shapes=bias_shapes,
+                img_scale=[0, 1],
+                norm='linf',
+            )
+
+        elif attack_type == "i2i-hypernet":
+            # i2i-hypernet: Uses hypernetwork for differentiable attacks
+            from attacks.hypernet.train_hypernet.meta_modules import ConvolutionalNeuralProcessImplicit2DHypernet
+            from defences.adversarial_training import FullPipelineAT_Hypernet
+
+            # Create hypernetwork surrogate
+            surrogate = ConvolutionalNeuralProcessImplicit2DHypernet(
+                in_features=c_out,
+                out_features=c_out,
+                image_resolution=(sidelen, sidelen),
+                hidden_features=inr_config.width if inr_config else 32,
+                num_hidden_layers=inr_config.depth if inr_config else 1,
+            ).to(device)
+
+            # Try to load pre-trained hypernetwork
+            surrogate_dir = path_config.get_attack_checkpoint_dir(
+                attack_type="i2i-hypernet",
+                dataset=dataset_name,
+                victim_model=victim_model,
+                inr_params=inr_config,
+            )
+            surrogate_ckpt = os.path.join(surrogate_dir, "best.pt")
+            if os.path.exists(surrogate_ckpt):
+                print(f"Loading pre-trained hypernetwork from {surrogate_ckpt}")
+                surrogate.load_state_dict(torch.load(surrogate_ckpt, weights_only=False))
+            else:
+                print(f"Warning: Hypernetwork not found at {surrogate_ckpt}")
+                print("Training hypernetwork model first...")
+                from attacks.hypernet.train_hypernet.train_img_neural_process import main as train_hypernet_main
+                train_hypernet_main(
+                    dataset_name=dataset_name,
+                    base_path=base_path,
+                    victim=victim_wrapper,
+                    exp_ckpt_path=surrogate_dir,
+                    inr_hidden_layers=inr_config.depth if inr_config else 1,
+                    inr_hidden_features=inr_config.width if inr_config else 32,
+                    inr_first_omega_0=inr_config.scale if inr_config else 30.0,
+                    num_epochs=100,  # Fewer epochs for AT
+                    lr=5e-5,
+                    cls_weight=1.0,
+                )
+                # Load trained model - check for model_final.pth in checkpoints dir
+                final_ckpt = os.path.join(surrogate_dir, "checkpoints", "model_final.pth")
+                if os.path.exists(final_ckpt):
+                    surrogate.load_state_dict(torch.load(final_ckpt, weights_only=False))
+                elif os.path.exists(surrogate_ckpt):
+                    surrogate.load_state_dict(torch.load(surrogate_ckpt, weights_only=False))
+                else:
+                    raise RuntimeError(f"Hypernetwork training did not produce checkpoint at {final_ckpt} or {surrogate_ckpt}")
+                print("Hypernetwork training completed.")
+
+            surrogate.eval()
+
+            # Full pipeline AT using hypernetwork
+            at_trainer = FullPipelineAT_Hypernet(
+                model=victim_wrapper,
+                inr_builder=builder,
+                config=at_config,
+                surrogate=surrogate,
+                img_scale=[0, 1],
+                norm='linf',
+            )
+
+        elif attack_type == "i2i-fd":
+            # i2i-fd: Uses finite difference gradient estimation (no surrogate needed)
+            from defences.adversarial_training import FullPipelineAT_FD
+
+            print("Using finite difference gradient estimation for AT (no surrogate required)")
+
+            # Full pipeline AT using finite differences
+            at_trainer = FullPipelineAT_FD(
+                model=victim_wrapper,
+                inr_builder=builder,
+                config=at_config,
+                img_scale=[0, 1],
+                norm='linf',
+            )
+
+        else:
+            raise ValueError(
+                f"Unknown attack_type '{attack_type}' for full_pipeline AT. "
+                f"Supported: 'i2i-naive', 'i2i-hypernet', 'i2i-fd'"
             )
 
         # Optimizer for full pipeline AT (all trainable parameters)
@@ -1160,25 +1414,49 @@ def train_adversarial(
     # Training loop
     num_epochs = kwargs.get('num_epochs', 100)
     best_adv_acc = 0.0
+    total_batches = len(train_loader)
 
-    print(f"Starting adversarial training: {at_type} on {victim_model}")
+    print(f"Starting adversarial training: {at_type} (attack: {attack_type}) on {victim_model}")
     print(f"AT Config: eps={at_config.eps}, steps={at_config.steps}, lambda_adv={at_config.lambda_adv}")
+    print(f"Training for {num_epochs} epochs, {total_batches} batches per epoch")
+    print(f"Defense checkpoint will be saved to: {defense_dir}")
+    import sys
+    sys.stdout.flush()
 
     for epoch in range(num_epochs):
         at_trainer.train()
         epoch_metrics = {'total_loss': 0, 'clean_loss': 0, 'adv_loss': 0, 'clean_acc': 0, 'adv_acc': 0}
         num_batches = 0
 
-        for batch in train_loader:
+        print(f"\n[Epoch {epoch+1}/{num_epochs}]")
+        sys.stdout.flush()
+
+        for batch_idx, batch in enumerate(train_loader):
             params, img, label = batch
             wsfeat = WeightSpaceFeatures(*params).to(device)
+            img = img.to(device)
             label = label.to(device)
 
-            metrics = at_trainer.train_step(wsfeat, label, optimizer)
+            # FullPipelineAT variants need images for image-space attacks
+            # EmbeddingSpaceAT only needs wsfeat
+            # Import additional AT classes for isinstance check
+            from defences.adversarial_training import FullPipelineAT_Hypernet, FullPipelineAT_FD
+            if isinstance(at_trainer, (FullPipelineAT, FullPipelineAT_Hypernet, FullPipelineAT_FD)):
+                metrics = at_trainer.train_step(img, wsfeat, label, optimizer)
+            else:
+                metrics = at_trainer.train_step(wsfeat, label, optimizer)
 
             for k, v in metrics.items():
                 epoch_metrics[k] += v
             num_batches += 1
+
+            # Log every 10 batches
+            if (batch_idx + 1) % 10 == 0 or batch_idx == 0:
+                avg_loss = epoch_metrics['total_loss'] / num_batches
+                avg_clean_acc = epoch_metrics['clean_acc'] / num_batches
+                avg_adv_acc = epoch_metrics['adv_acc'] / num_batches
+                print(f"  Batch {batch_idx+1}/{total_batches} - Loss: {avg_loss:.4f}, Clean: {avg_clean_acc:.4f}, Adv: {avg_adv_acc:.4f}")
+                sys.stdout.flush()
 
         # Average metrics
         for k in epoch_metrics:
@@ -1186,10 +1464,9 @@ def train_adversarial(
 
         if wandb_manager is not None:
             wandb_manager.log({f"at/{k}": v for k, v in epoch_metrics.items()})
-
-        if epoch % 10 == 0 or epoch == num_epochs - 1:
-            print(f"Epoch {epoch}/{num_epochs} - Loss: {epoch_metrics['total_loss']:.4f}, "
-                  f"Clean Acc: {epoch_metrics['clean_acc']:.4f}, Adv Acc: {epoch_metrics['adv_acc']:.4f}")
+        print(f"Epoch {epoch+1}/{num_epochs} Summary - Loss: {epoch_metrics['total_loss']:.4f}, "
+              f"Clean Acc: {epoch_metrics['clean_acc']:.4f}, Adv Acc: {epoch_metrics['adv_acc']:.4f}")
+        sys.stdout.flush()
 
         # Save best model
         if epoch_metrics['adv_acc'] > best_adv_acc:
@@ -1400,8 +1677,8 @@ class VictimWrapper(nn.Module):
         elif model_type == "inr2vec":
             self.encoder = model_dict["encoder"]  # INR2Vec Encoder for INR -> embedding
             self.clf = model_dict["clf"]  # FC classifier for embedding -> logits
-            self.hidden_dim = model_dict.get("hidden_dim", 256)
-            mlp_hdim = model_dict.get("mlp_hidden_dim", 32)
+            self.hidden_dim = model_dict.get("hidden_dim", 256)  # Embedding dimension
+            self.mlp_hidden_dim = model_dict.get("mlp_hidden_dim", 32)  # INR width for matrix conversion
 
         else:
             raise ValueError(f"Unsupported model_type: {model_type}")
@@ -1420,7 +1697,7 @@ class VictimWrapper(nn.Module):
             # NFT: INR -> embedding -> logits
             embedding = self.nfnet.encode(wsfeat)
             batch_size = embedding.shape[0]
-            logits = self.clf(embedding.view(batch_size, 16, 256))
+            logits = self.clf(embedding.view(batch_size, 16, -1))
             return logits
 
         elif self.model_type == "nfn":
@@ -1455,7 +1732,8 @@ class VictimWrapper(nn.Module):
                 # weights from unflatten_to_wsfeat have shape (batch, 1, out, in)
                 w_tuple = tuple(w[i] for w in weights)
                 b_tuple = tuple(b[i] for b in biases)
-                matrix = get_mlp_params_as_matrix_from_wsfeat(w_tuple, b_tuple, self.hidden_dim)
+                # Use mlp_hidden_dim (INR width) for matrix conversion, not hidden_dim (embedding dim)
+                matrix = get_mlp_params_as_matrix_from_wsfeat(w_tuple, b_tuple, self.mlp_hidden_dim)
                 matrices.append(matrix)
             matrices = torch.stack(matrices, dim=0).to(self.device)
             # Encode to embedding
@@ -1548,7 +1826,7 @@ class VictimWrapper(nn.Module):
         if self.model_type == "nft":
             # NFT classifier expects (B, 16, 256)
             batch_size = embedding.shape[0]
-            return self.clf(embedding.view(batch_size, 16, 256))
+            return self.clf(embedding.view(batch_size, 16, -1))
 
         elif self.model_type == "inr2vec":
             # INR2Vec classifier expects flat embedding
@@ -1566,7 +1844,7 @@ class VictimWrapper(nn.Module):
         """
         if self.model_type == "nft":
             # NFT: 16 * 256 = 4096
-            return 16 * self.nfnet.encoder[-1].latent_dim
+            return self.nfnet.encoder[-1].latent_dim * 16 
 
         elif self.model_type == "inr2vec":
             # INR2Vec: embed_dim from encoder
@@ -1614,7 +1892,7 @@ class Attacks:
     SUPPORTED_ATTACK_TYPES = ["gaussian", "transfer", "e2e", "i2i", "i2i-hypernet", "i2e-fd", "i2e-naive", "i2i-fd", "i2i-naive"]
     SUPPORTED_ATTACK_SPACES = ["image", "inr", "embedding"]
     SUPPORTED_DATASETS = ["mnist", "fashion", "cifar"]
-    SUPPORTED_DEFENSES = ["gaussian_noise", "diffusion", "embedding_at", "full_pipeline_at", "adversarial", None]
+    SUPPORTED_DEFENSES = ["gaussian_noise", "diffusion", "embedding_at", "full_pipeline", "full_pipeline_at", "adversarial", None]
 
     def __init__(self,
                  attack_space: str,
@@ -1770,6 +2048,7 @@ class Attacks:
                 model=self.victim_model,
                 dataset=self.dataset_name,
                 inr_config=self.inr_config,
+                latent_dim=kwargs.get('latent_dim', 256),
                 extra_aug=kwargs.get('extra_aug', 0),
                 checkpoint_name="encoder/ckpts/best.pt",
             )
@@ -1817,9 +2096,14 @@ class Attacks:
 
         # For inr2vec, also check classifier checkpoint
         elif self.victim_model == "inr2vec":
+            if "latent_dim" in kwargs:
+                latent_dim = kwargs['latent_dim']
+            else:
+                latent_dim = None
+
             classifier_ckpt_path = os.path.join(
                 self.path_config.get_basemodel_dir(
-                    model="inr2vec", dataset=self.dataset_name, inr_config=self.inr_config
+                    model="inr2vec", dataset=self.dataset_name, inr_config=self.inr_config, latent_dim=latent_dim
                 ),
                 "classifier", "ckpts", "best.pt"
             )
@@ -1927,7 +2211,7 @@ class Attacks:
             print("Note: Diffusion defense is applied at image level, not as model wrapper")
             return model
 
-        elif self.defense_type in ("embedding_at", "full_pipeline_at"):
+        elif self.defense_type in ("embedding_at", "full_pipeline"):
             # AT defenses require training - return model as-is during evaluation
             # The defense effect comes from the trained model weights
             print(f"Note: {self.defense_type} defense is applied during training")
@@ -1949,6 +2233,7 @@ class Attacks:
         config = DiffusionConfig(
             timestep=self.defense_params.get("timestep", 100),
             multistep=self.defense_params.get("multistep", False),
+            ddim_steps=self.defense_params.get("ddim_steps", 10),
             mode=self.defense_params.get("mode", "denoise_only"),
             model_path=self.defense_params.get("model_path"),
         )
@@ -1958,6 +2243,55 @@ class Attacks:
             config=config,
             device=str(self.device),
         )
+
+    def _load_surrogate_for_defense(self, testloader: DataLoader) -> tuple:
+        """
+        Load surrogate model for diffusion defense with surrogate mode.
+
+        Returns:
+            Tuple of (surrogate, weight_shapes, bias_shapes) or (None, None, None) if not available
+        """
+        from attacks.surrogate.train_surrogate_i2i import I2IMLP, get_inr_param_count_from_shapes
+        from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
+
+        side = 32 if self.dataset_name == "cifar" else 28
+        c_out = 3 if self.dataset_name == "cifar" else 1
+
+        # Get weight/bias shapes from first batch
+        first_batch = next(iter(testloader))
+        # first_batch[1] is the INR weights tuple: (weights_tuple, biases_tuple)
+        sample_wsfeat = WeightSpaceFeatures(*first_batch[1]).to("cpu")
+        weight_shapes = [tuple(w.shape[1:]) for w in sample_wsfeat.weights]
+        bias_shapes = [tuple(b.shape[1:]) for b in sample_wsfeat.biases]
+
+        total_params = get_inr_param_count_from_shapes(weight_shapes, bias_shapes)
+
+        # Create surrogate model
+        surrogate = I2IMLP(
+            in_features=c_out * side * side,
+            out_features=total_params,
+            hidden_features=512,
+            hidden_layers=3,
+        ).to(self.device)
+
+        # Try to load pre-trained surrogate
+        surrogate_dir = self.path_config.get_attack_checkpoint_dir(
+            attack_type="i2i-naive",
+            dataset=self.dataset_name,
+            victim_model=self.victim_model,
+            inr_params=self.inr_config,
+        )
+        surrogate_ckpt = os.path.join(surrogate_dir, "best_surrogate.pt")
+        if os.path.exists(surrogate_ckpt):
+            print(f"Loading surrogate for defense from {surrogate_ckpt}")
+            surrogate.load_state_dict(torch.load(surrogate_ckpt, weights_only=False, map_location=self.device))
+            surrogate.eval()
+            return surrogate, weight_shapes, bias_shapes
+        else:
+            print(f"Warning: Surrogate not found at {surrogate_ckpt}")
+            print("Cannot use surrogate defense mode without trained surrogate.")
+            print("Falling back to denoise_only mode (using pre-computed INR weights).")
+            return None, None, None
 
     def load_at_defended_victim(self, victim_wrapper: 'VictimWrapper', testloader: DataLoader) -> 'VictimWrapper':
         """Load adversarially trained weights into victim wrapper if AT defense is enabled.
@@ -1972,7 +2306,7 @@ class Attacks:
         if not self.defense_enabled:
             return victim_wrapper
 
-        if self.defense_type not in ("embedding_at", "full_pipeline_at", "adversarial"):
+        if self.defense_type not in ("embedding_at", "full_pipeline", "adversarial"):
             return victim_wrapper
 
         # Determine AT checkpoint path
@@ -1984,7 +2318,8 @@ class Attacks:
                 self.path_config.get_basemodel_dir(
                     model=self.victim_model, dataset=self.dataset_name, inr_config=self.inr_config
                 ),
-                f"adversarial_{at_type}",
+                # f"adversarial_{at_type}",
+                f"adversarial_{at_type}_{self.attack_type}",
                 "best.pt"
             )
 
@@ -2000,13 +2335,17 @@ class Attacks:
         if at_type == 'embedding':
             # Embedding AT: Load encoder and classifier separately
             if 'encoder' in ckpt and ckpt['encoder'] is not None:
+                # Handle different model types: NFT uses 'nfnet', INR2Vec uses 'encoder'
                 if hasattr(victim_wrapper, 'nfnet') and victim_wrapper.nfnet is not None:
                     victim_wrapper.nfnet.load_state_dict(ckpt['encoder'])
-                    print("  Loaded AT encoder weights")
+                    print("  Loaded AT encoder weights -> nfnet")
+                elif hasattr(victim_wrapper, 'encoder') and victim_wrapper.encoder is not None:
+                    victim_wrapper.encoder.load_state_dict(ckpt['encoder'])
+                    print("  Loaded AT encoder weights -> encoder")
             if 'classifier' in ckpt and ckpt['classifier'] is not None:
                 if hasattr(victim_wrapper, 'clf') and victim_wrapper.clf is not None:
                     victim_wrapper.clf.load_state_dict(ckpt['classifier'])
-                    print("  Loaded AT classifier weights")
+                    print("  Loaded AT classifier weights -> clf")
         else:
             # Full pipeline AT: Load entire victim_wrapper state
             if 'victim_wrapper' in ckpt:
@@ -2197,7 +2536,7 @@ class Attacks:
         if defense_type is None:
             raise ValueError(
                 "defense_type must be specified. "
-                f"Supported types: 'adversarial', 'embedding_at', 'full_pipeline_at', 'diffusion'"
+                f"Supported types: 'adversarial', 'embedding_at', 'full_pipeline', 'diffusion'"
             )
 
         print(f"\n{'='*60}")
@@ -2221,14 +2560,16 @@ class Attacks:
                     base_path=self.base_path,
                     victim_model=self.victim_model,
                     at_type='embedding',
+                    attack_type=self.attack_type,
                     **kwargs
                 )
-            elif defense_type == 'full_pipeline_at':
+            elif defense_type == 'full_pipeline':
                 result = train_adversarial(
                     dataset_name=self.dataset_name,
                     base_path=self.base_path,
                     victim_model=self.victim_model,
                     at_type='full_pipeline',
+                    attack_type=self.attack_type,
                     **kwargs
                 )
             elif defense_type == 'diffusion':
@@ -2240,7 +2581,7 @@ class Attacks:
             else:
                 raise ValueError(
                     f"Unknown defense_type: {defense_type}. "
-                    f"Supported: 'adversarial', 'embedding_at', 'full_pipeline_at', 'diffusion'"
+                    f"Supported: 'adversarial', 'embedding_at', 'full_pipeline', 'diffusion'"
                 )
 
             print(f"\n{'='*60}")
@@ -2326,7 +2667,7 @@ class Attacks:
         test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False, num_workers=4)
 
         # Load defended model based on defense type
-        if defense_type in ('adversarial', 'embedding_at', 'full_pipeline_at'):
+        if defense_type in ('adversarial', 'embedding_at', 'full_pipeline'):
             # Load adversarially trained model
             if defense_checkpoint is None:
                 at_type = 'embedding' if defense_type in ('adversarial', 'embedding_at') else 'full_pipeline'
@@ -2454,7 +2795,7 @@ class Attacks:
             raise ValueError(f"Unknown defense_type: {defense_type}")
 
         # Evaluate against attacks
-        eps = kwargs.get('eps', 0.3 if self.dataset_name == "mnist" else 0.03)
+        eps = kwargs.get('eps', DEFAULT_EPS[self.dataset_name])
         steps = kwargs.get('steps', 20)
 
         clean_correct, adv_correct, total = 0, 0, 0
@@ -2665,13 +3006,15 @@ class Attacks:
                         attack_type=self.attack_type,
                         dataset=self.dataset_name,
                         victim_model=self.victim_model,
-                        inr_params=inr_params
+                        inr_params=inr_params, 
+                        latent_dim=kwargs.get("latent_dim", 256)
                     )
                 if self.attack_type.startswith("i2e") and "embedding_path" not in kwargs:
                     kwargs["embedding_path"] = self.path_config.get_embedding_path(
                         model=self.victim_model,
                         dataset=self.dataset_name,
-                        inr_config=self.inr_config
+                        inr_config=self.inr_config,
+                        latent_dim=kwargs.get("latent_dim", 256)
                     )
 
                 print(f"Training i2e surrogate for {self.attack_type} attack...")
@@ -2857,11 +3200,22 @@ class Attacks:
         # 4) Get diffusion denoiser if defense is enabled
         denoiser = self.get_diffusion_denoiser()
 
-        # 5) Evaluate clean vs adversarial
+        # 5) Load surrogate for defense if using surrogate mode
+        surrogate = None
+        weight_shapes = None
+        bias_shapes = None
+        defense_mode = self.defense_params.get("mode", "denoise_only") if self.defense_enabled else None
+        if defense_mode == "surrogate" and denoiser is not None:
+            surrogate, weight_shapes, bias_shapes = self._load_surrogate_for_defense(testloader)
+
+        # 6) Evaluate clean vs adversarial
         metrics = self._evaluate_on_perturbed_dataset(
             loader=testloader,
             victim=victim,
             denoiser=denoiser,
+            surrogate=surrogate,
+            weight_shapes=weight_shapes,
+            bias_shapes=bias_shapes,
         )
         return metrics
 
@@ -2892,7 +3246,7 @@ class Attacks:
 
         # Default eps based on dataset
         if eps is None:
-            eps = 0.3 if self.dataset_name == "mnist" else 0.03
+            eps = DEFAULT_EPS[self.dataset_name]
 
         # 1) Build loader over siren params + original images/labels
         inr_loader = self._build_original_and_inr_loader()
@@ -3064,8 +3418,8 @@ class Attacks:
 
         if variant == "gaussian":
             # See make_gaussian_perturbed_samples.py
-            orig_eps_pixel = 0.3 if dataset_name == "mnist" else 0.03
-            eps_pixel = kwargs.get('steps', orig_eps_pixel)
+            orig_eps_pixel = DEFAULT_EPS[dataset_name]
+            eps_pixel = kwargs.get('eps', orig_eps_pixel)
             steps = kwargs.get('steps', 20)
             norm = kwargs.get('norm', 'linf')
 
@@ -3088,6 +3442,9 @@ class Attacks:
                 os.makedirs(inr_adv_dir, exist_ok=True)
                 x_adv_dir, inr_adv_dir, inr_adv_prefix = make_gaussian(
                     dataset_name,
+                    eps_pixel=eps_pixel,
+                    steps=steps,
+                    norm=norm,
                     hidden_features=hidden_features,
                     hidden_layers=hidden_layers,
                     first_omega_0=first_omega_0,
@@ -3099,7 +3456,7 @@ class Attacks:
                 x_adv_path = os.path.join(x_adv_dir, inr_adv_prefix.replace("inr_adv_", "x_adv_") + ".pt")
 
         if variant == "transfer":
-            orig_eps_pixel = 0.3 if dataset_name == "mnist" else 0.03
+            orig_eps_pixel = DEFAULT_EPS[dataset_name]
             eps_pixel = kwargs.get('eps', orig_eps_pixel)
             steps = kwargs.get('steps', 20)
             norm = kwargs.get('norm', 'linf')
@@ -3171,7 +3528,7 @@ class Attacks:
                                        split="test",
                                        split_points=[45000, 50000] if self.dataset_name == "cifar" else [55000, 60000],
                                        )
-        return DataLoader(dset, batch_size=64, shuffle=False, num_workers=8, drop_last=False)
+        return DataLoader(dset, batch_size=256, shuffle=False, num_workers=8, drop_last=False)
 
     def _build_original_and_inr_and_embedding_loader(
         self,
@@ -3227,7 +3584,7 @@ class Attacks:
             inr_adv_path=inr_adv_dir,
             inr_adv_prefix=inr_adv_prefix,
         )
-        return DataLoader(dset, batch_size=128, shuffle=False, num_workers=8, drop_last=False)
+        return DataLoader(dset, batch_size=256, shuffle=False, num_workers=8, drop_last=False)
 
     # ------------------------------
     # Victim model loaders
@@ -3291,7 +3648,7 @@ class Attacks:
             if model_cfg.get('spatial', False) and pool_cfg.get('reduce', False):
                 pool_cfg['reduce'] = False
 
-            pool_cfg['latent_dim'] = model_cfg.get('latent_dim', 256)
+            pool_cfg['latent_dim'] = kwargs.get('latent_dim', 256)
             model_cfg['siren_config'] = cfg['inr_config']
             nfnet = AutoEncoder(model_cfg,
                                 spec,
@@ -3301,11 +3658,11 @@ class Attacks:
             latent_dim = nfnet.latent_shape[-1]
             clf = TransformerClassifier(latent_dim=latent_dim).to(self.device)
             if load_state:
-                nfnet_ckpt = self.path_config.get_inr2array_checkpoint(model="nft", dataset=dataset_name, inr_config=self.inr_config)
+                nfnet_ckpt = self.path_config.get_inr2array_checkpoint(model="nft", dataset=dataset_name, inr_config=self.inr_config, latent_dim=latent_dim)
                 nfnet.load_state_dict(torch.load(nfnet_ckpt, weights_only=False))
                 nfnet.eval()
 
-                clf_ckpt = self.path_config.get_classifier_checkpoint(model="nft", dataset=dataset_name, inr_config=self.inr_config)
+                clf_ckpt = self.path_config.get_classifier_checkpoint(model="nft", dataset=dataset_name, inr_config=self.inr_config, latent_dim=latent_dim)
                 clf.load_state_dict(torch.load(clf_ckpt, weights_only=False)['clf'])
                 clf.eval()
             else:
@@ -3609,11 +3966,10 @@ class Attacks:
             # Load encoder config from checkpoint if available
             encoder_ckpt_path = os.path.join(
                 self.path_config.get_basemodel_dir(
-                    model="inr2vec", dataset=dataset_name, inr_config=self.inr_config
+                    model="inr2vec", dataset=dataset_name, inr_config=self.inr_config, latent_dim=kwargs.get("latent_dim", 256)
                 ),
                 "encoder", "ckpts", "best.pt"
             )
-
             # Default config
             encoder_hidden_dims = [128, 256, 512]
             embedding_dim = kwargs.get("latent_dim", 256)
@@ -3635,7 +3991,7 @@ class Attacks:
             # Create classifier
             classifier_ckpt_path = os.path.join(
                 self.path_config.get_basemodel_dir(
-                    model="inr2vec", dataset=dataset_name, inr_config=self.inr_config
+                    model="inr2vec", dataset=dataset_name, inr_config=self.inr_config, latent_dim=kwargs.get("latent_dim", 256)
                 ),
                 "classifier", "ckpts", "best.pt"
             )
@@ -3680,12 +4036,13 @@ class Attacks:
                 encoder.train()
                 classifier.train()
 
-            print(f"[DEBUG _load_victim_model inr2vec] hidden_dim: {hidden_dim}")
-            print(f"[DEBUG _load_victim_model inr2vec] encoder_ckpt_path: {encoder_ckpt_path}")
-            print(f"[DEBUG _load_victim_model inr2vec] classifier_ckpt_path: {classifier_ckpt_path}")
-            print(f"[DEBUG _load_victim_model inr2vec] self.inr_config: {self.inr_config}")
-            result = {"encoder": encoder, "clf": classifier, "hidden_dim": hidden_dim}
+            result = {
+                "encoder": encoder,
+                "clf": classifier,
+                "hidden_dim": hidden_dim,  # INR hidden dim for matrix conversion
+            }
             return self._apply_at_defense_to_dict(result, dataset_name, victim_model)
+
 
         raise ValueError(f"Unsupported victim_model: {victim_model}")
 
@@ -3723,7 +4080,8 @@ class Attacks:
                 self.path_config.get_basemodel_dir(
                     model=victim_model, dataset=dataset_name, inr_config=self.inr_config
                 ),
-                f"adversarial_{at_type}",
+                # f"adversarial_{at_type}",
+                f"adversarial_{at_type}_{self.attack_type}",
                 "best.pt"
             )
 
@@ -3767,6 +4125,9 @@ class Attacks:
         loader: DataLoader,
         victim: Dict[str, Any],
         denoiser: Optional[DiffusionDenoiser] = None,
+        surrogate: Optional[nn.Module] = None,
+        weight_shapes: Optional[list] = None,
+        bias_shapes: Optional[list] = None,
     ) -> Dict[str, Any]:
         side = 32 if self.dataset_name == "cifar" else 28
         c_out = 3 if self.dataset_name == "cifar" else 1
@@ -3783,26 +4144,38 @@ class Attacks:
             device=self.device,
         )
 
+        # Check defense mode
+        defense_mode = self.defense_params.get("mode", "denoise_only") if self.defense_enabled else None
+
         # Check if we're using diffusion defense with refit mode
         diffusion_refit_mode = (
             denoiser is not None and
             self.defense_enabled and
             self.defense_type == "diffusion" and
-            self.defense_params.get("mode", "denoise_only") == "refit"
+            defense_mode == "refit"
         )
+
+        # Check if we're using diffusion defense with surrogate mode
+        diffusion_surrogate_mode = (
+            denoiser is not None and
+            surrogate is not None and
+            self.defense_enabled and
+            self.defense_type == "diffusion" and
+            defense_mode == "surrogate"
+        )
+
         if diffusion_refit_mode:
             print("  Using diffusion defense with refit mode")
-        # if self.attack_space == "embedding":
-        # assert self.victim_model == "nft"
-        # with torch.no_grad():
-        #     for batch in loader:
-        #         x, _, embedding, y, x_adv, _ = batch
-        #         x = x.to(self.device, non_blocking=True)
-        #         x_adv = x_adv.to(self.device, non_blocking=True)
-        #         y = y.to(self.device, non_blocking=True)
-        #         embedding = embedding.to(self.device, non_blocking=True)
-        #         clean_logits = victim["clf"](embedding.view(x.shape[0], 16, 256))
+            print(f"  [Eval] Refit config: steps={builder.steps}, lr={builder.lr}, amp={builder.amp}")
+        elif diffusion_surrogate_mode:
+            print("  Using diffusion defense with surrogate mode")
 
+        # Timing tracking for refit mode
+        eval_start_time = time.time()
+        total_denoise_time = 0.0
+        total_refit_time = 0.0
+        total_inference_time = 0.0
+        batch_count = 0
 
         clean_correct = 0
         adv_correct = 0
@@ -3812,6 +4185,8 @@ class Attacks:
             nfnet: InvariantNFN = victim["nfnet"]
             with torch.no_grad():
                 for batch in loader:
+                    batch_start = time.time()
+                    batch_count += 1
                     # (x, inr, embedding, y, x_adv, inr_adv)
                     x, inr, _, y, x_adv, inr_adv = batch
                     x = x.to(self.device, non_blocking=True)
@@ -3821,19 +4196,78 @@ class Attacks:
                     inr = tuple([[t.to(self.device) for t in j] for j in inr])
                     inr_adv = tuple([[t.to(self.device) for t in j] for j in inr_adv])
 
-                    # Use pre-computed INRs instead of rebuilding from images
-                    clean_logits = nfnet(WeightSpaceFeatures(*inr))
-
                     # Apply diffusion defense if enabled (refit mode)
                     if diffusion_refit_mode:
-                        # Denoise adversarial image and refit INR
-                        # x_adv_normalized = x_adv * 2 - 1  # Convert to [-1, 1] for denoiser
-                        x_denoised = denoiser(x_adv)
-                        # x_denoised = (x_denoised + 1) / 2  # Convert back to [0, 1]
-                        # Refit INR from denoised image
-                        wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_denoised)
-                        adv_logits = nfnet(WeightSpaceFeatures(*wts_and_bs))
+                        denoise_start = time.time()
+                        # Denoise clean image
+                        x_clean_normalized = x * 2 - 1  # Convert to [-1, 1] for denoiser
+                        x_clean_denoised = denoiser(x_clean_normalized)
+                        x_clean_denoised = (x_clean_denoised + 1) / 2  # Convert back to [0, 1]
+
+                        # Denoise adversarial image
+                        x_adv_normalized = x_adv * 2 - 1
+                        x_adv_denoised = denoiser(x_adv_normalized)
+                        x_adv_denoised = (x_adv_denoised + 1) / 2
+                        denoise_time = time.time() - denoise_start
+                        total_denoise_time += denoise_time
+
+                        # Refit INRs from denoised images
+                        refit_start = time.time()
+                        clean_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_clean_denoised)
+                        adv_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_adv_denoised)
+                        refit_time = time.time() - refit_start
+                        total_refit_time += refit_time
+
+                        inference_start = time.time()
+                        clean_logits = nfnet(WeightSpaceFeatures(*clean_wts_and_bs))
+                        adv_logits = nfnet(WeightSpaceFeatures(*adv_wts_and_bs))
+                        inference_time = time.time() - inference_start
+                        total_inference_time += inference_time
+
+                        batch_time = time.time() - batch_start
+                        print(f"  [Eval] Batch {batch_count}: denoise={denoise_time:.2f}s, refit={refit_time:.2f}s, inference={inference_time:.3f}s, total={batch_time:.2f}s")
+                    elif diffusion_surrogate_mode:
+                        from attacks.surrogate.train_surrogate_i2i import unflatten_to_wsfeat
+
+                        denoise_start = time.time()
+                        # Denoise clean image
+                        x_clean_normalized = x * 2 - 1  # Convert to [-1, 1] for denoiser
+                        x_clean_denoised = denoiser(x_clean_normalized)
+                        x_clean_denoised = (x_clean_denoised + 1) / 2  # Convert back to [0, 1]
+
+                        # Denoise adversarial image
+                        x_adv_normalized = x_adv * 2 - 1
+                        x_adv_denoised = denoiser(x_adv_normalized)
+                        x_adv_denoised = (x_adv_denoised + 1) / 2
+                        denoise_time = time.time() - denoise_start
+                        total_denoise_time += denoise_time
+
+                        # Use surrogate to predict INR weights from denoised images
+                        surrogate_start = time.time()
+                        batch_size = x.shape[0]
+                        # Clean: Image -> surrogate -> INR weights
+                        flat_clean = x_clean_denoised.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                        pred_clean_flat = surrogate(flat_clean)
+                        clean_wsfeat = unflatten_to_wsfeat(pred_clean_flat, weight_shapes, bias_shapes, device=self.device)
+
+                        # Adversarial: Image -> surrogate -> INR weights
+                        flat_adv = x_adv_denoised.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                        pred_adv_flat = surrogate(flat_adv)
+                        adv_wsfeat = unflatten_to_wsfeat(pred_adv_flat, weight_shapes, bias_shapes, device=self.device)
+                        surrogate_time = time.time() - surrogate_start
+                        total_refit_time += surrogate_time  # Reuse refit timer for surrogate
+
+                        inference_start = time.time()
+                        clean_logits = nfnet(clean_wsfeat)
+                        adv_logits = nfnet(adv_wsfeat)
+                        inference_time = time.time() - inference_start
+                        total_inference_time += inference_time
+
+                        batch_time = time.time() - batch_start
+                        print(f"  [Eval] Batch {batch_count}: denoise={denoise_time:.2f}s, surrogate={surrogate_time:.3f}s, inference={inference_time:.3f}s, total={batch_time:.2f}s")
                     else:
+                        # Use pre-computed INRs
+                        clean_logits = nfnet(WeightSpaceFeatures(*inr))
                         adv_logits = nfnet(WeightSpaceFeatures(*inr_adv))
 
                     clean_pred = clean_logits.argmax(dim=1)
@@ -3848,6 +4282,8 @@ class Attacks:
             latent_dim = nfnet.latent_shape[-1]
             with torch.no_grad():
                 for batch in loader:
+                    batch_start = time.time()
+                    batch_count += 1
                     x, inr, embedding, y, x_adv, inr_adv = batch
                     x = x.to(self.device, non_blocking=True)
                     x_adv = x_adv.to(self.device, non_blocking=True)
@@ -3857,23 +4293,84 @@ class Attacks:
                     inr = tuple([[t.to(self.device) for t in j] for j in inr])
                     inr_adv = tuple([[t.to(self.device) for t in j] for j in inr_adv])
 
-                    # clean
-                    clean_logits = clf(embedding.view(x.shape[0], 16, latent_dim))
-                    clean_pred = clean_logits.argmax(dim=1)
-
                     # Apply diffusion defense if enabled (refit mode)
                     if diffusion_refit_mode:
-                        # Denoise adversarial image and refit INR
-                        # x_adv_normalized = x_adv * 2 - 1  # Convert to [-1, 1] for denoiser
-                        x_denoised = denoiser(x_adv)
-                        # x_denoised = (x_denoised + 1) / 2  # Convert back to [0, 1]
-                        # Build embedding from denoised image via INR refit
-                        adv_embedding = builder.build_embeddings(x_denoised, nfnet=nfnet)
-                    else:
-                        # adv - use pre-computed perturbed INR
-                        adv_embedding = builder.build_embeddings_from_wts_and_bs(wts_and_bs=inr_adv, nfnet=nfnet)
+                        denoise_start = time.time()
+                        # Denoise clean image
+                        x_clean_normalized = x * 2 - 1  # Convert to [-1, 1] for denoiser
+                        x_clean_denoised = denoiser(x_clean_normalized)
+                        x_clean_denoised = (x_clean_denoised + 1) / 2  # Convert back to [0, 1]
 
-                    adv_logits = clf(adv_embedding.view(x.shape[0], 16, latent_dim))
+                        # Denoise adversarial image
+                        x_adv_normalized = x_adv * 2 - 1
+                        x_adv_denoised = denoiser(x_adv_normalized)
+                        x_adv_denoised = (x_adv_denoised + 1) / 2
+                        denoise_time = time.time() - denoise_start
+                        total_denoise_time += denoise_time
+
+                        # Build embeddings from denoised images via INR refit
+                        refit_start = time.time()
+                        clean_embedding = builder.build_embeddings(x_clean_denoised, nfnet=nfnet)
+                        adv_embedding = builder.build_embeddings(x_adv_denoised, nfnet=nfnet)
+                        refit_time = time.time() - refit_start
+                        total_refit_time += refit_time
+
+                        inference_start = time.time()
+                        clean_logits = clf(clean_embedding.view(x.shape[0], 16, latent_dim))
+                        adv_logits = clf(adv_embedding.view(x.shape[0], 16, latent_dim))
+                        inference_time = time.time() - inference_start
+                        total_inference_time += inference_time
+
+                        batch_time = time.time() - batch_start
+                        print(f"  [Eval] Batch {batch_count}: denoise={denoise_time:.2f}s, refit={refit_time:.2f}s, inference={inference_time:.3f}s, total={batch_time:.2f}s")
+                    elif diffusion_surrogate_mode:
+                        from attacks.surrogate.train_surrogate_i2i import unflatten_to_wsfeat
+
+                        denoise_start = time.time()
+                        # Denoise clean image
+                        x_clean_normalized = x * 2 - 1  # Convert to [-1, 1] for denoiser
+                        x_clean_denoised = denoiser(x_clean_normalized)
+                        x_clean_denoised = (x_clean_denoised + 1) / 2  # Convert back to [0, 1]
+
+                        # Denoise adversarial image
+                        x_adv_normalized = x_adv * 2 - 1
+                        x_adv_denoised = denoiser(x_adv_normalized)
+                        x_adv_denoised = (x_adv_denoised + 1) / 2
+                        denoise_time = time.time() - denoise_start
+                        total_denoise_time += denoise_time
+
+                        # Use surrogate to predict INR weights from denoised images
+                        surrogate_start = time.time()
+                        batch_size = x.shape[0]
+                        # Clean: Image -> surrogate -> INR weights -> embedding
+                        flat_clean = x_clean_denoised.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                        pred_clean_flat = surrogate(flat_clean)
+                        clean_wsfeat = unflatten_to_wsfeat(pred_clean_flat, weight_shapes, bias_shapes, device=self.device)
+                        clean_embedding = builder.build_embeddings_from_wts_and_bs(wts_and_bs=(clean_wsfeat.weights, clean_wsfeat.biases), nfnet=nfnet)
+
+                        # Adversarial: Image -> surrogate -> INR weights -> embedding
+                        flat_adv = x_adv_denoised.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                        pred_adv_flat = surrogate(flat_adv)
+                        adv_wsfeat = unflatten_to_wsfeat(pred_adv_flat, weight_shapes, bias_shapes, device=self.device)
+                        adv_embedding = builder.build_embeddings_from_wts_and_bs(wts_and_bs=(adv_wsfeat.weights, adv_wsfeat.biases), nfnet=nfnet)
+                        surrogate_time = time.time() - surrogate_start
+                        total_refit_time += surrogate_time
+
+                        inference_start = time.time()
+                        clean_logits = clf(clean_embedding.view(batch_size, 16, latent_dim))
+                        adv_logits = clf(adv_embedding.view(batch_size, 16, latent_dim))
+                        inference_time = time.time() - inference_start
+                        total_inference_time += inference_time
+
+                        batch_time = time.time() - batch_start
+                        print(f"  [Eval] Batch {batch_count}: denoise={denoise_time:.2f}s, surrogate={surrogate_time:.3f}s, inference={inference_time:.3f}s, total={batch_time:.2f}s")
+                    else:
+                        # Use pre-computed embeddings/INRs
+                        clean_logits = clf(embedding.view(x.shape[0], 16, latent_dim))
+                        adv_embedding = builder.build_embeddings_from_wts_and_bs(wts_and_bs=inr_adv, nfnet=nfnet)
+                        adv_logits = clf(adv_embedding.view(x.shape[0], 16, latent_dim))
+
+                    clean_pred = clean_logits.argmax(dim=1)
                     adv_pred = adv_logits.argmax(dim=1)
 
                     clean_correct += (clean_pred == y).sum().item()
@@ -3890,8 +4387,11 @@ class Attacks:
 
             with torch.no_grad():
                 for batch in loader:
+                    batch_start = time.time()
+                    batch_count += 1
                     # (x, inr, embedding, y, x_adv, inr_adv)
                     x, inr, _, y, x_adv, inr_adv = batch
+                    x = x.to(self.device, non_blocking=True)
                     x_adv = x_adv.to(self.device, non_blocking=True)
                     y = y.to(self.device, non_blocking=True)
 
@@ -3899,21 +4399,67 @@ class Attacks:
                     inr = tuple([[t.to(self.device) for t in j] for j in inr])
                     inr_adv = tuple([[t.to(self.device) for t in j] for j in inr_adv])
 
-                    # Convert to WeightSpaceFeatures
-                    clean_wsfeat = WeightSpaceFeatures(*inr)
-
                     # Apply diffusion defense if enabled (refit mode)
                     if diffusion_refit_mode:
-                        # Denoise adversarial image and refit INR
-                        x_adv_normalized = x_adv * 2 - 1  # Convert to [-1, 1] for denoiser
-                        x_denoised = denoiser(x_adv_normalized)
-                        x_denoised = (x_denoised + 1) / 2  # Convert back to [0, 1]
-                        # Refit INR from denoised image
-                        adv_wsfeat = builder.build_wts_and_bs_from_img(x_denoised)
+                        denoise_start = time.time()
+                        # Denoise clean image and refit INR
+                        x_clean_normalized = x * 2 - 1  # Convert to [-1, 1] for denoiser
+                        x_clean_denoised = denoiser(x_clean_normalized)
+                        x_clean_denoised = (x_clean_denoised + 1) / 2  # Convert back to [0, 1]
+
+                        # Denoise adversarial image
+                        x_adv_normalized = x_adv * 2 - 1
+                        x_adv_denoised = denoiser(x_adv_normalized)
+                        x_adv_denoised = (x_adv_denoised + 1) / 2
+                        denoise_time = time.time() - denoise_start
+                        total_denoise_time += denoise_time
+
+                        # Refit INRs from denoised images
+                        refit_start = time.time()
+                        clean_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_clean_denoised)
+                        clean_wsfeat = WeightSpaceFeatures(*clean_wts_and_bs)
+
+                        adv_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_adv_denoised)
+                        adv_wsfeat = WeightSpaceFeatures(*adv_wts_and_bs)
+                        refit_time = time.time() - refit_start
+                        total_refit_time += refit_time
+                    elif diffusion_surrogate_mode:
+                        from attacks.surrogate.train_surrogate_i2i import unflatten_to_wsfeat
+
+                        denoise_start = time.time()
+                        # Denoise clean image
+                        x_clean_normalized = x * 2 - 1  # Convert to [-1, 1] for denoiser
+                        x_clean_denoised = denoiser(x_clean_normalized)
+                        x_clean_denoised = (x_clean_denoised + 1) / 2  # Convert back to [0, 1]
+
+                        # Denoise adversarial image
+                        x_adv_normalized = x_adv * 2 - 1
+                        x_adv_denoised = denoiser(x_adv_normalized)
+                        x_adv_denoised = (x_adv_denoised + 1) / 2
+                        denoise_time = time.time() - denoise_start
+                        total_denoise_time += denoise_time
+
+                        # Use surrogate to predict INR weights from denoised images
+                        surrogate_start = time.time()
+                        batch_size = x.shape[0]
+                        # Clean: Image -> surrogate -> INR weights
+                        flat_clean = x_clean_denoised.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                        pred_clean_flat = surrogate(flat_clean)
+                        clean_wsfeat = unflatten_to_wsfeat(pred_clean_flat, weight_shapes, bias_shapes, device=self.device)
+
+                        # Adversarial: Image -> surrogate -> INR weights
+                        flat_adv = x_adv_denoised.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                        pred_adv_flat = surrogate(flat_adv)
+                        adv_wsfeat = unflatten_to_wsfeat(pred_adv_flat, weight_shapes, bias_shapes, device=self.device)
+                        surrogate_time = time.time() - surrogate_start
+                        total_refit_time += surrogate_time
                     else:
+                        # Use pre-computed INR weights
+                        clean_wsfeat = WeightSpaceFeatures(*inr)
                         adv_wsfeat = WeightSpaceFeatures(*inr_adv)
 
                     # Convert to PyG batch format
+                    inference_start = time.time()
                     clean_batch = wsfeat_to_pyg_batch(clean_wsfeat, **batch_params)
                     adv_batch = wsfeat_to_pyg_batch(adv_wsfeat, **batch_params)
 
@@ -3923,6 +4469,15 @@ class Attacks:
                     # Forward through ScaleGMN
                     clean_logits = model(clean_batch)
                     adv_logits = model(adv_batch)
+                    inference_time = time.time() - inference_start
+                    total_inference_time += inference_time
+
+                    if diffusion_refit_mode:
+                        batch_time = time.time() - batch_start
+                        print(f"  [Eval] Batch {batch_count}: denoise={denoise_time:.2f}s, refit={refit_time:.2f}s, inference={inference_time:.3f}s, total={batch_time:.2f}s")
+                    elif diffusion_surrogate_mode:
+                        batch_time = time.time() - batch_start
+                        print(f"  [Eval] Batch {batch_count}: denoise={denoise_time:.2f}s, surrogate={surrogate_time:.3f}s, inference={inference_time:.3f}s, total={batch_time:.2f}s")
 
                     clean_pred = clean_logits.argmax(dim=1)
                     adv_pred = adv_logits.argmax(dim=1)
@@ -4003,7 +4558,10 @@ class Attacks:
             model = victim["dws"]
             with torch.no_grad():
                 for batch in tqdm(loader, desc="DWS Evaluation"):
+                    batch_start = time.time()
+                    batch_count += 1
                     x, inr, _, y, x_adv, inr_adv = batch
+                    x = x.to(self.device, non_blocking=True)
                     x_adv = x_adv.to(self.device, non_blocking=True)
                     y = y.to(self.device, non_blocking=True)
 
@@ -4011,26 +4569,80 @@ class Attacks:
                     inr = tuple([[t.to(self.device) for t in j] for j in inr])
                     inr_adv = tuple([[t.to(self.device) for t in j] for j in inr_adv])
 
-                    # Convert to WeightSpaceFeatures then to DWS format
-                    # DWS expects transposed weights: (batch, in, out, 1) instead of (batch, 1, out, in)
-                    clean_wsfeat = WeightSpaceFeatures(*inr)
-
                     # Apply diffusion defense if enabled (refit mode)
                     if diffusion_refit_mode:
-                        # Denoise adversarial image and refit INR
-                        x_adv_normalized = x_adv * 2 - 1  # Convert to [-1, 1] for denoiser
-                        x_denoised = denoiser(x_adv_normalized)
-                        x_denoised = (x_denoised + 1) / 2  # Convert back to [0, 1]
-                        # Refit INR from denoised image
-                        adv_wsfeat = builder.build_wts_and_bs_from_img(x_denoised)
+                        denoise_start = time.time()
+                        # Denoise clean image and refit INR
+                        x_clean_normalized = x * 2 - 1  # Convert to [-1, 1] for denoiser
+                        x_clean_denoised = denoiser(x_clean_normalized)
+                        x_clean_denoised = (x_clean_denoised + 1) / 2  # Convert back to [0, 1]
+
+                        # Denoise adversarial image
+                        x_adv_normalized = x_adv * 2 - 1
+                        x_adv_denoised = denoiser(x_adv_normalized)
+                        x_adv_denoised = (x_adv_denoised + 1) / 2
+                        denoise_time = time.time() - denoise_start
+                        total_denoise_time += denoise_time
+
+                        # Refit INRs from denoised images
+                        refit_start = time.time()
+                        clean_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_clean_denoised)
+                        clean_wsfeat = WeightSpaceFeatures(*clean_wts_and_bs)
+
+                        adv_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_adv_denoised)
+                        adv_wsfeat = WeightSpaceFeatures(*adv_wts_and_bs)
+                        refit_time = time.time() - refit_start
+                        total_refit_time += refit_time
+                    elif diffusion_surrogate_mode:
+                        from attacks.surrogate.train_surrogate_i2i import unflatten_to_wsfeat
+
+                        denoise_start = time.time()
+                        # Denoise clean image
+                        x_clean_normalized = x * 2 - 1  # Convert to [-1, 1] for denoiser
+                        x_clean_denoised = denoiser(x_clean_normalized)
+                        x_clean_denoised = (x_clean_denoised + 1) / 2  # Convert back to [0, 1]
+
+                        # Denoise adversarial image
+                        x_adv_normalized = x_adv * 2 - 1
+                        x_adv_denoised = denoiser(x_adv_normalized)
+                        x_adv_denoised = (x_adv_denoised + 1) / 2
+                        denoise_time = time.time() - denoise_start
+                        total_denoise_time += denoise_time
+
+                        # Use surrogate to predict INR weights from denoised images
+                        surrogate_start = time.time()
+                        batch_size = x.shape[0]
+                        # Clean: Image -> surrogate -> INR weights
+                        flat_clean = x_clean_denoised.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                        pred_clean_flat = surrogate(flat_clean)
+                        clean_wsfeat = unflatten_to_wsfeat(pred_clean_flat, weight_shapes, bias_shapes, device=self.device)
+
+                        # Adversarial: Image -> surrogate -> INR weights
+                        flat_adv = x_adv_denoised.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                        pred_adv_flat = surrogate(flat_adv)
+                        adv_wsfeat = unflatten_to_wsfeat(pred_adv_flat, weight_shapes, bias_shapes, device=self.device)
+                        surrogate_time = time.time() - surrogate_start
+                        total_refit_time += surrogate_time
                     else:
+                        # Use pre-computed INR weights
+                        clean_wsfeat = WeightSpaceFeatures(*inr)
                         adv_wsfeat = WeightSpaceFeatures(*inr_adv)
 
+                    inference_start = time.time()
                     clean_weights_dws, clean_biases_dws = wsfeat_to_dws(clean_wsfeat)
                     adv_weights_dws, adv_biases_dws = wsfeat_to_dws(adv_wsfeat)
 
                     clean_logits = model((clean_weights_dws, clean_biases_dws))
                     adv_logits = model((adv_weights_dws, adv_biases_dws))
+                    inference_time = time.time() - inference_start
+                    total_inference_time += inference_time
+
+                    if diffusion_refit_mode:
+                        batch_time = time.time() - batch_start
+                        print(f"  [Eval] Batch {batch_count}: denoise={denoise_time:.2f}s, refit={refit_time:.2f}s, inference={inference_time:.3f}s, total={batch_time:.2f}s")
+                    elif diffusion_surrogate_mode:
+                        batch_time = time.time() - batch_start
+                        print(f"  [Eval] Batch {batch_count}: denoise={denoise_time:.2f}s, surrogate={surrogate_time:.3f}s, inference={inference_time:.3f}s, total={batch_time:.2f}s")
 
                     clean_pred = clean_logits.argmax(dim=1)
                     adv_pred = adv_logits.argmax(dim=1)
@@ -4093,6 +4705,7 @@ class Attacks:
             with torch.no_grad():
                 for batch in tqdm(loader, desc="INR2Vec Evaluation"):
                     x, inr, _, y, x_adv, inr_adv = batch
+                    x = x.to(self.device, non_blocking=True)
                     x_adv = x_adv.to(self.device, non_blocking=True)
                     y = y.to(self.device, non_blocking=True)
 
@@ -4109,6 +4722,19 @@ class Attacks:
                         x_denoised = denoiser(x_adv)
                         adv_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_denoised)
                         adv_wsfeat = WeightSpaceFeatures(*adv_wts_and_bs)
+                    elif diffusion_surrogate_mode:
+                        from attacks.surrogate.train_surrogate_i2i import unflatten_to_wsfeat
+
+                        # Denoise adversarial image
+                        x_adv_normalized = x_adv * 2 - 1  # Convert to [-1, 1] for denoiser
+                        x_adv_denoised = denoiser(x_adv_normalized)
+                        x_adv_denoised = (x_adv_denoised + 1) / 2  # Convert back to [0, 1]
+
+                        # Use surrogate to predict INR weights from denoised image
+                        batch_size = x.shape[0]
+                        flat_adv = x_adv_denoised.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                        pred_adv_flat = surrogate(flat_adv)
+                        adv_wsfeat = unflatten_to_wsfeat(pred_adv_flat, weight_shapes, bias_shapes, device=self.device)
                     else:
                         adv_wsfeat = WeightSpaceFeatures(*inr_adv)
 
@@ -4161,6 +4787,51 @@ class Attacks:
                 emb = self.nfnet.encode(wsfeat) # inr -> embedding
                 return self.clf(emb.view(emb.shape[0], 16, 256)) # embedding -> logit
 
+        class INR2VecWrapper(nn.Module):
+            """Wrapper for INR2Vec model to work with PGDWSFeat attack."""
+            def __init__(self, encoder: nn.Module, clf: nn.Module, hidden_dim: int = 32):
+                super().__init__()
+                self.encoder = encoder
+                self.clf = clf
+                self.hidden_dim = hidden_dim
+
+            def _wsfeat_to_matrix(self, wsfeat: WeightSpaceFeatures) -> torch.Tensor:
+                """Convert WeightSpaceFeatures to matrix format for INR2Vec encoder."""
+                weights = wsfeat.weights
+                biases = wsfeat.biases
+                num_layers = len(weights)
+                hdim = self.hidden_dim
+
+                if num_layers <= 2:
+                    params = []
+                    for w, b in zip(weights, biases):
+                        params.append(w.squeeze(1).reshape(w.shape[0], -1))
+                        params.append(b.squeeze(1).reshape(b.shape[0], -1))
+                    params = torch.cat(params, dim=-1)
+                    return params.reshape(params.shape[0], -1, hdim)
+
+                layer_params = []
+                for i in range(1, num_layers - 1):
+                    w = weights[i].squeeze(1)
+                    b = biases[i].squeeze(1)
+                    lp = torch.cat([w, b.unsqueeze(-1)], dim=-1)
+                    layer_params.append(lp)
+
+                if len(layer_params) == 0:
+                    params = []
+                    for w, b in zip(weights, biases):
+                        params.append(w.squeeze(1).reshape(w.shape[0], -1))
+                        params.append(b.squeeze(1).reshape(b.shape[0], -1))
+                    params = torch.cat(params, dim=-1)
+                    return params.reshape(params.shape[0], -1, hdim)
+
+                return torch.cat(layer_params, dim=1)
+
+            def forward(self, wsfeat: WeightSpaceFeatures) -> torch.Tensor:
+                matrices = self._wsfeat_to_matrix(wsfeat).float()
+                embedding = self.encoder(matrices)
+                return self.clf(embedding)
+
         if logging:
             builder = BatchedINRBuilder(
                 sidelen=32 if self.dataset_name == "cifar" else 28,
@@ -4175,9 +4846,9 @@ class Attacks:
             # plot_dir = os.path.join("experiments", self.attack_name, "inr_adv_plots")
             # os.makedirs(plot_dir, exist_ok=True)
 
-        if self.victim_model not in ("nfn", "nft", "dws", "scalegmn"):
+        if self.victim_model not in ("nfn", "nft", "dws", "scalegmn", "inr2vec"):
             raise ValueError(
-                f"INR-space PGD currently supports victim_model in ['nfn', 'nft', 'dws', 'scalegmn'], got {self.victim_model}."
+                f"INR-space PGD currently supports victim_model in ['nfn', 'nft', 'dws', 'scalegmn', 'inr2vec], got {self.victim_model}."
             )
 
         # Build loader over siren params + original images/labels
@@ -4187,7 +4858,7 @@ class Attacks:
         victim = self._load_victim_model(self.victim_model, self.dataset_name, inr_loader, **kwargs)
         
         if eps is None:
-            eps = 0.3 if self.dataset_name == "mnist" else 0.03
+            eps = DEFAULT_EPS[self.dataset_name]
         if steps is None:
             steps = 20
             
@@ -4235,6 +4906,12 @@ class Attacks:
                 node_pos_embed=scalegmn_node_pos_embed,
                 edge_pos_embed=scalegmn_edge_pos_embed,
             )
+
+        elif self.victim_model == "inr2vec":
+            encoder = victim["encoder"]  # INR matrix -> embedding
+            clf = victim["clf"]  # embedding -> logit
+            hidden_dim = victim.get("hidden_dim", 32)
+            model = INR2VecWrapper(encoder, clf, hidden_dim)
 
         else:
             raise ValueError(f"Unsupported victim_model: {self.victim_model}")

@@ -15,6 +15,8 @@ from ..gaussian_perturb.make_gaussian_perturbed_samples import assert_within_eps
 from attacks.torchattacks.attacks.pgd import PGD
 from attacks.torchattacks.attacks.pgdl1 import PGDL1
 from attacks.torchattacks.attacks.pgdl2 import PGDL2
+from attacks.utils import BatchedINRBuilder, DEFAULT_EPS
+from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
 
 # For our surrogate, we will use a simple MLP
 class MLP(nn.Module):
@@ -128,10 +130,7 @@ def main(surrogate=None,
         surrogate.load_state_dict(torch.load(surrogate_path, weights_only=False))
     surrogate.eval()
 
-    if kwargs.get("eps") is not None:
-        eps = kwargs["eps"]
-    else:
-        eps = 0.3 if dataset_name == "mnist" else 0.03
+    eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
     steps = kwargs.get("steps", 20)
     norm = kwargs.get("norm", "linf")
     PGD_MAP = {"linf": PGD,
@@ -151,6 +150,20 @@ def main(surrogate=None,
     clean_correct, clean_total, adv_correct, adv_total = 0, 0, 0, 0
     sidelen = 32 if dataset_name == 'cifar' else 28
     c_out = 3 if dataset_name == 'cifar' else 1
+
+    # Create builder for refit mode (fits proper SIRENs from images)
+    builder = BatchedINRBuilder(
+        sidelen=sidelen,
+        hidden_features=inr_hidden_features,
+        hidden_layers=inr_hidden_layers,
+        first_omega_0=inr_first_omega_0,
+        hidden_omega_0=inr_first_omega_0,
+        c_out=c_out,
+        steps=1000,  # Fewer steps for faster refit during defense
+        lr=5e-4,
+        amp=True,
+        device=device,
+    )
 
     # Use new surrogate_attack that works with VictimWrapper
     model = surrogate_attack(surrogate, victim)
@@ -189,7 +202,16 @@ def main(surrogate=None,
             # Adversarial accuracy - apply defense if denoiser is provided
             if denoiser is not None:
                 adv_imgs_defended = denoiser(adv_imgs)
-                adv_logits = model(adv_imgs_defended)
+                if defense_mode == "refit":
+                    # Refit mode: fit proper SIRENs from denoised image, then encode and classify
+                    wts_and_bs_refit, _ = builder.build_wts_and_bs_from_img(adv_imgs_defended)
+                    adv_wsfeat = WeightSpaceFeatures(*wts_and_bs_refit).to(device)
+                    # Use victim's encode + classify_embedding for proper pipeline
+                    adv_emb = victim.encode(adv_wsfeat)
+                    adv_logits = victim.classify_embedding(adv_emb)
+                else:
+                    # denoise_only mode: use surrogate to quickly predict embeddings
+                    adv_logits = model(adv_imgs_defended)
             else:
                 adv_logits = model(adv_imgs)
             adv_pred = adv_logits.argmax(dim=1)

@@ -44,7 +44,7 @@ def main(
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     _, testloader = load_data(dataset_name, data_path=os.path.join(base_path, "raw"))
 
-    eps_pixel = 0.3 if dataset_name == "mnist" else 0.03
+    # eps_pixel = 0.3 if dataset_name == "mnist" else 0.03
     eps_pixel_scaled = (eps_pixel * 2) # for [-1, 1]
     # d = 3 * 32 * 32 if dataset_name == 'cifar' else 28 * 28
     sidelen = 32 if dataset_name == 'cifar' else 28
@@ -96,19 +96,19 @@ def main(
             torch.save(state_dict, os.path.join(inr_adv_out_dir, f"inr_adv_{eps_pixel_scaled}_{offset + j}.pt"))
         offset += len(state_dicts)
 
-        # if i % 100 == 0:
-        #     fig, axes = plt.subplots(4, 2, figsize=(6, 4 * 2))
-        #     x_img = (x.permute(0, 2, 3, 1).detach().cpu().numpy() + 1) / 2
-        #     for j in range(4):
-        #         axes[j, 0].imshow(x_img[j])
-        #         axes[j, 1].imshow(x_recon_imgs[j].detach().cpu().numpy())
+        if i % 100 == 0:
+            fig, axes = plt.subplots(4, 2, figsize=(6, 4 * 2))
+            x_img = (x.permute(0, 2, 3, 1).detach().cpu().numpy() + 1) / 2
+            for j in range(4):
+                axes[j, 0].imshow(x_img[j])
+                axes[j, 1].imshow(x_recon_imgs[j].detach().cpu().numpy())
 
-        #         axes[j, 0].set_title(f"Original")
-        #         axes[j, 1].set_title("Transfer Perturbed")
-        #         axes[j, 0].axis("off"), axes[j, 1].axis("off")
-        #     plt.tight_layout()
-        #     plt.savefig(f"plots/make_gaussian_perturbed_samples_{dataset_name}_with_eps({eps_pixel_scaled})_{i}.png")
-        #     plt.close(fig)
+                axes[j, 0].set_title(f"Original")
+                axes[j, 1].set_title(f"Gaussian Perturbed (eps={float(eps_pixel_scaled / 2)})")
+                axes[j, 0].axis("off"), axes[j, 1].axis("off")
+            plt.tight_layout()
+            plt.savefig(os.path.join(base_path, "attacks", "plots", "gaussian", dataset_name, f"({eps_pixel_scaled})_{i}.png"))
+            plt.close(fig)
 
 
         report, _, _ = assert_within_eps(x, x_adv, eps_l2, norm='l2')

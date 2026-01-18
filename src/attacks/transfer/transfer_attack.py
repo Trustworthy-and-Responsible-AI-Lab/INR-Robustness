@@ -21,6 +21,7 @@ from omegaconf import OmegaConf
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from attacks.utils import DEFAULT_EPS
 from attacks.gaussian_perturb.gaussian_attack import infer_eps_linf
 from attacks.utils import BatchedINRBuilder
 from basemodels.nft import TransformerClassifier
@@ -62,7 +63,8 @@ def main(data_name, victim_model, attack_type, wandb_manager: Optional[WandbMana
     set_seed(42)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     path_config = PathConfig()
-    eps = 0.6 if data_name == "mnist" else 0.06
+    # eps = 0.6 if data_name == "mnist" else 0.06
+    eps = DEFAULT_EPS[data_name] * 2
 
     # Determine siren path (custom or default)
     if siren_path is None:

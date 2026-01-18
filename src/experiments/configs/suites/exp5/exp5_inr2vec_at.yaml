@@ -1,0 +1,258 @@
+# Experiment Suite 5: Defense Mechanisms
+# Evaluate four types of defense mechanisms against adversarial attacks
+#
+# Defense mechanisms:
+# 1. Gaussian Noise: Add gaussian noise to model inputs (randomized smoothing)
+# 2. Diffusion Denoising: Denoise perturbed inputs with reverse diffusion
+# 3. Embedding-space AT: Adversarial training in embedding space (NFT only)
+# 4. Full Pipeline AT: Adversarial training of the full INR-based classification pipeline
+
+suite_name: exp5
+description: "Evaluate defense mechanisms against adversarial attacks"
+
+# Shared configuration
+defaults:
+  base_path: /mnt/data0/jayoung/INR-Robustness
+  output_dir: /home/user/jayoung/INR-Robustness/src/results
+
+# Default INR configuration
+inr_config:
+  depth: 1
+  width: 32
+  scale: 30
+  augment_count: 1
+  training_steps: 5000
+
+# Models to evaluate
+models:
+  # - nft
+  - inr2vec
+  # - scalegmn
+  # - mwt
+  # - dws
+
+datasets:
+  - mnist
+  # - fashion
+  - cifar
+
+# =============================================================================
+# Defense Configurations
+# =============================================================================
+defenses:
+  # No defense (baseline for comparison)
+  # - name: none
+  #   type: none
+  #   params: {}
+  #   applicable_models: [nft, nfn, scalegmn, dws, inr2vec]
+
+  # ---------------------------------------------------------------------------
+  # 3. Embedding-space Adversarial Training (NFT only)
+  # ---------------------------------------------------------------------------
+  # Train NFT classifier to be robust against embedding-space perturbations
+  # - name: embedding_at_eps0.5
+  #   type: embedding_at
+  #   params:
+  #     eps: 0.5
+  #     steps: 10
+  #     alpha: 0.05
+  #     lambda_adv: 0.5
+  #   applicable_models: [nft]
+  #   requires_training: true
+
+  # - name: embedding_at_eps1.0
+  #   type: embedding_at
+  #   params:
+  #     eps: 1.0
+  #     steps: 10
+  #     alpha: 0.1
+  #     lambda_adv: 0.5
+  #   applicable_models: [nft]
+  #   requires_training: true
+
+  # - name: embedding_at_eps2.0
+  #   type: embedding_at
+  #   params:
+  #     eps: 2.0
+  #     steps: 10
+  #     alpha: 0.2
+  #     lambda_adv: 0.5
+  #   applicable_models: [nft]
+  #   requires_training: true
+
+  # ---------------------------------------------------------------------------
+  # 4. Full Pipeline Adversarial Training
+  # ---------------------------------------------------------------------------
+  # Weight-space AT with L-inf projection
+  - name: full_at_linf
+    type: full_pipeline
+    params:
+      # alpha: 0.002
+      lambda_adv: 0.5
+    applicable_models: [dws, nft, nfn, scalegmn, mwt, inr2vec]
+    requires_training: true
+
+  # - name: full_at_linf_eps0.05
+  #   type: full_pipeline_at
+  #   params:
+  #     eps: 0.05
+  #     eps_img: 0.1
+  #     steps: 10
+  #     alpha: 0.01
+  #     proj_mode: weight_linf
+  #     lambda_adv: 0.5
+  #   applicable_models: [dws, nft, nfn, scalegmn]
+  #   requires_training: true
+
+  # Weight-space AT with ICOP projection (image-constrained)
+  # - name: full_at_icop_eps0.05
+  #   type: full_pipeline_at
+  #   params:
+  #     eps: 0.05
+  #     eps_img: 0.1
+  #     steps: 10
+  #     alpha: 0.01
+  #     proj_mode: icop
+  #     lambda_adv: 0.5
+  #   applicable_models: [dws, nft, nfn, scalegmn, inr2vec]
+  #   requires_training: true
+
+  # - name: full_at_icop_eps0.1
+  #   type: full_pipeline_at
+  #   params:
+  #     eps: 0.1
+  #     eps_img: 0.3
+  #     steps: 10
+  #     alpha: 0.02
+  #     proj_mode: icop
+  #     lambda_adv: 0.5
+  #   applicable_models: [dws, nft, nfn, scalegmn]
+  #   requires_training: true
+
+# =============================================================================
+# Attack Configurations (to evaluate defenses against)
+# =============================================================================
+attacks:
+  # Image-space attacks
+  # - attack_space: image
+  #   attack_type: gaussian
+  #   params: {}
+
+  # - attack_space: image
+  #   attack_type: transfer
+  #   params: {}
+
+  # - attack_space: image
+  #   attack_type: i2i-hypernet
+  #   params:
+  #     lr: 5.0e-05
+  #     kl_weight: 0.1
+  #     fw_weight: 100
+  #     epochs: 100
+
+  - attack_space: image
+    attack_type: i2i-naive
+    params:
+      lr: 5.0e-04
+      lam_inr: 100.0
+      lam_cls: 0.1
+      lam_recon: 0.0
+      epochs: 100
+
+  - attack_space: image
+    attack_type: i2i-fd
+    params:
+      lr: 5.0e-05
+      lam_inr: 100.0
+      lam_der: 0.1
+      lam_cls: 0.1
+      lam_recon: 0.0
+      alpha: 0.0001
+      epochs: 100
+
+  # - attack_space: image
+  #   attack_type: i2e-naive
+  #   params:
+  #     lr: 5.0e-05
+  #     lam_inr: 1.0
+  #     epochs: 100
+
+  # - attack_space: image
+  #   attack_type: i2e-fd
+  #   params:
+  #     lr: 5.0e-05
+  #     lam_emb: 1.0
+  #     lam_der: 0.001
+  #     lam_cls: 0.1
+  #     alpha: 0.0001
+  #     epochs: 100
+
+
+  # # INR-space attack
+  # - attack_space: inr
+  #   attack_type: pgd
+  #   params:
+  #     eps: 0.1
+  #     steps: 20
+  #     proj_mode: icop
+
+# =============================================================================
+# Training Configuration (for AT defenses)
+# =============================================================================
+training:
+  epochs: 100
+  batch_size: 256
+  lr: 1.0e-04
+  warmup_steps: 1000
+  compile: true
+
+# =============================================================================
+# Evaluation Metrics
+# =============================================================================
+evaluation:
+  metrics:
+    - clean_accuracy      # Accuracy on clean (unperturbed) samples
+    - robust_accuracy     # Accuracy on adversarial samples
+    - defense_overhead    # Computational overhead (inference time)
+    # - certified_radius    # For randomized smoothing defenses
+  primary_metric: robust_accuracy
+  compare_to_baseline: true  # Compare defended vs undefended models
+
+# =============================================================================
+# Execution Settings
+# =============================================================================
+execution:
+  resume: true
+  parallel_models: 2
+  gpu_per_model: 1
+  skip_existing: true  # Skip experiments that already have results
+
+# =============================================================================
+# Results Settings
+# =============================================================================
+results:
+  csv_name: exp5_defense_at_results.csv
+  progress: exp5_defense_at_progress.json
+  generate_plots: true
+  plot_types:
+    - clean_vs_robust_tradeoff     # Clean accuracy vs robust accuracy
+    - defense_comparison           # Compare defenses across attacks
+    - defense_by_attack            # Defense effectiveness per attack type
+    - defense_overhead             # Computational cost comparison
+
+# =============================================================================
+# Notes
+# =============================================================================
+# Experiment Matrix:
+# - 3 models (NFT, NFN, ScaleGMN)
+# - 3 datasets (MNIST, Fashion, CIFAR)
+# - 15 defense configurations (including baseline)
+# - 6 attack types
+#
+# Defense applicability:
+# - Gaussian noise: All models
+# - Diffusion denoising: NFT, NFN on CIFAR only (requires diffusion model)
+# - Embedding-space AT: NFT only (has explicit embedding space)
+# - Full pipeline AT: All models
+#
+# Total experiments: 3 × 3 × 15 × 6 = 810 (minus inapplicable combinations)

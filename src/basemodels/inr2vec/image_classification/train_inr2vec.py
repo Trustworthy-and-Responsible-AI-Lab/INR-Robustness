@@ -190,7 +190,8 @@ class Inr2vecTrainer:
             out_dim=self.img_channels,  # 1 for grayscale, 3 for RGB
         )
         self.decoder = decoder.cuda()
-
+        print(encoder)
+        print(decoder)  
         # Optimizer
         lr = config.get("lr", 1e-4)
         wd = config.get("wd", 1e-5)
@@ -448,7 +449,7 @@ class Inr2vecTrainer:
     def restore_from_last_ckpt(self) -> None:
         ckpt_path = self.ckpts_path / "last.pt"
         if ckpt_path.exists():
-            ckpt = torch.load(ckpt_path)
+            ckpt = torch.load(ckpt_path, weights_only=False)
 
             self.epoch = ckpt["epoch"] + 1
             self.global_step = ckpt.get("global_step", self.epoch * len(self.train_loader))

@@ -28,9 +28,10 @@ from .adversarial_training import (
     ATConfig,
     EmbeddingSpacePGD,
     EmbeddingSpaceAT,
-    WeightSpacePGD,
+    # WeightSpacePGD,
+    ImageSpacePGD,
     FullPipelineAT,
-    FullPipelineATWithPGDWSFeat,
+    # FullPipelineATWithPGDWSFeat,
     create_at_trainer,
 )
 
@@ -66,9 +67,8 @@ __all__ = [
     'ATConfig',
     'EmbeddingSpacePGD',
     'EmbeddingSpaceAT',
-    'WeightSpacePGD',
+    'ImageSpacePGD',
     'FullPipelineAT',
-    'FullPipelineATWithPGDWSFeat',
     'create_at_trainer',
     # Diffusion Denoising
     'DiffusionConfig',

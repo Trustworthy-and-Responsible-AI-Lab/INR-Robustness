@@ -18,7 +18,7 @@ from attacks.torchattacks.attacks.pgd import PGD
 from attacks.torchattacks.attacks.pgdl1 import PGDL1
 from attacks.torchattacks.attacks.pgdl2 import PGDL2
 
-from attacks.utils import BatchedINRBuilder
+from attacks.utils import BatchedINRBuilder, DEFAULT_EPS
 from .train_surrogate_i2i import I2IMLP, get_inr_param_count_from_shapes, unflatten_to_wsfeat
 
 
@@ -70,7 +70,10 @@ def main(surrogate=None,
 
     Defense parameters:
         denoiser: Optional DiffusionDenoiser for defense
-        defense_mode: 'denoise_only' or 'refit' (refit refits INR after denoising)
+        defense_mode: 'denoise_only', 'refit', or 'surrogate'
+            - denoise_only: Uses surrogate on denoised image (fast)
+            - refit: Refits INR from denoised image (slow but accurate)
+            - surrogate: Same as denoise_only for this attack
     """
     # Extract optional INR config from kwargs
     siren_path = kwargs.pop("siren_path", None)
@@ -135,10 +138,7 @@ def main(surrogate=None,
     surrogate.eval()
 
     # PGD attack parameters
-    if kwargs.get("eps") is not None:
-        eps = kwargs["eps"]
-    else:
-        eps = 0.3 if dataset_name == "mnist" else 0.03
+    eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
     steps = kwargs.get("steps", 20)
     norm = kwargs.get("norm", "linf")
 
@@ -210,7 +210,14 @@ def main(surrogate=None,
             # Adversarial accuracy - apply defense if denoiser is provided
             if denoiser is not None:
                 adv_imgs_defended = denoiser(adv_imgs)
-                adv_logits, adv_wsfeat = model(adv_imgs_defended, return_wsfeat=True)
+                if defense_mode == "refit":
+                    # Refit mode: fit proper SIRENs from denoised image (slow but accurate)
+                    wts_and_bs_refit, _ = builder.build_wts_and_bs_from_img(adv_imgs_defended)
+                    adv_wsfeat = WeightSpaceFeatures(*wts_and_bs_refit).to(device)
+                    adv_logits = victim(adv_wsfeat)
+                else:
+                    # denoise_only mode: use surrogate to quickly generate INR weights
+                    adv_logits, adv_wsfeat = model(adv_imgs_defended, return_wsfeat=True)
             else:
                 adv_logits, adv_wsfeat = model(adv_imgs, return_wsfeat=True)
             adv_pred = adv_logits.argmax(dim=1)

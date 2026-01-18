@@ -55,8 +55,13 @@ def lin2img(tensor, image_resolution=None):
 
 
 def log_reconstruction_images(model, model_input, gt, wandb_manager, epoch, image_resolution,
-                              prefix='train_', save_dir=None, total_steps=None):
-    """Log reconstruction images to wandb and optionally save locally."""
+                              prefix='train_', save_dir=None, total_steps=None, enable_fd=False,
+                              alpha=0.001, builder=None, convert_fn=None):
+    """Log reconstruction images to wandb and optionally save locally.
+
+    If FD is enabled, also logs perturbed images and their reconstructions.
+    Grid layout: GT | Pred | Perturbed | Pred(Perturbed)
+    """
     model.eval()
     with torch.no_grad():
         model_output = model(model_input)
@@ -64,9 +69,53 @@ def log_reconstruction_images(model, model_input, gt, wandb_manager, epoch, imag
         gt_img = lin2img(gt['img'], image_resolution)
         pred_img = lin2img(model_output['model_out'], image_resolution)
 
-        # Create side-by-side comparison (GT | Pred)
-        output_vs_gt = torch.cat((gt_img, pred_img), dim=-1)
-        grid = make_grid(output_vs_gt[:8], nrow=2, scale_each=False, normalize=True)
+        if enable_fd and builder is not None and convert_fn is not None:
+            # Show FD perturbation visualization
+            from attacks.hypernet.train_hypernet.loss_functions import perturb_inr_params
+
+            # Get original INR parameters
+            hypo_params = model_output['hypo_params']
+            batch_size = gt_img.shape[0]
+
+            # Perturb INR parameters
+            perturbed_params = perturb_inr_params(hypo_params, alpha=alpha)
+
+            # Render perturbed INR to get perturbed image
+            perturbed_wsfeat = convert_fn(perturbed_params)
+            perturbed_rendered = builder.build_img_from_wts_and_bs(perturbed_wsfeat, if_wsfeat=True)
+            # perturbed_rendered is (B, H, W, C), need to convert to (B, C, H, W)
+            perturbed_img = perturbed_rendered.permute(0, 3, 1, 2)
+
+            # Get reconstruction from perturbed image
+            img_sparse_perturbed = perturbed_img.clone()
+            perturbed_model_input = {k: v.clone() if isinstance(v, torch.Tensor) else v
+                                    for k, v in model_input.items()}
+            perturbed_model_input['img_sparse'] = img_sparse_perturbed
+
+            perturbed_model_output = model(perturbed_model_input)
+            pred_perturbed_img = lin2img(perturbed_model_output['model_out'], image_resolution)
+
+            # Create 4-way comparison: GT | Pred | Perturbed | Pred(Perturbed)
+            comparison = torch.cat((gt_img, pred_img, perturbed_img, pred_perturbed_img), dim=-1)
+            grid = make_grid(comparison[:8], nrow=2, scale_each=False, normalize=True)
+
+            # Compute metrics for both original and perturbed
+            mse_orig = ((pred_img - gt_img) ** 2).mean()
+            psnr_orig = 10 * torch.log10(1.0 / mse_orig) if mse_orig > 0 else torch.tensor(float('inf'))
+
+            mse_pert = ((pred_perturbed_img - perturbed_img) ** 2).mean()
+            psnr_pert = 10 * torch.log10(1.0 / mse_pert) if mse_pert > 0 else torch.tensor(float('inf'))
+
+            # Perturbation magnitude
+            pert_mag = ((perturbed_img - gt_img) ** 2).mean().sqrt()
+
+        else:
+            # Original behavior: GT | Pred
+            comparison = torch.cat((gt_img, pred_img), dim=-1)
+            grid = make_grid(comparison[:8], nrow=2, scale_each=False, normalize=True)
+
+            mse_orig = ((pred_img - gt_img) ** 2).mean()
+            psnr_orig = 10 * torch.log10(1.0 / mse_orig) if mse_orig > 0 else torch.tensor(float('inf'))
 
         # Save locally for debugging (always works regardless of wandb)
         if save_dir is not None:
@@ -82,12 +131,19 @@ def log_reconstruction_images(model, model_input, gt, wandb_manager, epoch, imag
             wandb_manager.log_image(f'{prefix}reconstruction', grid, step=step_to_use)
 
             # Log metrics
-            mse = ((pred_img - gt_img) ** 2).mean()
-            psnr = 10 * torch.log10(1.0 / mse) if mse > 0 else torch.tensor(float('inf'))
-            wandb_manager.log({
-                f'{prefix}recon_mse': mse.item(),
-                f'{prefix}recon_psnr': psnr.item()
-            }, step=step_to_use)
+            metrics = {
+                f'{prefix}recon_mse': mse_orig.item(),
+                f'{prefix}recon_psnr': psnr_orig.item()
+            }
+
+            if enable_fd and builder is not None and convert_fn is not None:
+                metrics.update({
+                    f'{prefix}recon_mse_perturbed': mse_pert.item(),
+                    f'{prefix}recon_psnr_perturbed': psnr_pert.item(),
+                    f'{prefix}perturbation_magnitude': pert_mag.item()
+                })
+
+            wandb_manager.log(metrics, step=step_to_use)
 
     model.train()
 
@@ -95,8 +151,8 @@ def log_reconstruction_images(model, model_input, gt, wandb_manager, epoch, imag
 def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_checkpoint, model_dir, loss_fn,
           summary_fn, val_dataloader=None, double_precision=False, clip_grad=False, use_lbfgs=False, loss_schedules=None,
           wandb_manager: Optional[WandbManager] = None, image_resolution=None, epochs_til_image_log=10,
-          use_amp=True, early_stopping_patience=20, early_stopping_start_epoch=0,
-          lr_decay_epoch=None, lr_decay_factor=0.1):
+          use_amp=True, early_stopping_patience=30, early_stopping_start_epoch=0,
+          lr_decay_epoch=None, lr_decay_factor=0.1, enable_fd=False, alpha=0.001, builder=None, convert_fn=None):
     """
     Training loop with mixed precision, cosine annealing LR, and early stopping.
 
@@ -128,7 +184,7 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
     scaler = amp.GradScaler(enabled=use_amp and not use_lbfgs)
 
     # Early stopping
-    early_stopper = EarlyStopping(patience=early_stopping_patience, min_delta=1e-5)
+    early_stopper = EarlyStopping(patience=early_stopping_patience, min_delta=1e-5, mode='max')
 
     os.makedirs(model_dir, exist_ok=True)
 
@@ -147,6 +203,7 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
 
     for epoch in range(epochs):
         epoch_loss = 0.0
+        epoch_cls_loss, epoch_acc = 0.0, 0.0
         epoch_steps = 0
 
         if not epoch % epochs_til_checkpoint and epoch:
@@ -182,18 +239,28 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
                     return train_loss
                 optim.step(closure)
 
+            # Inject model_input into loss_fn if it supports it (for FD loss)
+            if hasattr(loss_fn, 'set_model_input'):
+                loss_fn.set_model_input(model_input)
+
             # Mixed precision forward pass
             with amp.autocast(enabled=use_amp and not use_lbfgs):
                 model_output = model(model_input)
                 losses = loss_fn(model_output, gt)
 
                 train_loss = 0.
+                cls_loss, acc = 0., 0.
                 loss_strs = []
                 # Entries to skip when computing total loss (logging-only)
-                log_only_prefixes = ('raw_', 'recon_scale_', 'current_cls_')
+                log_only_prefixes = ('raw_', 'recon_scale_', 'current_cls_', 'accuracy')
 
                 for loss_name, loss in losses.items():
-                    single_loss = loss.mean()
+                    if isinstance(loss, (float, int)):
+                        single_loss = torch.tensor(loss, device=model_output['model_out'].device)
+                    elif isinstance(loss, torch.Tensor):
+                        single_loss = loss.mean() if loss.numel() > 1 else loss
+                    else:
+                        single_loss = torch.as_tensor(loss, device=model_output['model_out'].device)
 
                     if loss_schedules is not None and loss_name in loss_schedules:
                         weight = loss_schedules[loss_name](total_steps)
@@ -204,15 +271,22 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
                     if wandb_manager is not None:
                         wandb_manager.log({loss_name: single_loss.item()})
 
+                    loss_strs.append(f"{loss_name}={single_loss.item():.6f}")
+
                     # Skip logging-only entries from total loss
                     if loss_name.startswith(log_only_prefixes):
                         continue
 
                     train_loss += single_loss
-                    loss_strs.append(f"{loss_name}={single_loss.item():.6f}")
+                cls_loss_val = losses.get('cls_loss', torch.tensor(0.))
+                cls_loss += cls_loss_val.mean().item() if isinstance(cls_loss_val, torch.Tensor) else float(cls_loss_val)
+                acc_val = losses.get('accuracy', 0.)
+                acc += acc_val.item() if isinstance(acc_val, torch.Tensor) else float(acc_val)
 
             train_losses.append(train_loss.item())
             epoch_loss += train_loss.item()
+            epoch_cls_loss += cls_loss
+            epoch_acc += acc
             epoch_steps += 1
 
             if wandb_manager is not None:
@@ -259,7 +333,10 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
                             for loss_name, loss_val in val_loss.items():
                                 if loss_name not in val_losses_dict:
                                     val_losses_dict[loss_name] = 0.0
-                                val_losses_dict[loss_name] += loss_val.mean().item()
+                                if isinstance(loss_val, torch.Tensor):
+                                    val_losses_dict[loss_name] += loss_val.mean().item()
+                                else:
+                                    val_losses_dict[loss_name] += float(loss_val)
                             val_count += 1
 
                         if wandb_manager is not None and val_count > 0:
@@ -289,11 +366,15 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
         # Log reconstruction images every epochs_til_image_log epochs
         if epoch % epochs_til_image_log == 0 and last_model_input is not None and image_resolution is not None:
             log_reconstruction_images(model, last_model_input, last_gt, wandb_manager, epoch, image_resolution,
-                                      save_dir=model_dir, total_steps=total_steps)
+                                      save_dir=model_dir, total_steps=total_steps,
+                                      enable_fd=enable_fd, alpha=alpha, builder=builder, convert_fn=convert_fn)
             print(f"[Epoch {epoch}] Logged reconstruction images", flush=True)
 
         # Save best model based on total loss
         avg_epoch_loss = epoch_loss / max(epoch_steps, 1)
+        avg_epoch_cls_loss = epoch_cls_loss / max(epoch_steps, 1)
+        avg_epoch_acc = epoch_acc / max(epoch_steps, 1)
+
         if avg_epoch_loss < best_epoch_loss:
             best_epoch_loss = avg_epoch_loss
             torch.save(model.state_dict(), os.path.join(checkpoints_dir, 'model_best.pth'))
@@ -304,20 +385,21 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
             print(f"[Epoch {epoch}] Saved best reconstruction model (before cls_loss)")
 
         if epoch >= early_stopping_start_epoch:
-            if early_stopper(avg_epoch_loss):
-                print(f"[Early Stopping] No improvement for {early_stopping_patience} epochs. "
-                      f"Best loss: {early_stopper.best_loss:.6f}. Stopping at epoch {epoch}.", flush=True)
+            if early_stopper(avg_epoch_acc):
+                print(f"[Early Stopping] No improvement of epoch_acc for {early_stopping_patience} epochs. "
+                      f"Best acc: {early_stopper.best_loss:.6f}. Stopping at epoch {epoch}.", flush=True)
                 break
         else:
             # Reset early stopper during warmup phase so it starts fresh
             early_stopper.best_loss = None
             early_stopper.counter = 0
 
-    torch.save(model.state_dict(),
-               os.path.join(checkpoints_dir, 'model_final.pth'))
+    torch.save(model.state_dict(), os.path.join(checkpoints_dir, 'model_final.pth'))
     np.savetxt(os.path.join(checkpoints_dir, 'train_losses_final.txt'),
                np.array(train_losses))
-
+    
+    state_dict = torch.load(os.path.join(checkpoints_dir, "model_best.pth"), weights_only=False)
+    model.load_state_dict(state_dict)
     return model
 
 

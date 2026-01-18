@@ -16,6 +16,7 @@ from ..utils import BatchedINRBuilder
 from attacks.torchattacks.attacks.pgd import PGD
 from attacks.torchattacks.attacks.pgdl1 import PGDL1
 from attacks.torchattacks.attacks.pgdl2 import PGDL2
+from attacks.utils import DEFAULT_EPS
 
 from .train_hypernet.meta_modules import ConvolutionalNeuralProcessImplicit2DHypernet
 from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures, state_dict_to_tensors
@@ -190,10 +191,7 @@ def main(surrogate=None,
     # evaluation
     clean_correct, adv_correct, total = 0, 0, 0
 
-    if kwargs.get("eps") is not None:
-        eps = kwargs["eps"]
-    else:
-        eps = 0.3 if dataset_name == "mnist" else 0.03
+    eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
     steps = kwargs.get("steps", 20)
     norm = kwargs.get("norm", "linf")
     PGD_MAP = {"linf": PGD,
@@ -256,10 +254,13 @@ def main(surrogate=None,
             with torch.no_grad():
                 x_adv_defended = denoiser(x_adv)
             if defense_mode == "refit":
-                # Refit mode: use denoised image through the full pipeline
-                logits_adv, wsfeats_adv = model(x_adv_defended, return_wts_and_bs=True)
+                # Refit mode: fit proper SIRENs from denoised image (slow but accurate)
+                # This runs gradient descent to fit INR weights from the denoised image
+                wts_and_bs_refit, _ = builder.build_wts_and_bs_from_img(x_adv_defended)
+                wsfeats_adv = WeightSpaceFeatures(*wts_and_bs_refit).to(device)
+                logits_adv = victim(wsfeats_adv)
             else:
-                # denoise_only mode: use denoised image
+                # denoise_only mode: use surrogate (hypernet) to quickly generate INR weights
                 logits_adv, wsfeats_adv = model(x_adv_defended, return_wts_and_bs=True)
         else:
             logits_adv, wsfeats_adv = model(x_adv, return_wts_and_bs=True)
