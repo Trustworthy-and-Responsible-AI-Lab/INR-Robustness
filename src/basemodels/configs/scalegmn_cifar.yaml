@@ -1,4 +1,4 @@
-batch_size: 64
+batch_size: 512
 data:
   dataset: cifar_inr
   dataset_path: /mnt/data0/jayoung/INR-Robustness/siren-from-me/siren_cifar_wts/

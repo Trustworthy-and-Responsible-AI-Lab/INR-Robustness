@@ -1,0 +1,71 @@
+# Experiment: FFN (Fourier Feature Network) with DWS classifier
+# Uses FFN as INR representation instead of SIREN
+
+suite_name: exp3_ffn
+
+# Shared configuration
+defaults:
+  base_path: /mnt/data0/jayoung/INR-Robustness
+  output_dir: /home/user/jayoung/INR-Robustness/src/results
+
+# FFN INR configuration
+# NOTE: Must match the pre-trained FFN weights at {base_path}/ffns/{dataset}/
+# Existing weights use: hidden_layers=2, hidden_features=256
+# After skipping net.0 (512-dim Fourier layer), 3 layers remain which satisfies DWS
+inr_config:
+  inr_type: ffn  # Use FFN instead of SIREN
+  prefix: ffn
+  # depth: 4       # hidden_layers (must be >= 2 for DWS)
+  # width: 256     # hidden_features (must match pre-trained weights)
+  # scale: 10      # Ignored for FFN
+
+# Models to train (DWS works with FFN weights)
+models:
+  - dws
+
+datasets:
+  # - mnist
+  # - fashion
+  - cifar
+
+attacks:
+  # Image-space attacks
+  # - attack_space: image
+  #   attack_type: gaussian
+  #   params: {}
+
+  # - attack_space: image
+  #   attack_type: transfer
+  #   params: {}
+
+  # INR-space attacks
+  - attack_space: image
+    attack_type: i2i-naive
+    params:
+      lr: 5.0e-05
+      lam_inr: 1.0
+      epochs: 100
+      batch_size: 128 
+
+
+  - attack_space: image
+    attack_type: i2i-fd
+    params:
+      lr: 5.0e-05
+      lam_inr: 100.0
+      lam_der: 0.1
+      lam_cls: 0.1
+      alpha: 0.0001
+      epochs: 100
+      batch_size: 128 
+
+# Execution settings
+execution:
+  resume: true
+  parallel_models: 4
+  parallel_attacks: 1
+
+# Results settings
+results:
+  csv_name: exp3_ffn_dws.csv
+  progress: exp3_ffn_dws_progress.json

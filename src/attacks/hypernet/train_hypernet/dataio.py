@@ -545,7 +545,7 @@ DATA_MAP = {
 DEF_TFM = transforms.Compose([transforms.ToTensor(), transforms.Normalize(torch.Tensor([0.5]), torch.Tensor([0.5]))])
 
 class GeneralImages(Dataset):
-    def __init__(self, split, dataname, data_path=None, downsampled=False):
+    def __init__(self, split, dataname, data_path=None,):
         super().__init__()
         assert split in ['train', 'test', 'val'], "Unknown split"
         self.img_dataset = DATA_MAP[dataname](data_path, transform=DEF_TFM, train=True, download=True)

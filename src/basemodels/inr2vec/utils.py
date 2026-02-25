@@ -1,13 +1,19 @@
 import collections
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Union
 
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
-from pycarus.learning.models.siren import SIREN
 from torch import Tensor
 
+# Optional pycarus import - only needed for 3D shape tasks
+try:
+    from pycarus.learning.models.siren import SIREN
+except ImportError:
+    SIREN = nn.Module  # Fallback type hint
 
-def get_mlps_batched_params(mlps: List[SIREN]) -> List[Tensor]:
+
+def get_mlps_batched_params(mlps: List[Union[SIREN, nn.Module]]) -> List[Tensor]:
     params = []
     for i in range(len(mlps)):
         params.append(list(mlps[i].parameters()))
@@ -55,7 +61,27 @@ def get_mlp_params_as_matrix(flattened_params: Tensor, sd: Dict[str, Any]) -> Te
     return params.reshape((-1, feat_dim))
 
 
-def mlp_batched_forward(batched_params: List[Tensor], coords: Tensor) -> Tensor:
+def mlp_batched_forward(batched_params: List[Tensor], coords: Tensor, inr_type: str = "siren", encoder_B: Tensor = None) -> Tensor:
+    """Batched forward pass for INRs.
+
+    Args:
+        batched_params: List of batched parameter tensors [w0, b0, w1, b1, ...]
+        coords: Input coordinates (batch, num_coords, in_dim)
+        inr_type: 'siren' or 'ffn'
+        encoder_B: For FFN, the Fourier feature matrix (batch, num_features, in_dim)
+                   Required when inr_type="ffn"
+
+    Returns:
+        Output tensor (batch, num_coords) or (batch, num_coords, out_dim)
+    """
+    if inr_type == "ffn":
+        return ffn_batched_forward(batched_params, coords, encoder_B)
+    else:
+        return siren_batched_forward(batched_params, coords)
+
+
+def siren_batched_forward(batched_params: List[Tensor], coords: Tensor) -> Tensor:
+    """Batched forward pass for SIREN INRs."""
     num_layers = len(batched_params) // 2
 
     f = coords
@@ -72,6 +98,46 @@ def mlp_batched_forward(batched_params: List[Tensor], coords: Tensor) -> Tensor:
     return f.squeeze(-1)
 
 
+def ffn_batched_forward(batched_params: List[Tensor], coords: Tensor, encoder_B: Tensor) -> Tensor:
+    """Batched forward pass for FFN INRs.
+
+    Args:
+        batched_params: List of batched MLP parameter tensors [w0, b0, w1, b1, ...]
+                        (excludes encoder.B which is passed separately)
+        coords: Input coordinates (batch, num_coords, in_dim)
+        encoder_B: Fourier feature matrix (batch, num_features, in_dim)
+
+    Returns:
+        Output tensor (batch, num_coords) or (batch, num_coords, out_dim)
+    """
+    if encoder_B is None:
+        raise ValueError("encoder_B is required for FFN batched forward")
+
+    # Apply Fourier encoding: γ(x) = [cos(2πBx), sin(2πBx)]
+    # coords: (batch, num_coords, in_dim)
+    # encoder_B: (batch, num_features, in_dim)
+    # proj = coords @ B.T = (batch, num_coords, num_features)
+    proj = torch.bmm(coords, encoder_B.permute(0, 2, 1))  # (batch, num_coords, num_features)
+
+    import numpy as np
+    f = torch.cat([torch.cos(2 * np.pi * proj),
+                   torch.sin(2 * np.pi * proj)], dim=-1)  # (batch, num_coords, 2*num_features)
+
+    # MLP with ReLU activations
+    num_layers = len(batched_params) // 2
+
+    for i in range(num_layers):
+        weights = batched_params[i * 2]
+        biases = batched_params[i * 2 + 1]
+
+        f = torch.bmm(f, weights.permute(0, 2, 1)) + biases.unsqueeze(1)
+
+        if i < num_layers - 1:
+            f = torch.relu(f)
+
+    return f.squeeze(-1)
+
+
 def focal_loss(pred: Tensor, gt: Tensor, alpha: float = 0.1, gamma: float = 3) -> Tensor:
     alpha_w = torch.tensor([alpha, 1 - alpha]).cuda()
 
@@ -84,6 +150,72 @@ def focal_loss(pred: Tensor, gt: Tensor, alpha: float = 0.1, gamma: float = 3) -
     f_loss = at * ((1 - pt) ** gamma) * bce_loss
 
     return f_loss.mean()
+
+
+def get_layer_layout(
+    in_features: int = 2,
+    out_features: int = 1,
+    hidden_features: int = 32,
+    hidden_layers: int = 1,
+) -> List[int]:
+    """
+    Get the layer layout for INR2Vec encoder.
+
+    Args:
+        in_features: Input dimension (e.g., 2 for coordinates)
+        out_features: Output dimension (e.g., 1 for grayscale, 3 for RGB)
+        hidden_features: Number of hidden units per layer
+        hidden_layers: Number of hidden layers
+
+    Returns:
+        List of layer sizes: [in_features, hidden_features, ..., out_features]
+    """
+    layout = [in_features]
+    for _ in range(hidden_layers):
+        layout.append(hidden_features)
+    layout.append(out_features)
+    return layout
+
+
+def wsfeat_to_inr2vec_matrix(wsfeat, layer_layout: List[int]) -> Tensor:
+    """
+    Convert WeightSpaceFeatures to INR2Vec matrix format.
+
+    INR2Vec encoder expects a matrix of shape (batch, num_params, feat_dim).
+    This function extracts the relevant parameters from WeightSpaceFeatures
+    and formats them appropriately.
+
+    Args:
+        wsfeat: WeightSpaceFeatures object with weights and biases
+        layer_layout: List of layer sizes from get_layer_layout()
+
+    Returns:
+        Matrix tensor of shape (batch, -1, feat_dim)
+    """
+    batch_size = wsfeat.weights[0].shape[0]
+    feat_dim = layer_layout[1]  # hidden_features
+
+    # Flatten all params
+    all_params = []
+    for i, (w, b) in enumerate(zip(wsfeat.weights, wsfeat.biases)):
+        # w shape: (batch, out_feat, in_feat)
+        # b shape: (batch, out_feat)
+        all_params.append(w.reshape(batch_size, -1))
+        all_params.append(b.reshape(batch_size, -1))
+
+    flat_params = torch.cat(all_params, dim=1)  # (batch, total_params)
+
+    # For INR2Vec, we need to extract middle layer params and reshape
+    # Skip first layer (input) and last layer (output) params
+    first_layer_params = layer_layout[0] * layer_layout[1] + layer_layout[1]
+    last_layer_params = layer_layout[-2] * layer_layout[-1] + layer_layout[-1]
+
+    middle_params = flat_params[:, first_layer_params:-last_layer_params]
+
+    # Reshape to matrix format
+    matrix = middle_params.reshape(batch_size, -1, feat_dim)
+
+    return matrix
 
 
 def get_class_to_parts(dset_name: str) -> Dict[str, List[int]]:

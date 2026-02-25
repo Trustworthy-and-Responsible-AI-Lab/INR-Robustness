@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn 
 
-from improved_diffusion.script_util import (
+from src.improved_diffusion.script_util import (
     NUM_CLASSES,
     model_and_diffusion_defaults,
     create_model_and_diffusion,

@@ -6,8 +6,8 @@ description: "Study attack effectiveness w.r.t. attack parameters"
 
 # Shared configuration
 defaults:
-  base_path: /mnt/data0/jayoung/INR-Robustness
-  output_dir: /home/user/jayoung/INR-Robustness/src/results
+  base_path: /workspace/INR-Robustness/assets
+  output_dir: /home/user/data/INR-Robustness/src/results
 
 # Use pre-trained models with default INRs
 models:
@@ -15,6 +15,8 @@ models:
   - nfn
   - scalegmn
   - dws
+  - inr2vec
+  - mwt
 
 datasets:
   - mnist
@@ -28,6 +30,7 @@ inr_config:
   scale: 30
   augment_count: 1
   training_steps: 5000
+  prefix: 
 
 # Attack parameter sweeps
 attack_ablations:
@@ -53,7 +56,7 @@ attack_ablations:
     attack_space: image
     attack_type: i2i-fd
     param_sweep:
-      eps: [0.003, 0.03, 0.06]  # ~1/255, 8/255, 16/255 scaled
+      eps: [0.003, 0.03, 0.06, 0.3]  # ~1/255, 8/255, 16/255 scaled
       steps: [20]
 
   # 3.4: FD surrogate hyperparameters (i2e-fd)

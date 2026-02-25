@@ -126,7 +126,7 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
                 total_steps += 1
 
         torch.save(model.state_dict(),
-                   os.path.join(checkpoints_dir, 'model_final.pth'))
+                   os.path.join(checkpoints_dir, 'final.pth'))
         np.savetxt(os.path.join(checkpoints_dir, 'train_losses_final.txt'),
                    np.array(train_losses))
 

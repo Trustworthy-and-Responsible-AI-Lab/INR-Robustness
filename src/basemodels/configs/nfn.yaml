@@ -17,7 +17,7 @@ siren_clf_dir: /mnt/data0/jayoung/INR-Robustness/basemodels/nfn/${data_name}
 # Dataset config
 dset:
   siren_path: null  # Will be set by run_attacks.py
-  prefix: randinit_smaller
+  prefix: init_pool
   split_points: [45000, 50000]  # For CIFAR, use [45000, 50000]; for MNIST/Fashion use [55000, 60000]
 
 # Optimizer config

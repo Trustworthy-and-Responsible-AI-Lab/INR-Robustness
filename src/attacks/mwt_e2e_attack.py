@@ -7,14 +7,13 @@ from torch.utils.data import default_collate
 import argparse
 from torch.nn.parameter import Parameter
 from torch.amp import GradScaler, autocast
-from attacks.gaussian_perturb.gaussian_attack import infer_eps_linf
+# from attacks.gaussian_perturb.gaussian_attack import infer_eps_linf
 from .utils import load_data
 from basemodels.utils.mwt.meta_sgd import MetaSGD
 from basemodels.utils.mwt.wt import WT
 from basemodels.utils.mwt.siren_model import SirenModel
 from basemodels.utils.mwt.tconfig import get_config
 from basemodels.utils.mwt.train import build_classifier, forward
-from attacks.utils import BatchedINRBuilder
 
 from attacks.torchattacks.attacks.pgd import PGD
 from attacks.torchattacks.attacks.pgdl1 import PGDL1
@@ -75,12 +74,9 @@ def img_side_by_side(x, x_adv):
 def main(dataset_name=None, 
          base_path=None,
          **kwargs):
-    # device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    # dataset_name = os.environ.get("DATASET", "mnist")  # mnist | fashion | cifar
 
     conf = get_config()
     device = conf['device']
-    # dataset_name = dataset_name if dataset_name is not None else conf['dataset']
 
     if conf['inner_steps_test'] is None:
         conf['inner_steps_test'] = conf['inner_steps']
@@ -88,7 +84,6 @@ def main(dataset_name=None,
     # convert to a dict
     conf['siren_dim'] = [ conf['dim'] ] * conf['siren_depth']
     conf['nfn_channels'] = [conf['dim']] * conf['classifier_depth']
-    # conf['command'] = ' '.join(sys.argv)
     conf['is_3d'] = False
     conf['interval_log'] = 64
     conf['interval_preview'] = 512
@@ -173,12 +168,6 @@ def main(dataset_name=None,
 
             pred_clean = logits_clean.argmax(dim=1)
             clean_correct += (pred_clean == y).sum().item()
-
-            # adversarial attack against surrogate+classifier (transferable to classifier)
-            # x_adv = PGD(
-            #     x, loss_fn, y=y, model=model, eps=eps_scaled, steps=steps, gamma=gamma,
-            #     norm='linf', randinit=True, cuda=True, cnn=True,
-            # )
             x_adv = attack(x, y)
 
             pred_eps = infer_eps_linf(x, x_adv, input_scale='-1,1')[f'eps_{norm}_max_pixels']

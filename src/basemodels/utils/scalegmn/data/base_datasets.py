@@ -95,6 +95,7 @@ class BaseDataset(torch.utils.data.Dataset, ABC):
     def __getitem__(self, index):
         path, aux = self.get_path(index)
         state_dict = torch.load(path, map_location=lambda storage, loc: storage, weights_only=False)
+        state_dict, init_state_dict = state_dict['params'], state_dict['init']
         label = self.get_label(index, state_dict, aux)
 
         if not self.return_path:

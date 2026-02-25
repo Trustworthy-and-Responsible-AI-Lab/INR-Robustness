@@ -11,15 +11,13 @@ defaults:
 
 # Use pre-trained models with default INRs
 models:
+  # - inr2vec
   - nft
-  - nfn
-  - scalegmn
-  - dws
 
 datasets:
-  - mnist
+  # - cifar
   - fashion
-  - cifar
+  # - mnist
 
 # Default INR config
 inr_config:
@@ -38,6 +36,18 @@ attack_ablations:
     param_sweep:
       steps: [5, 10, 20, 30]
       proj_mode: [icop]
+      lr: [1e-04]
+      eps: [0.1]
+      kl_weight: [1.0]
+      fw_weight: [1.0]
+      cls_weight: [0.1]
+      recon_scale_factor: [2.0]
+      
+      enable_fd: [true]
+      lam_der: [10.0]  # Try different FD weights
+      alpha: [0.0001]  # Try different perturbation sizes
+
+
 
   # 3.2: Different norms (for INR-space PGD)
   # Note: This would require extending the PGD implementation
@@ -46,18 +56,29 @@ attack_ablations:
     attack_space: image
     attack_type: i2i-hypernet
     param_sweep:
-      norm: [l2, linf , l1]  # l1 would require implementation
+      norm: [l2, linf, l1]  # l1 would require implementation
       steps: [20]
+      eps: [0.1]
       proj_mode: [icop]
+      lr: [1e-04]
+      kl_weight: [1.0]
+      fw_weight: [1.0]
+      cls_weight: [0.1]
+      recon_scale_factor: [2.0]
 
   # 3.3: Perturbation bounds (epsilon scaling)
-  - name: epsilon_ablation
-    attack_space: image
-    attack_type: i2i-hypernet
-    param_sweep:
-      eps: [0.003, 0.03, 0.06]  # ~1/255, 8/255, 16/255 scaled
-      steps: [20]
-      proj_mode: [icop]
+  # - name: epsilon_ablation
+  #   attack_space: image
+  #   attack_type: i2i-hypernet
+  #   param_sweep:
+  #     eps: [0.003, 0.03, 0.06]  # ~1/255, 8/255, 16/255 scaled
+  #     steps: [20]
+  #     proj_mode: [icop]
+  #     lr: [1e-04]
+  #     kl_weight: [1.0]
+  #     fw_weight: [1.0]
+  #     cls_weight: [0.1]
+  #     recon_scale_factor: [2.0]
 
   # 3.4: FD surrogate hyperparameters (i2e-fd)
   # - name: fd_hyperparams

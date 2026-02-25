@@ -17,9 +17,9 @@ models:
   - dws
 
 datasets:
-  - mnist
+  # - mnist
+  # - cifar
   - fashion
-  - cifar
 
 # Default INR config
 inr_config:
@@ -36,7 +36,16 @@ attack_ablations:
     attack_space: image
     attack_type: i2i-naive
     param_sweep:
-      steps: [5, 10, 20, 30]
+      # steps: [5, 10, 20, 30]
+      steps: [20]
+      eps: [0.1] # fashion mnist test
+      lr: [5.0e-04]
+      lam_inr: [100.0]
+      lam_cls: [0.1]
+      lam_recon: [10.0]
+      cls_delay_steps: 0
+      cls_warmup_steps: 0
+
 
   # 3.2: Different norms (for INR-space PGD)
   # Note: This would require extending the PGD implementation
@@ -47,38 +56,31 @@ attack_ablations:
     param_sweep:
       norm: [l2, linf, l1]  # l1 would require implementation
       steps: [20]
+      eps: [0.1] # fashion mnist test
+      lr: [5.0e-04]
+      lam_inr: [100.0]
+      lam_cls: [0.1]
+      lam_recon: [10.0]
+      cls_delay_steps: 0
+      cls_warmup_steps: 0
 
-  # 3.3: Perturbation bounds (epsilon scaling)
-  - name: epsilon_ablation
-    attack_space: image
-    attack_type: i2i-naive
-    param_sweep:
-      eps: [0.003, 0.03, 0.06]  # ~1/255, 8/255, 16/255 scaled
-      steps: [20]
 
-  # 3.4: FD surrogate hyperparameters (i2e-fd)
-  # - name: fd_hyperparams
-  #   attack_space: image
-  #   attack_type: i2e-fd
-  #   param_sweep:
-  #     lr: [1.0e-05, 5.0e-05, 1.0e-04]
-  #     lam_der: [0.001, 0.01]
-  #     lam_emb: [1.0]
-  #     lam_cls: [0.1]
-  #     alpha: [0.0001]
-  #     epochs: [100]
-
-  # # 3.5: i2i-naive surrogate hyperparameters
-  # - name: i2i_fd_hyperparams
+  # # 3.3: Perturbation bounds (epsilon scaling)
+  # - name: epsilon_ablation
   #   attack_space: image
   #   attack_type: i2i-naive
   #   param_sweep:
-  #     lr: [1.0e-05, 5.0e-05, 1.0e-04]
-  #     lam_der: [0.001, 0.01]
-  #     lam_emb: [1.0]
+  #     eps: [0.003, 0.03, 0.06]  # ~1/255, 8/255, 16/255 scaled
+  #     steps: [20]
+  #     lr: [5.0e-04]
+  #     lam_inr: [100.0]
   #     lam_cls: [0.1]
-  #     alpha: [0.0001]
-  #     epochs: [100]
+  #     lam_recon: [0.1]
+  #     lam_recon: [10.0]
+  #     cls_delay_steps: 0
+  #     cls_warmup_steps: 0
+
+
 
 # Execution settings
 execution:

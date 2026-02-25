@@ -1,16 +1,13 @@
-import logging
 import os
 import yaml
-from argparse import ArgumentParser
-from typing import Optional
-
 import torch
+import logging
 import torch.nn.functional as F
-import wandb
-from sklearn.model_selection import train_test_split
 from torch import nn
-from torch.utils.data import DataLoader
-from tqdm import trange
+from typing import Optional
+from argparse import ArgumentParser
+from sklearn.model_selection import train_test_split
+
 
 from basemodels.utils.dws.experiments.data import INRDataset
 from basemodels.utils.dws.experiments.utils import (
@@ -80,12 +77,16 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
     # Paths
     siren_path = conf.get('siren_path', None)
     extra_aug = conf.get('extra_aug', 0)
-    
+    inr_type = conf.get('inr_type', 'siren')  # 'siren' or 'ffn'
+    prefix = conf.get('prefix', 'randinit_smaller')
+
     # Derive statistics_path from siren_path if provided
+    # FFN uses different statistics file because first layer is skipped (different weight shapes)
+    inr_suffix = "_ffn" if inr_type == "ffn" else ""
     if siren_path is not None:
-        statistics_path = os.path.join(siren_path, "statistics.pth") if extra_aug == 0 else os.path.join(siren_path, f"statistics_extra_aug_{extra_aug}.pth")
+        statistics_path = os.path.join(siren_path, f"{prefix}_statistics{inr_suffix}.pth")
     else:
-        statistics_path = conf.get('statistics_path', 'dataset/statistics.pth') if extra_aug == 0 else conf.get('statistics_path', f'dataset/statistics_extra_aug_{extra_aug}.pth')
+        statistics_path = conf.get('statistics_path', f'dataset/{prefix}_statistics{inr_suffix}.pth')
 
     # Model options
     dim_hidden = conf.get('dim_hidden', 32)
@@ -145,14 +146,14 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
             job_type="training",
         )
 
-    # Validate siren_path before proceeding
+    # Load dataset - both SIREN and FFN use splits.json format
     if siren_path is None:
         raise ValueError("siren_path must be provided for DWS training")
     if not os.path.isdir(siren_path):
         raise ValueError(f"siren_path must be a directory, got: {siren_path}")
 
     # load dataset - INRDataset expects path to splits.json file, not directory
-    splits_json_path = os.path.join(siren_path, "splits.json") if extra_aug == 0 else os.path.join(siren_path, f"splits_extra_aug_{extra_aug}.json")
+    splits_json_path = os.path.join(siren_path, f"{prefix}_splits.json") if extra_aug == 0 else os.path.join(siren_path, f"splits_extra_aug_{extra_aug}.json")
     if not os.path.isfile(splits_json_path):
         raise FileNotFoundError(
             f"splits.json not found at {splits_json_path}. "
@@ -171,18 +172,21 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
         augmentation=augmentation,
         permutation=permutation,
         statistics_path=statistics_path,
+        inr_type=inr_type,
     )
     val_set = INRDataset(
         path=splits_json_path,
         split="val",
         normalize=normalize,
         statistics_path=statistics_path,
+        inr_type=inr_type,
     )
     test_set = INRDataset(
         path=splits_json_path,
         split="test",
         normalize=normalize,
         statistics_path=statistics_path,
+        inr_type=inr_type,
     )
 
     if n_samples is not None:
@@ -221,7 +225,7 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
     weight_shapes = tuple(w.shape[:2] for w in point.weights)
     bias_shapes = tuple(b.shape[:1] for b in point.biases)
 
-    logging.info(f"weight shapes: {weight_shapes}, bias shapes: {bias_shapes}")
+    print(f"weight shapes: {weight_shapes}, bias shapes: {bias_shapes}")
 
     # todo: make defaults for MLP so that parameters for MLP and DWS are the same
     model = {
@@ -266,13 +270,12 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
         ),
     }[optim]
 
-    epoch_iter = trange(n_epochs)
 
     criterion = nn.CrossEntropyLoss()
     best_val_acc = -1
     best_test_results, best_val_results = None, None
     test_acc, test_loss = -1.0, -1.0
-    for epoch in epoch_iter:
+    for epoch in range(n_epochs):
         for i, batch in enumerate(train_loader):
             model.train()
             optimizer.zero_grad()
@@ -290,9 +293,9 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
                 "train/loss": loss.item(),
             })
 
-            epoch_iter.set_description(
-                f"[{epoch} {i+1}], train loss: {loss.item():.3f}, test_loss: {test_loss:.3f}, test_acc: {test_acc:.3f}"
-            )
+            # epoch_iter.set_description(
+            #     f"[{epoch} {i+1}], train loss: {loss.item():.3f}, test_loss: {test_loss:.3f}, test_acc: {test_acc:.3f}"
+            # )
 
         if (epoch + 1) % eval_every == 0:
             val_loss_dict = evaluate(model, val_loader, device)
@@ -327,7 +330,7 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
                 "test/best_acc": best_test_results["avg_acc"],
                 "epoch": epoch,
             })
-
+            print(f"epoch {epoch} | train_loss: {train_loss_dict["avg_loss"]} train_acc: {train_loss_dict["avg_acc"]}, val_loss: {val_loss} val_acc {val_acc}, test_loss: {test_loss} test_acc: {test_acc}")
 
 if __name__ == "__main__":
     parser = ArgumentParser(

@@ -19,8 +19,8 @@ datasets:
   - fashion
   
 embedding_dims: 
-  - 64
-  - 128
+  # - 64
+  # - 128
   - 512
 
 attacks:
@@ -33,13 +33,15 @@ attacks:
     attack_type: transfer
     params: {}
 
-  # - attack_space: image
-  #   attack_type: i2i-hypernet
-  #   params:
-  #     lr: 5.0e-05
-  #     kl_weight: 0.1
-  #     fw_weight: 100
-  #     epochs: 50
+  - attack_space: image
+    attack_type: i2i-hypernet
+    params:
+      lr: 1e-04
+      cls_weight: 0.1
+      kl_weight: 1.0
+      fw_weight: 1.0
+      recon_scale_factor: 2.0
+
   
   - attack_space: image
     attack_type: i2i-naive
@@ -48,6 +50,7 @@ attacks:
       lam_inr: 100.0 # instead of lam_emb
       lam_cls: 0.1 # instead of lam_emb
       epochs: 100
+      bs: 32
 
   - attack_space: image
     attack_type: i2i-fd
@@ -58,14 +61,16 @@ attacks:
       lam_cls: 0.1
       alpha: 0.0001
       epochs: 100
+      bs: 32
 
 
-  # - attack_space: image
-  #   attack_type: i2e-naive
-  #   params:
-  #     lr: 5.0e-05
-  #     lam_emb: 1.0
-  #     epochs: 100
+  - attack_space: image
+    attack_type: i2e-naive
+    params:
+      lr: 5.0e-05
+      lam_emb: 1.0
+      epochs: 100
+      bs: 32
 
 
   - attack_space: image
@@ -77,6 +82,7 @@ attacks:
       lam_cls: 0.1
       alpha: 0.0001
       epochs: 100
+      bs: 32
 
 
 # Execution settings

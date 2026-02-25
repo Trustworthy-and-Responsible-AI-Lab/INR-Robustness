@@ -17,15 +17,7 @@ from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
 
 
 def get_scalegmn_batch_params(config: Dict) -> Dict:
-    """
-    Extract parameters needed for wsfeat_to_pyg_batch from ScaleGMN config.
 
-    Args:
-        config: ScaleGMN configuration dictionary
-
-    Returns:
-        Dictionary with parameters for wsfeat_to_pyg_batch
-    """
     scalegmn_args = config.get("scalegmn_args", {})
     gnn_args = scalegmn_args.get("gnn_args", {})
 
@@ -304,21 +296,7 @@ def wsfeat_to_pyg_batch(
     equiv_on_hidden: bool = True,
     include_first_layer_mask: bool = True,
 ) -> Batch:
-    """
-    Convert WeightSpaceFeatures to a PyTorch Geometric Batch object.
 
-    Args:
-        wsfeat: WeightSpaceFeatures to convert
-        labels: Optional labels tensor of shape (batch,)
-        direction: 'forward', 'backward', or 'bidirectional'
-        node_pos_embed: Whether to include node type information
-        edge_pos_embed: Whether to include edge type information
-        equiv_on_hidden: Whether to include hidden node mask
-        include_first_layer_mask: Whether to include first layer mask
-
-    Returns:
-        PyG Batch object ready for ScaleGMN
-    """
     node_features, edge_features, edge_index, node2type = wsfeat_to_graphs(
         wsfeat, direction=direction, node_pos_embed=node_pos_embed
     )

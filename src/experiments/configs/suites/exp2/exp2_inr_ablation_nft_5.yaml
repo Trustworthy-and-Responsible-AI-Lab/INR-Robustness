@@ -1,0 +1,69 @@
+# Experiment Suite 2: INR Ablation Study
+# Study robustness w.r.t. INR configurations (width, depth, frequency scaling)
+
+suite_name: exp2
+description: "Study robustness w.r.t. INR configurations"
+
+# Shared configuration
+defaults:
+  base_path: /mnt/data0/jayoung/INR-Robustness
+  output_dir: /home/user/jayoung/INR-Robustness/src/results
+
+# Focus on subset of models (can be extended)
+models:
+  - nft
+
+datasets:
+  - mnist
+  # - cifar
+  # - fashion
+  
+inr_ablations:
+  - name: scale_ablation
+    configs:
+      # - depth: 1
+      #   width: 32
+      #   scale: 10
+      #   augment_count: 1
+      #   training_steps: 5000
+
+      - depth: 1
+        width: 32
+        scale: 60
+        augment_count: 1
+        training_steps: 5000
+
+
+attacks:
+
+
+  - attack_space: image
+    attack_type: i2e-naive
+    params:
+      lr: 5.0e-05
+      lam_emb: 1.0
+      lam_cls: 0.1
+      epochs: 100
+
+
+  # - attack_space: image
+  #   attack_type: i2e-fd
+  #   params:
+  #     lr: 5.0e-05
+  #     lam_emb: 1.0
+  #     lam_der: 0.001
+  #     lam_cls: 0.1
+  #     alpha: 0.0001
+  #     epochs: 100
+
+
+# Execution settings
+execution:
+  resume: true
+  parallel_models: 2
+  parallel_attacks: 1
+
+# Results settings
+results:
+  csv_name: exp2_inr_ablation_scale.csv
+  progress: exp2_inr_ablation_scale.json

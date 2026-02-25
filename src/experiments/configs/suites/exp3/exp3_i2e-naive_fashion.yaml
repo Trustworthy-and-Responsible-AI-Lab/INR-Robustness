@@ -1,0 +1,117 @@
+# Experiment Suite 3: Attack Parameter Ablation
+# Study attack effectiveness w.r.t. attack parameters
+
+suite_name: exp3
+description: "Study attack effectiveness w.r.t. attack parameters"
+
+# Shared configuration
+defaults:
+  base_path: /mnt/data0/jayoung/INR-Robustness
+  output_dir: /home/user/jayoung/INR-Robustness/src/results
+
+# Use pre-trained models with default INRs
+models:
+  # - nft
+  - inr2vec
+
+datasets:
+  # - mnist
+  - fashion
+  # - cifar
+
+# Default INR config
+inr_config:
+  depth: 1
+  width: 32
+  scale: 30
+  augment_count: 1
+  training_steps: 5000
+
+# Attack parameter sweeps
+attack_ablations:
+  # 3.1: PGD iterations (for INR-space PGD)
+  - name: pgd_steps
+    attack_space: image
+    attack_type: i2e-naive
+    param_sweep:
+      old_path: [true]
+      eps: [0.1]
+      steps: [5, 10, 20, 30]
+      proj_mode: [icop]
+      lr: [5e-04]
+
+  # 3.2: Different norms (for INR-space PGD)
+  # Note: This would require extending the PGD implementation
+  # to support different norms explicitly
+  - name: pgd_norms
+    attack_space: image
+    attack_type: i2e-naive
+    param_sweep:
+      old_path: [true]
+      eps: [0.1]
+      norm: [l2, linf, l1]  # l1 would require implementation
+      steps: [20]
+      proj_mode: [icop]
+      lr: [5e-04]
+      
+  # 3.3: Perturbation bounds (epsilon scaling)
+  - name: epsilon_ablation
+    attack_space: image
+    attack_type: i2e-naive
+    param_sweep:
+      old_path: [true]
+      eps: [0.1]  # ~1/255, 8/255, 16/255 scaled
+      norm: [l1, l2, linf]  # l1 would require implementation
+      steps: [20]
+      proj_mode: [icop]
+      lr: [5e-04]
+
+  # 3.1: PGD iterations (for INR-space PGD)
+  # - name: pgd_steps
+  #   attack_space: image
+  #   attack_type: i2e-fd
+  #   param_sweep:
+  #     old_path: [true]
+  #     eps: [0.1]
+  #     steps: [5, 10, 20, 30]
+  #     proj_mode: [icop]
+  #     lr: [5e-05]
+
+  # # 3.2: Different norms (for INR-space PGD)
+  # # Note: This would require extending the PGD implementation
+  # # to support different norms explicitly
+  # - name: pgd_norms
+  #   attack_space: image
+  #   attack_type: i2e-fd
+  #   param_sweep:
+  #     old_path: [true]
+  #     eps: [0.1]
+  #     norm: [l2, linf, l1]  # l1 would require implementation
+  #     steps: [20]
+  #     proj_mode: [icop]
+  #     lr: [5e-05]
+
+  # # 3.3: Perturbation bounds (epsilon scaling)
+  # - name: epsilon_ablation
+  #   attack_space: image
+  #   attack_type: i2e-fd
+  #   param_sweep:
+  #     old_path: [true]
+  #     eps: [0.1]  # ~1/255, 8/255, 16/255 scaled
+  #     norm: [l1, l2, linf]  # l1 would require implementation
+  #     steps: [20]
+  #     proj_mode: [icop]
+  #     lr: [5e-05]
+
+
+
+# Execution settings
+execution:
+  resume: true
+  parallel_models: 1
+  parallel_attacks: 4  # Run 4 attack variants in parallel
+
+# Results settings
+results:
+  csv_name: exp3_attack_ablation_i2e-naive.csv
+  progress: exp3_attack_ablation_progress_i2e-naive.json

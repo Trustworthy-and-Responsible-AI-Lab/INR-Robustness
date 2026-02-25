@@ -6,16 +6,21 @@ description: "Study attack effectiveness w.r.t. attack parameters"
 
 # Shared configuration
 defaults:
-  base_path: /mnt/data0/jayoung/INR-Robustness
-  output_dir: /home/user/jayoung/INR-Robustness/src/results
+  base_path: /workspace/INR-Robustness/assets
+  output_dir: /home/user/data/INR-Robustness/src/results
 
 # Use pre-trained models with default INRs
 models:
   - nft
-  # - inr2vec
+  - inr2vec
+  - nfn
+  - scalegmn
+  - dws
+  - mwt
+
 
 datasets:
-  - mnist
+  # - mnist
   - fashion
   - cifar
 
@@ -44,8 +49,7 @@ attack_ablations:
     attack_space: image
     attack_type: i2e-naive
     param_sweep:
-      norm: [l2, linf, l1]  # l1 would require implementation
-      steps: [20]
+      norm: [l2, l1, linf]  # l1 would require implementation
       proj_mode: [icop]
 
   # 3.3: Perturbation bounds (epsilon scaling)
@@ -53,33 +57,9 @@ attack_ablations:
     attack_space: image
     attack_type: i2e-naive
     param_sweep:
-      eps: [0.003, 0.03, 0.06]  # ~1/255, 8/255, 16/255 scaled
-      steps: [20]
+      eps: [0.003, 0.03, 0.06, 0.3]  # ~1/255, 8/255, 16/255 scaled
       proj_mode: [icop]
 
-  # 3.4: FD surrogate hyperparameters (i2e-fd)
-  # - name: fd_hyperparams
-  #   attack_space: image
-  #   attack_type: i2e-fd
-  #   param_sweep:
-  #     lr: [1.0e-05, 5.0e-05, 1.0e-04]
-  #     lam_der: [0.001, 0.01]
-  #     lam_emb: [1.0]
-  #     lam_cls: [0.1]
-  #     alpha: [0.0001]
-  #     epochs: [100]
-
-  # # 3.5: i2e-naive surrogate hyperparameters
-  # - name: i2i_fd_hyperparams
-  #   attack_space: image
-  #   attack_type: i2e-naive
-  #   param_sweep:
-  #     lr: [1.0e-05, 5.0e-05, 1.0e-04]
-  #     lam_der: [0.001, 0.01]
-  #     lam_emb: [1.0]
-  #     lam_cls: [0.1]
-  #     alpha: [0.0001]
-  #     epochs: [100]
 
 # Execution settings
 execution:

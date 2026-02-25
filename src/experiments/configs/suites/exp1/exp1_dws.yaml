@@ -6,16 +6,8 @@ description: "Train all models and attack with all methods"
 
 # Shared configuration
 defaults:
-  base_path: /mnt/data0/jayoung/INR-Robustness
-  output_dir: /home/user/jayoung/INR-Robustness/src/results
-
-# Default INR configuration
-inr_config:
-  depth: 1
-  width: 32
-  scale: 30
-  augment_count: 1
-  training_steps: 5000
+  base_path: /workspace/INR-Robustness
+  output_dir: /workspace/INR-Robustness/src/exp_results
 
 # Experiment matrix: Cartesian product
 # Total: 5 models × 3 datasets × 6 attacks = 90 experiments
@@ -23,19 +15,32 @@ models:
   - dws
 
 datasets:
-  # - mnist
+  - mnist
   - fashion
   - cifar
+
+# Default INR config
+inr_config:
+  depth: 1
+  width: 32
+  scale: 30
+  augment_count: 1
+  training_steps: 5000
+  # prefix: shared_init
+  prefix: random_init
 
 attacks:
   # Image-space attacks
   - attack_space: image
     attack_type: gaussian
-    params: {}  # Uses defaults
+    params: 
+      evaluate_classifier: True
+      batch_size: 32
+    
 
-  - attack_space: image
-    attack_type: transfer
-    params: {}
+  # - attack_space: image
+  #   attack_type: transfer
+  #   params: {}
 
   # - attack_space: image
   #   attack_type: i2i-hypernet

@@ -120,29 +120,36 @@ class ZooDataset(Dataset):
 
 
 class SirenDataset(Dataset):
+    """Dataset for INR weights (supports both SIREN and FFN).
+
+    Both SIREN and FFN use the same format: individual .pth files organized by label directories.
+    """
     def __init__(
         self,
         siren_path,
-        prefix="randinit_test",
+        siren_prefix="init_pool",
         split="all",
-        # split point for val and test sets
         split_points: typing.Tuple[int, int] = None,
         data_path=None,
+        inr_type: str = "siren",
+        extra_aug=0,
     ):
         idx_pattern = r"net(\d+)\.pth"
         label_pattern = r"_(\d)s"
         self.idx_to_path = {}
         self.idx_to_label = {}
-        # TODO: this glob pattern should actually be f"{prefix}_[0-9]s/*.pth".
-        # For 1 original + 10 augs, this amounts to having 10 copies instead of 11,
-        # so it probably doesn't make a big difference in final performance.
-        # for siren_path in glob.glob(os.path.join(siren_path, f"{prefix}_*/*.pth")):
-        for p in glob.glob(os.path.join(siren_path, f"{prefix}_[0-9]s/*.pth")):
+        self.inr_type = inr_type
+        self.idx_to_original_idx = {}  
 
+        for p in glob.glob(os.path.join(siren_path, f"{siren_prefix}_[0-9]s/*.pth")):
             idx = int(re.search(idx_pattern, p).group(1))
             self.idx_to_path[idx] = p
             label = int(re.search(label_pattern, p).group(1))
             self.idx_to_label[idx] = label
+            self.idx_to_original_idx[idx] = idx  
+
+        self.original_size = len(self.idx_to_path)  # 추가
+
         if split == "all":
             self.idcs = list(range(len(self.idx_to_path)))
         else:
@@ -153,21 +160,44 @@ class SirenDataset(Dataset):
                 "test": list(range(test_point, len(self.idx_to_path))),
             }[split]
 
+        if extra_aug > 0 and split == "train":
+            for aug_i in range(extra_aug):
+                for p in glob.glob(os.path.join(siren_path, f"{siren_prefix}_aug{aug_i}_[0-9]s/*.pth")):
+                    idx = int(re.search(idx_pattern, p).group(1))
+                    if idx < val_point:
+                        new_idx = idx + self.original_size * (aug_i + 1)
+                        self.idx_to_path[new_idx] = p
+                        label = int(re.search(label_pattern, p).group(1))
+                        self.idx_to_label[new_idx] = label
+                        self.idx_to_original_idx[new_idx] = idx  # 원본 idx 저장
+                        self.idcs.append(new_idx)
+
     def __getitem__(self, idx):
         data_idx = self.idcs[idx]
+
         with open(self.idx_to_path[data_idx], "rb") as f:
             sd = torch.load(f, weights_only=False, map_location="cpu")
         if 'label' in sd.keys():
             del sd['label']
-        weights, biases = state_dict_to_tensors(sd)
-        return (weights, biases), self.idx_to_label[data_idx]
+        weights, biases = state_dict_to_tensors(sd['params'])
+        init_weights, init_biases = state_dict_to_tensors(sd['init'])
+        label = self.idx_to_label[data_idx]
+
+        return (weights, biases), (init_weights, init_biases), label
 
     def __len__(self):
         return len(self.idcs)
 
 
+    def get_original_idx(self, idx):
+        """dataset idx -> 원본 이미지 idx"""
+        data_idx = self.idcs[idx]
+        return self.idx_to_original_idx[data_idx]
+
+
 DEF_TFM = transforms.Compose([transforms.ToTensor(), transforms.Normalize(torch.Tensor([0.5]), torch.Tensor([0.5]))])
 class SirenAndOriginalDataset(Dataset):
+    """INR weights paired with original images (supports both SIREN and FFN)."""
     def __init__(
         self,
         siren_path,
@@ -177,47 +207,59 @@ class SirenAndOriginalDataset(Dataset):
         data_tfm=DEF_TFM,
         split_points=None,
         data_type=None,
+        inr_type: str = "siren",
+        extra_aug=0,  # 추가
+
     ):
-        siren_dset = SirenDataset(siren_path, split="all", prefix=siren_prefix)
+        self.siren_dset = SirenDataset(siren_path, 
+                                  split=split, 
+                                  siren_prefix=siren_prefix, 
+                                  inr_type=inr_type,
+                                split_points=split_points,
+                                  extra_aug=extra_aug)
+
+
         if "mnist" in siren_path:
             self.data_type = "mnist"
             print("Loading MNIST")
             MNIST_train = MNIST(data_path, transform=data_tfm, train=True, download=True)
             MNIST_test = MNIST(data_path, transform=data_tfm, train=False, download=True)
-            dset = ConcatDataset([MNIST_train, MNIST_test])
+            self.dset = ConcatDataset([MNIST_train, MNIST_test])
         elif "fashion" in siren_path:
             self.data_type = "fashion"
             print("Loading FashionMNIST")
             fMNIST_train = FashionMNIST(data_path, transform=data_tfm, train=True, download=True)
             fMNIST_test = FashionMNIST(data_path, transform=data_tfm, train=False, download=True)
-            dset = ConcatDataset([fMNIST_train, fMNIST_test])
+            self.dset = ConcatDataset([fMNIST_train, fMNIST_test])
         else:
             self.data_type = "cifar"
             print("Loading CIFAR10")
             CIFAR_train = CIFAR10(data_path, transform=data_tfm, train=True, download=True)
             CIFAR_test = CIFAR10(data_path, transform=data_tfm, train=False, download=True)
-            dset = ConcatDataset([CIFAR_train, CIFAR_test])
+            self.dset = ConcatDataset([CIFAR_train, CIFAR_test])
             
-        if split == "all":
-            idcs = list(range(len(siren_dset)))
-        else:
-            val_point, test_point = split_points
-            idcs = {
-                "train": list(range(val_point)),
-                "val": list(range(val_point, test_point)),
-                "test": list(range(test_point, len(siren_dset))),
-            }[split]
-        self.siren_dset = Subset(siren_dset, idcs)
-        self.dset = Subset(dset, idcs)
+        # if split == "all":
+        #     idcs = list(range(len(siren_dset)))
+        # else:
+        #     val_point, test_point = split_points
+        #     idcs = {
+        #         "train": list(range(val_point)),
+        #         "val": list(range(val_point, test_point)),
+        #         "test": list(range(test_point, len(siren_dset))),
+        #     }[split]
+        # self.siren_dset = Subset(siren_dset, idcs)
+        # self.dset = Subset(dset, idcs)
 
     def __len__(self):
-        return len(self.dset)
+        return len(self.siren_dset)
 
     def __getitem__(self, idx):
-        params, siren_label = self.siren_dset[idx]
-        img, data_label = self.dset[idx]
+        params, init_params, siren_label = self.siren_dset[idx]
+        original_idx = self.siren_dset.get_original_idx(idx)  # 원본 이미지 idx
+        img, data_label = self.dset[original_idx]
+        # img, data_label = self.dset[idx]
         assert siren_label == data_label
-        return params, img, data_label
+        return params, init_params, img, siren_label
 
 # DEF_TFM = transforms.Compose([transforms.ToTensor(), transforms.Normalize(torch.Tensor([0.5]), torch.Tensor([0.5]))])
         
@@ -232,7 +274,7 @@ class SirenOriginalAndEmbeddingDataset(Dataset):
         data_tfm=DEF_TFM,
         split_points=None,
     ):  
-        siren_dset = SirenDataset(siren_path, split="all", prefix=siren_prefix)
+        siren_dset = SirenDataset(siren_path, split="all", siren_prefix=siren_prefix)
         embedding_dset = torch.load(embedding_path, weights_only=False)
         # split_points = embedding_dset["split_points"]
 
@@ -273,12 +315,11 @@ class SirenOriginalAndEmbeddingDataset(Dataset):
         return len(self.dset)
 
     def __getitem__(self, idx):
-        params, siren_label = self.siren_dset[idx]
+        params, init_params, siren_label = self.siren_dset[idx]
         img, data_label = self.dset[idx]
         embedding = self.embedding_dset[idx]
         assert siren_label == data_label
-        return params, img, embedding, data_label
-
+        return params, init_params, img, embedding, data_label
 
 class PerturbedSirenDataset(Dataset):
     def __init__(
@@ -301,8 +342,9 @@ class PerturbedSirenDataset(Dataset):
             sd = torch.load(f, weights_only=False, map_location="cpu")
         if 'label' in sd.keys():
             del sd['label']
-        weights, biases = state_dict_to_tensors(sd)
-        return (weights, biases)
+        weights, biases = state_dict_to_tensors(sd['params'])
+        init_weights, init_biases = state_dict_to_tensors(sd['init'])
+        return (weights, biases), (init_weights, init_biases)
 
     def __len__(self):
         return len(self.perturbed_idx_to_path)
@@ -319,13 +361,17 @@ class PerturbedDataset(Dataset):
                 split="all",
                 data_tfm=DEF_TFM,
                 split_points=None,
-                inr_adv_prefix='inr_adv'
+                inr_adv_prefix='inr_adv',
+                extra_aug=0
             ):
-        siren_dset = SirenDataset(siren_path, split="all", prefix=siren_prefix)
+        siren_dset = SirenDataset(siren_path, split="all", siren_prefix=siren_prefix)
         perturbed_dset = PerturbedSirenDataset(inr_adv_path, inr_adv_prefix)
-        embedding_dset = torch.load(embedding_path, weights_only=False) if embedding_path is not None else None
-        # split_points = embedding_dset["split_points"]
+        if embedding_path:
+            embedding_dset = torch.load(embedding_path, weights_only=False) 
+            embed_split_points = embedding_dset["split_points"]
 
+        # if split == 'test':
+        #     embedding_dset = embedding_dset[split_points[1]:]
         if "mnist" in siren_path:
             self.data_type = "mnist"
             print("Loading MNIST")
@@ -355,8 +401,19 @@ class PerturbedDataset(Dataset):
                 "test": list(range(test_point, len(siren_dset))),
             }[split]
 
+            if embedding_path:
+                val_point, test_point = embed_split_points
+                embed_idcs = {
+                    "train": list(range(val_point)),
+                    "val": list(range(val_point, test_point)),
+                    "test": list(range(test_point, len(siren_dset))),
+                }[split]
+
         self.siren_dset = Subset(siren_dset, idcs)
-        self.embedding_dset = Subset(embedding_dset["embeddings"], idcs) if embedding_dset is not None else None
+        if embedding_path:
+            self.embedding_dset = Subset(embedding_dset["embeddings"], embed_idcs)
+        else:   
+            self.embedding_dset = None
         self.dset = Subset[Any](dset, idcs)
 
         # x_advs 로드 (원본 기준 인덱스로 정렬되어 있다고 가정)
@@ -374,7 +431,7 @@ class PerturbedDataset(Dataset):
         #     idx = int(m.group(1))
         #     self.perturbed_idx_to_path[idx] = perturbed_siren_path
         assert len(self.siren_dset) == len(self.dset) == len(self.x_advs_dset) == len(self.perturbed_dset)
-        if embedding_dset is not None:
+        if self.embedding_dset is not None:
             assert len(self.embedding_dset) == len(self.siren_dset)
 
     def __len__(self):
@@ -382,11 +439,11 @@ class PerturbedDataset(Dataset):
 
     def __getitem__(self, idx):
         # 현재 서브셋은 이미 공통 idcs로 구성되어 있으므로 idx로 접근
-        params, siren_label = self.siren_dset[idx]
+        params, init_params, siren_label = self.siren_dset[idx]
         img, data_label = self.dset[idx]
         embedding = self.embedding_dset[idx] if self.embedding_dset is not None else torch.zeros(16, 256)
         x_adv = self.x_advs_dset[idx]
-        perturbed = self.perturbed_dset[idx]
+        perturbed, init_perturbed = self.perturbed_dset[idx]
         # requires_grad 방지 및 타입 정규화
         # if isinstance(params, tuple) and len(params) == 2:
         #     w_tuple, b_tuple = params
@@ -413,100 +470,7 @@ class PerturbedDataset(Dataset):
         # weights, biases = state_dict_to_tensors(sd)
 
         assert siren_label == data_label, f"label mismatch at idx {idx}: {siren_label} != {data_label}"
-        return img, params, embedding, data_label, x_adv, perturbed
-
-
-class OriginalDataset(Dataset):
-    def __init__(
-        self,
-        dataset_name,
-        data_path,
-        data_tfm=DEF_TFM,
-    ):
-        if "mnist" in dataset_name:
-            self.data_type = "mnist"
-            print("Loading MNIST")
-            MNIST_train = MNIST(data_path, transform=data_tfm, train=True, download=True)
-            MNIST_test = MNIST(data_path, transform=data_tfm, train=False, download=True)
-            dset = ConcatDataset([MNIST_train, MNIST_test])
-        elif "fashion" in dataset_name:
-            self.data_type = "fashion"
-            print("Loading FashionMNIST")
-            fMNIST_train = FashionMNIST(data_path, transform=data_tfm, train=True, download=True)
-            fMNIST_test = FashionMNIST(data_path, transform=data_tfm, train=False, download=True)
-            dset = ConcatDataset([fMNIST_train, fMNIST_test])
-        else:
-            self.data_type = dataset_name
-            print("Loading CIFAR10")
-            CIFAR_train = CIFAR10(data_path, transform=data_tfm, train=True, download=True)
-            CIFAR_test = CIFAR10(data_path, transform=data_tfm, train=False, download=True)
-            dset = ConcatDataset([CIFAR_train, CIFAR_test])
-        # if split == "all":
-        idcs = list(range(len(dset)))
-        # else:
-        #     val_point, test_point = split_points
-        #     idcs = {
-        #         "train": list(range(val_point)),
-        #         "val": list(range(val_point, test_point)),
-        #         "test": list(range(test_point, len(siren_dset))),
-        #     }[split]
-        # self.siren_dset = Subset(siren_dset, idcs)
-        self.dset = Subset(dset, idcs)
-
-    def __len__(self):
-        return len(self.dset)
-
-    def __getitem__(self, idx):
-        # params, siren_label = self.siren_dset[idx]
-        img, data_label = self.dset[idx]
-        # assert siren_label == data_label
-        # return params, img, data_label
-        return img, data_label
-
-
-class OriginalAndPerturbedDataset(Dataset):
-    def __init__(
-        self,
-        data_path,
-        x_adv_path,
-        data_tfm=DEF_TFM,
-    ):
-        x_advs = torch.load(x_adv_path, weights_only=False, map_location="cpu")
-        if "mnist" in data_path:
-            self.data_type = "mnist"
-            print("Loading MNIST")
-            # MNIST_train = MNIST(data_path, transform=data_tfm, train=True, download=True)
-            MNIST_test = MNIST(data_path, transform=data_tfm, train=False, download=True)
-            # dset = ConcatDataset([MNIST_train, MNIST_test])
-            dset = MNIST_test
-        elif "fashion" in data_path:
-            self.data_type = "fashion"
-            print("Loading FashionMNIST")
-            # fMNIST_train = FashionMNIST(data_path, transform=data_tfm, train=True, download=True)
-            fMNIST_test = FashionMNIST(data_path, transform=data_tfm, train=False, download=True)
-            # dset = ConcatDataset([fMNIST_train, fMNIST_test])
-            dset = fMNIST_test
-        else:
-            self.data_type = "cifar"
-            print("Loading CIFAR10")
-            # CIFAR_train = CIFAR10(data_path, transform=data_tfm, train=True, download=True)
-            CIFAR_test = CIFAR10(data_path, transform=data_tfm, train=False, download=True)
-            # dset = ConcatDataset[Any]([CIFAR_train, CIFAR_test])
-            dset = CIFAR_test
-
-        self.dset = Subset[Any](dset, range(len(dset)))
-        self.x_advs_dset = Subset[Any](x_advs, range(len(x_advs)))
-
-    def __len__(self):
-        return len(self.dset)
-
-    def __getitem__(self, idx):
-        # params, siren_label = self.siren_dset[idx]
-        img, data_label = self.dset[idx]
-        x_adv = self.x_advs_dset[idx]
-        # assert siren_label == data_label
-        # return params, img, data_label
-        return img, data_label, x_adv
+        return img, params, init_params, embedding, data_label, x_adv, perturbed, init_perturbed
 
 
 

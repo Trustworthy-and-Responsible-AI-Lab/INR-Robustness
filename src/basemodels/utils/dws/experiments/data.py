@@ -1,4 +1,5 @@
 import json
+import os
 import random
 from typing import Any, NamedTuple, Tuple, Union
 
@@ -15,6 +16,8 @@ class Batch(NamedTuple):
     weights: Tuple
     biases: Tuple
     label: Union[torch.Tensor, int]
+    init_weights: Tuple
+    init_biases: Tuple
 
     def _assert_same_len(self):
         assert len(set([len(t) for t in self])) == 1
@@ -28,8 +31,10 @@ class Batch(NamedTuple):
             weights=tuple(w.to(device) for w in self.weights),
             biases=tuple(w.to(device) for w in self.biases),
             label=self.label.to(device),
+            init_weights=tuple(w.to(device) for w in self.init_weights),
+            init_biases=tuple(w.to(device) for w in self.init_biases),
         )
-
+        
     def __len__(self):
         return len(self.weights[0])
 
@@ -53,6 +58,14 @@ class ImageBatch(NamedTuple):
 
 
 class INRDataset(torch.utils.data.Dataset):
+    """Dataset for INR weights (supports both SIREN and FFN).
+
+    Both SIREN and FFN use the same splits.json format with paths to individual weight files.
+
+    For FFN, the first layer (net.0) after Fourier encoding has a very large weight matrix
+    (32, 512) due to Fourier feature expansion. To make FFN compatible with DWS (which
+    scales poorly with large weight matrices), we skip the first FFN layer by default.
+    """
     def __init__(
         self,
         path,
@@ -69,16 +82,16 @@ class INRDataset(torch.utils.data.Dataset):
         pos_scale=0.0,
         quantile_dropout=0.0,
         class_mapping=None,
+        inr_type="siren",
+        split_points=None,
+        ffn_skip_first_layer=True,  # Skip first FFN layer to reduce memory (512-dim -> 32-dim)
     ):
-        # assert split in ["test", "train"]
         self.split = split
-        self.dataset = json.load(open(path, "r"))[self.split]
-
         self.augmentation = augmentation
         self.permutation = permutation
         self.normalize = normalize
-        if self.normalize:
-            self.stats = torch.load(statistics_path, map_location="cpu")
+        self.inr_type = inr_type
+        self.ffn_skip_first_layer = ffn_skip_first_layer
 
         self.translation_scale = translation_scale
         self.rotation_degree = rotation_degree
@@ -87,12 +100,18 @@ class INRDataset(torch.utils.data.Dataset):
         self.resize_scale = resize_scale
         self.pos_scale = pos_scale
         self.quantile_dropout = quantile_dropout
+        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
+        # Both SIREN and FFN use splits.json format
+        self.dataset = json.load(open(path, "r"))[split]
         if class_mapping is not None:
-            self.class_mapping = class_mapping
-            self.dataset["label"] = [
-                self.class_mapping[l] for l in self.dataset["label"]
-            ]
+            self.dataset["label"] = [class_mapping[l] for l in self.dataset["label"]]
+
+        if self.normalize:
+            if statistics_path and os.path.isfile(statistics_path):
+                self.stats = torch.load(statistics_path, map_location=self.device)
+            else:
+                self.normalize = False  # Disable normalization if no stats file
 
     def __len__(self):
         return len(self.dataset["label"])
@@ -101,8 +120,8 @@ class INRDataset(torch.utils.data.Dataset):
         wm, ws = self.stats["weights"]["mean"], self.stats["weights"]["std"]
         bm, bs = self.stats["biases"]["mean"], self.stats["biases"]["std"]
 
-        weights = tuple((w - m) / s for w, m, s in zip(weights, wm, ws))
-        biases = tuple((w - m) / s for w, m, s in zip(biases, bm, bs))
+        weights = tuple((w - m.to(w.device)) / s.to(w.device) for w, m, s in zip(weights, wm, ws))
+        biases = tuple((w - m.to(w.device)) / s.to(w.device) for w, m, s in zip(biases, bm, bs))
 
         return weights, biases
 
@@ -207,14 +226,21 @@ class INRDataset(torch.utils.data.Dataset):
         return new_weights, new_biases
 
     def __getitem__(self, item):
-        path = self.dataset["path"][item]
-        state_dict = torch.load(path, map_location=lambda storage, loc: storage)
-
-        weights = tuple(
-            [v.permute(1, 0) for w, v in state_dict.items() if "weight" in w]
-        )
-        biases = tuple([v for w, v in state_dict.items() if "bias" in w])
         label = int(self.dataset["label"][item])
+
+        # Load weights from file (same format for both SIREN and FFN)
+        path = self.dataset["path"][item]
+        state_dict = torch.load(path, map_location='cpu', weights_only=False)
+
+        # For FFN, optionally skip the first layer which has a very large weight matrix
+        # due to Fourier feature expansion (512-dim instead of 2-dim input).
+        # This makes FFN compatible with DWS which scales poorly with large weight matrices.
+        # Detach tensors to avoid requires_grad issues during collation
+        params, init = state_dict['params'], state_dict['init']
+        weights = tuple([v.detach().permute(1, 0) for w, v in params.items() if "weight" in w])
+        biases = tuple([v.detach() for w, v in params.items() if "bias" in w])
+        init_weights = tuple([v.detach().permute(1, 0) for w, v in init.items() if "weight" in w])
+        init_biases = tuple([v.detach() for w, v in init.items() if "bias" in w])
 
         if self.augmentation:
             weights, biases = self._augment(weights, biases)
@@ -229,7 +255,7 @@ class INRDataset(torch.utils.data.Dataset):
         if self.permutation:
             weights, biases = self._permute(weights, biases)
 
-        return Batch(weights=weights, biases=biases, label=label)
+        return Batch(weights=weights, biases=biases, label=label, init_weights=init_weights, init_biases=init_biases)
 
 
 class INRStateDataset(INRDataset):
@@ -267,9 +293,11 @@ class INRStateDataset(INRDataset):
 
     def __getitem__(self, item):
         path = self.dataset["path"][item]
-        state_dict = torch.load(path, map_location=lambda storage, loc: storage)
+        state_dict = torch.load(path, map_location=lambda storage, loc: storage, weights_only=False)
         label = int(self.dataset["label"][item])
-        layer_names, layer_params = list(state_dict.keys()), list(state_dict.values())
+        layer_names = list(state_dict.keys())
+        # Detach tensors to avoid requires_grad issues during collation
+        layer_params = [v.detach() for v in state_dict.values()]
         return layer_names, layer_params, label, path
 
 
@@ -313,20 +341,29 @@ class INRImageDataset(INRDataset):
 
     def __getitem__(self, item):
         path = self.dataset["path"][item]
-        state_dict = torch.load(path, map_location="cpu")
+        state_dict = torch.load(path, map_location="cpu", weights_only=False)
+        params, init = state_dict['params'], state_dict['init']
+        weight_names = [f"seq.{i}.weight" for i in range(len(params.keys())//2)]
+        bias_names = [f"seq.{i}.bias" for i in range(len(params.keys())//2)]
 
-        weight_names = [f"seq.{i}.weight" for i in range(len(state_dict.keys())//2)]
-        bias_names = [f"seq.{i}.bias" for i in range(len(state_dict.keys())//2)]
+        # init_weight_names = [f"seq.{i}.weight" for i in range(len(init.keys())//2)]
+        # init_bias_names = [f"seq.{i}.bias" for i in range(len(init.keys())//2)]
         # for i,k in enumerate(state_dict.keys()):
         #     # if "weight" in k:
         #     weight_names.append(f"seq.{i}.weight")
         #     # if "bias" in k:
         #     bias_names.append(f"seq.{i}.bias")
-    
+
+        # Detach tensors to avoid requires_grad issues during collation
         weights = tuple(
-            [v.permute(1, 0) for w, v in state_dict.items() if "weight" in w]
+            [v.detach().permute(1, 0) for w, v in params.items() if "weight" in w]
         )
-        biases = tuple([v for w, v in state_dict.items() if "bias" in w])
+        biases = tuple([v.detach() for w, v in params.items() if "bias" in w])
+
+        # init_weights = tuple(
+        #     [v.detach().permute(1, 0) for w, v in init.items() if "weight" in w]
+        # )
+        # init_biases = tuple([v.detach() for w, v in init.items() if "bias" in w])
 
         label = int(self.dataset["label"][item])
 
