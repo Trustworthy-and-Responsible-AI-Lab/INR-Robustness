@@ -172,7 +172,8 @@ class PathConfig:
         dataset: str,
         inr_config: Optional[Any] = None,
         latent_dim: Optional[int] = None,
-        # extra_aug: Optional[int] = None,
+        at_type: Optional[str] = None,
+        extra_aug: Optional[int] = None,
     ) -> str:
 
         base_dir = os.path.join(self.base_path, "assets", "basemodels", model, dataset)
@@ -184,6 +185,9 @@ class PathConfig:
 
         if latent_dim is not None and latent_dim != 256:
             base_dir = os.path.join(base_dir, f"latent_dim_{latent_dim}")
+
+        if at_type is not None:
+            base_dir = os.path.join(base_dir, f"at_{at_type}")
 
         return base_dir
 

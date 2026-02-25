@@ -104,7 +104,8 @@ class ExperimentConfig:
 
 class ExperimentSuite:
 
-    def __init__(self, suite_config_path: str, output_dir: str, wandb_enabled: bool = False):
+    def __init__(self, suite_config_path: str, output_dir: str, wandb_enabled: bool = False,
+                 base_path_override: Optional[str] = None):
         self.suite_config_path = suite_config_path
         self.output_dir = output_dir
 
@@ -112,9 +113,9 @@ class ExperimentSuite:
         self.config = load_config(suite_config_path)
         self.suite_name = self.config.get("suite_name", "unnamed_suite")
 
-        # Setup paths
+        # Setup paths: CLI override takes precedence over YAML defaults
         defaults = self.config.get("defaults", {})
-        self.base_path = defaults.get("base_path", ".")
+        self.base_path = base_path_override if base_path_override is not None else defaults.get("base_path", ".")
 
         # Initialize centralized path configuration
         self.path_config = PathConfig(base_path=self.base_path)
@@ -603,7 +604,9 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Print plan without executing")
     parser.add_argument("--status", action="store_true", help="Show suite status")
     parser.add_argument("--wandb", action="store_true", help="Enable wandb logging for experiment tracking")
-    parser.add_argument("--config_base_path", type=str, default="/workspace/INR-Robustness/src", help="Path to suite YAML config")
+    parser.add_argument("--config_base_path", type=str,
+                        default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        help="Base path to the src/ directory")
 
     args = parser.parse_args()
     if args.exp is None:
@@ -613,7 +616,11 @@ def main():
         config_path = f"{args.config_base_path}/experiments/configs/suites/exp{args.exp}/exp{args.exp}_{args.name}.yaml"
         output_dir = f"{args.config_base_path}/exp_results/exp{args.exp}"
 
-    suite = ExperimentSuite(config_path, output_dir, wandb_enabled=args.wandb)
+    # Derive project root from config_base_path (src/ → parent dir)
+    base_path_override = os.path.dirname(args.config_base_path)
+
+    suite = ExperimentSuite(config_path, output_dir, wandb_enabled=args.wandb,
+                            base_path_override=base_path_override)
     suite.run_suite()
 
 

@@ -174,9 +174,6 @@ def run_image_gaussian_attack(ctx, **kwargs: Any) -> Dict[str, Any]:
         device=ctx.device, testloader=testloader, return_wrapped=True, **kwargs,
     )
 
-    #TODO
-    denoiser = ctx.get_diffusion_denoiser()
-
     sidelen = 32 if ctx.dataset_name == "cifar" else 28
     c_out = 3 if ctx.dataset_name == "cifar" else 1
 
@@ -223,10 +220,10 @@ def run_image_gaussian_attack(ctx, **kwargs: Any) -> Dict[str, Any]:
         clean_pred = victim(wsfeat).argmax(dim=1)
         clean_correct += (clean_pred == label).sum().item()
 
-        # build inr from perturbed image 
+        # build inr from perturbed image
         wts_and_bs_adv, _ = builder.build_wts_and_bs_from_img(img_adv, WeightSpaceFeatures(*init_params))
         wsfeat_adv = WeightSpaceFeatures(*wts_and_bs_adv).to(ctx.device)
-        adv_pred = victim(wsfeat).argmax(dim=1)
+        adv_pred = victim(wsfeat_adv).argmax(dim=1)
         adv_correct += (adv_pred == label).sum().item()
 
         total += label.numel()
@@ -263,8 +260,6 @@ def run_image_transfer_attack(ctx, **kwargs: Any) -> Dict[str, Any]:
                                  embedding_path=embedding_path)
 
     victim = kwargs['victim_wrapped']
-    #TODO
-    denoiser = ctx.get_diffusion_denoiser()
     builder = kwargs["builder"]
     
     transfernet = ResNet18(in_c=3 if ctx.dataset_name == "cifar" else 1).to(ctx.device)
@@ -301,7 +296,7 @@ def run_image_transfer_attack(ctx, **kwargs: Any) -> Dict[str, Any]:
             print("projection check:", report)
 
         wts_and_bs, state_dicts = builder.build_wts_and_bs_from_img(img, WeightSpaceFeatures(*init_params))
-        wsfeat = WeightSpaceFeatures(*params).to(ctx.device)
+        wsfeat = WeightSpaceFeatures(*wts_and_bs).to(ctx.device)
         clean_pred = victim(wsfeat).argmax(dim=1)
         clean_correct += (clean_pred == label).sum().item()
 
@@ -366,10 +361,13 @@ def run_inr_perturbation_attack(
     inr_loader = ctx._build_original_and_inr_loader()
 
     # 2) Load victim model(s)
+    # path_config is forwarded via **kwargs (added by Attacks.run())
     victim = load_victim_model(
-        ctx.victim_model, ctx.dataset_name, inr_loader,
-        ctx.path_config, ctx.inr_config,
-        at_type=ctx._get_at_type() if hasattr(ctx, '_get_at_type') else None,
+        victim_model=ctx.victim_model,
+        dataset_name=ctx.dataset_name,
+        inr_config=ctx.inr_config,
+        device=ctx.device,
+        testloader=inr_loader,
         **kwargs,
     )
 
@@ -538,7 +536,7 @@ def run_inr_pgd_attack(
         )
 
     # Build loader over siren params + original images/labels
-    # inr_loader = ctx._build_original_and_inr_loader(batch_size=kwargs.get("batch_size", 256))
+    inr_loader = ctx._build_original_and_inr_loader(batch_size=kwargs.get("batch_size", 256))
 
     # Load victim model(s) using INR-based batch
     victim = load_victim_model(
@@ -683,7 +681,7 @@ def run_embedding_pgd_attack(
 
     # Build loader over siren params, original images, embeddings and labels
     siren_path = ctx.get_siren_path()
-    siren_prefix = ctx.path_config.get_prefix_from_inr_config(ctx.inr_config)
+    siren_prefix = ctx.inr_config.prefix
 
     # Get embedding path based on victim model
     if ctx.victim_model == "nft":
@@ -691,14 +689,14 @@ def run_embedding_pgd_attack(
         embedding_path = os.path.join(
             ctx.path_config.get_basemodel_dir(
                 model="nft", dataset=ctx.dataset_name,
-                inr_config=ctx.inr_config, latent_dim=latent_dim, at_type='embedding'
+                inr_config=ctx.inr_config, latent_dim=latent_dim,
             ),
             "inr2array",
             "embeddings.pt",
         )
     elif ctx.victim_model == "inr2vec":
-        embedding_path = ctx.path_config.get_inr2vec_embeddings_path(
-            ctx.dataset_name, ctx.inr_config
+        embedding_path = ctx.path_config.get_embedding_path(
+            "inr2vec", ctx.dataset_name, ctx.inr_config
         )
     else:
         raise ValueError(f"Unsupported victim_model: {ctx.victim_model}")
@@ -716,10 +714,13 @@ def run_embedding_pgd_attack(
     emb_loader = DataLoader(dset, batch_size=64, shuffle=False, num_workers=8, drop_last=False)
 
     # Load victim model (nfnet/encoder + classifier)
+    # path_config is forwarded via **kwargs (added by Attacks.run())
     victim = load_victim_model(
-        ctx.victim_model, ctx.dataset_name, emb_loader,
-        ctx.path_config, ctx.inr_config,
-        at_type=ctx._get_at_type() if hasattr(ctx, '_get_at_type') else None,
+        victim_model=ctx.victim_model,
+        dataset_name=ctx.dataset_name,
+        inr_config=ctx.inr_config,
+        device=ctx.device,
+        testloader=emb_loader,
         **kwargs,
     )
     clf: nn.Module = victim["clf"]
