@@ -1,16 +1,14 @@
 .vscode
+.claude
 
 __pycache__/
 logs/
 wandb/
-basemodels_copy/
 plots/
 scripts/
 exp_results/
-docs/
-example_configs/
-archived/
 siren/
+assets/
 
 *.log
 *.csv

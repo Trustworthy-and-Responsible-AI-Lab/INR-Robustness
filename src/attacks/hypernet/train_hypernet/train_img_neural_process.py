@@ -1,37 +1,33 @@
 import os
+import configargparse
+from typing import Optional
+from functools import partial
+from torch.utils.data import DataLoader
+
+from .loss_functions import *
 from .dataio import *
 from .meta_modules import *
 from .utils import *
 from .training import *
-from .loss_functions import *
-
-from torch.utils.data import DataLoader
-import configargparse
-from functools import partial
-
-def main(dataset_name,
-         conv_encoder=True,
-         batch_size=256,
-         lr=5e-5,
-         num_epochs=401,
-         kl_weight=1e-1,
-         fw_weight=1e2,
-         train_sparsity_range=[1024, 1024],
-         epochs_til_ckpt=10,
-         steps_til_summary=1000,
-         base_path=None,
+from attacks.hypernet.hypernet_attack import SurrogateClassifier
+from utils.wandb_manager import WandbManager
+def main(
+     #     batch_size=256,
+     #     lr=5e-5,
+     #     num_epochs=401,
+     #     kl_weight=1e-1,
+     #     fw_weight=1e2,
+     #     epochs_til_ckpt=10,
+     #     steps_til_summary=1000,
+     #     base_path=None,
+         dataset_name,
+         *,
+         wandb_manager: Optional[WandbManager] = None,
+         device='cuda',
          **kwargs,
      ):
-
-     inr_hidden_layers = kwargs.pop("inr_hidden_layers", 1)
-     inr_hidden_features = kwargs.pop("inr_hidden_features", 32)
-     # inr_first_omega_0 = kwargs.pop("inr_first_omega_0", 30.0)
      exp_ckpt_path = kwargs.get('exp_ckpt_path', None)
-     # data_path = kwargs.get('data_root_dir', None)
-
-     # assert opt.dataset == 'celeba_32x32'
-     gmode = 'conv_cnp'  # if conv_encoder else 'cnp'
-     data_path = os.path.join(base_path, "raw")
+     data_path = kwargs['path_config'].data_path
      coord_dataset = GeneralImages(split='train', dataname=dataset_name, data_path=data_path, downsampled=True)
      # generalization_dataset = ImageGeneralizationWrapper(coord_dataset,
      #                                                        train_sparsity_range=train_sparsity_range,
@@ -39,42 +35,41 @@ def main(dataset_name,
      image_resolution = coord_dataset.sidelength
      img_channels = coord_dataset.img_channels
 
-     dataloader = DataLoader(coord_dataset, shuffle=True, batch_size=batch_size, pin_memory=True, num_workers=0)
-     # if opt.conv_encoder:
+     dataloader = DataLoader(coord_dataset, shuffle=True, batch_size=kwargs.get('batch_size', 256), pin_memory=True, num_workers=2)
      model = ConvolutionalNeuralProcessImplicit2DHypernet(in_features=img_channels, # coord
                                                           out_features=img_channels,
                                                           image_resolution=image_resolution,
-                                                          hidden_features=inr_hidden_features,
-                                                          num_hidden_layers=inr_hidden_layers
+                                                          hidden_features=kwargs['inr_config'].width,
+                                                          num_hidden_layers=kwargs['inr_config'].depth
                                                           )
      model.cuda()
      print(f"model params: {sum([p.numel() for p in model.parameters()]) / 1000000} M  ")
 
-     if os.path.exists(os.path.join(exp_ckpt_path, "model_final.pth")):
-          state_dict = torch.load(os.path.join(exp_ckpt_path, "model_final.pth"), weights_only=False)
+     if os.path.exists(os.path.join(exp_ckpt_path, "final.pth")):
+          state_dict = torch.load(os.path.join(exp_ckpt_path, "final.pth"), weights_only=False)
           model.load_state_dict(state_dict)
-          print(f"Loaded model from {os.path.join(exp_ckpt_path, 'model_final.pth')}")
+          print(f"Loaded model from {os.path.join(exp_ckpt_path, 'final.pth')}")
           model.eval()
           return model
      else:
-          print(f"No model found at {os.path.join(exp_ckpt_path, 'model_final.pth')}, thus training from scratch")
+          print(f"No model found at {os.path.join(exp_ckpt_path, 'final.pth')}, thus training from scratch")
           
-     # Define the loss
-     loss_fn = partial(image_hypernetwork_loss, None, kl_weight, fw_weight)
+     loss_fn = partial(image_hypernetwork_loss, None, kwargs['kl_weight'], kwargs['fw_weight'])
      summary_fn = partial(write_image_summary_small, image_resolution, None)
-
-     root_path = exp_ckpt_path
 
      model = train(model=model, 
                     train_dataloader=dataloader, 
-                    epochs=num_epochs, 
-                    lr=lr,
-                    steps_til_summary=steps_til_summary, 
-                    epochs_til_checkpoint=epochs_til_ckpt,
-                    model_dir=root_path, 
+                    epochs=kwargs['epochs'], 
+                    lr=kwargs['lr'],
+                    steps_til_summary=kwargs.get('steps_til_summary', 1000), 
+                    epochs_til_checkpoint=kwargs.get('epochs_til_ckpt', 10),
+                    model_dir=exp_ckpt_path, 
                     loss_fn=loss_fn, 
                     summary_fn=summary_fn, 
                     clip_grad=True)
+     
+     model = SurrogateClassifier(model, kwargs['victim_wrapped']).to(device)
+
      return model
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 from math import e
 import os
 import math
-import hydra
+# import hydra
 import torch
 from torch import nn
 from tqdm import tqdm
@@ -22,10 +22,10 @@ from attacks.torchattacks.attacks.pgdl2 import PGDL2
 
 from .train_hypernet.meta_modules import ConvolutionalNeuralProcessImplicit2DHypernet
 from basemodels.utils.nfn.nfn.common import network_spec_from_wsfeat, WeightSpaceFeatures, state_dict_to_tensors
-from basemodels.nft import TransformerClassifier
-from basemodels.utils.nfn.data_utils import SirenOriginalAndEmbeddingDataset
-from basemodels.inr2array import AutoEncoder
-from ..gaussian_perturb.make_gaussian_perturbed_samples import assert_within_eps
+# from basemodels.nft import TransformerClassifier
+# from basemodels.utils.nfn.data_utils import SirenOriginalAndEmbeddingDataset
+# from basemodels.inr2array import AutoEncoder
+# from ..gaussian_perturb.make_gaussian_perturbed_samples import assert_within_eps
 
 class MLP(nn.Module):
     def __init__(self, in_features, out_features, hidden_features=512, hidden_layers=3):
@@ -56,42 +56,23 @@ def convert_to_state_dicts(hypo_params):
 
 class SurrogateClassifier(nn.Module):
     """Image -> Embedding surrogate -> Classifier (logits)."""
-    def __init__(self, surrogate: nn.Module, classifier: nn.Module, nfnet: nn.Module=None, emb_shape=(16, 256)):
+    def __init__(self, surrogate: nn.Module, victim_wrapped: nn.Module):
         super().__init__()
         self.surrogate = surrogate
-        self.nfnet = nfnet if nfnet is not None else None
-        self.classifier = classifier 
-        self.emb_shape = emb_shape
+        self.victim_wrapped = victim_wrapped
 
-    def forward(self, x, return_wts_and_bs=False):
-        b = x.shape[0]
-        # x = x.permute(0, 2, 3, 1)
-        # emb = self.surrogate.encoder(x)
-        # inr = self.surrogate.hyper_net(emb)
-        # inr, _ = self.surrogate.get_hypo_net_weights({'img_sparse': x}, eval=True)
+    def forward(self, x, return_wsfeats=False):
         inr, _ = self.surrogate.get_hypo_net_weights({'img_sparse': x}, eval=True)
         hypo_params_state_dicts = convert_to_state_dicts(inr)
         wts_and_bs = [state_dict_to_tensors(sd) for sd in hypo_params_state_dicts]
         wts_and_bs = default_collate(wts_and_bs)
-        wts_and_bs = WeightSpaceFeatures(*wts_and_bs).to(x.device)
-        # weights_list_per_sample, biases_list_per_sample = [], []
-        # for sd in hypo_params_state_dicts:
-        #     ws, bs = state_dict_to_tensors(sd)
-        #     weights_list_per_sample.append(ws)
-        #     biases_list_per_sample.append(bs)
-        # weights_per_layer = list(zip(*weights_list_per_sample))
-        # biases_per_layer  = list(zip(*biases_list_per_sample))
-        # weights_batched = [torch.stack(tensors, dim=0).to(x.device) for tensors in weights_per_layer]
-        # biases_batched  = [torch.stack(tensors, dim=0).to(x.device) for tensors in biases_per_layer]
-        # wts_and_bs = WeightSpaceFeatures(tuple(weights_batched), tuple(biases_batched))
-        if self.nfnet is not None: # NFT
-            embedding = self.nfnet.encode(wts_and_bs)
-        else: # NFN 
-            embedding = wts_and_bs
-        if return_wts_and_bs:
-            return self.classifier(embedding), wts_and_bs
+        wsfeats = WeightSpaceFeatures(*wts_and_bs).to(x.device)
+
+        logits = self.victim_wrapped(wsfeats)
+        if return_wsfeats:
+            return logits, wsfeats
         else:
-            return self.classifier(embedding)
+            return logits
 
 def main(surrogate=None,
          surrogate_ckpt=None,

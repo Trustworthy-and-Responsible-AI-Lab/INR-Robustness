@@ -88,7 +88,7 @@ class WeightSpaceFeatures(collections.abc.Sequence):
         return cls(weights, biases)
 
 
-def state_dict_to_tensors(state_dict):
+def state_dict_to_tensors(state_dict) -> Tuple[List, List]:
     """Converts a state dict into two lists of equal length:
     1. list of weight tensors
     2. list of biases, or None if no bias
@@ -98,6 +98,7 @@ def state_dict_to_tensors(state_dict):
     keys = list(state_dict.keys())
     i = 0
     while i < len(keys):
+        # Detach tensors to avoid requires_grad issues during collation
         weights.append(state_dict[keys[i]][None])
         i += 1
         assert keys[i].endswith("bias")
@@ -147,9 +148,20 @@ def network_spec_from_wsfeat(wsfeat: WeightSpaceFeatures, set_all_dims=False) ->
     return NetworkSpec(weight_specs, bias_specs)
 
 
-def params_to_func_params(params: WeightSpaceFeatures):
-    """Convert our WeightSpaceFeatures object to a tuple of parameters for the functional model."""
+def params_to_func_params(params: WeightSpaceFeatures, encoder_B=None):
+    """Convert our WeightSpaceFeatures object to a tuple of parameters for the functional model.
+
+    Args:
+        params: WeightSpaceFeatures containing weight-bias pairs
+        encoder_B: Optional encoder.B tensor for FFN. If provided, it's prepended to the output
+                   since FFN's make_functional expects [B, w0, b0, w1, b1, ...]
+    """
     out_params = []
+
+    # For FFN, encoder.B comes first
+    if encoder_B is not None:
+        out_params.append(encoder_B)
+
     for weight, bias in params:
         if weight.shape[1] == 1:
             weight, bias = weight.squeeze(1), bias.squeeze(1)

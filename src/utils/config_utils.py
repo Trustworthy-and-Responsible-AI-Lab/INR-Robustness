@@ -10,18 +10,17 @@ import yaml
 from copy import deepcopy
 from typing import Any, Dict, Optional, Union
 
+import copy
+from typing import Optional, Dict, Any, Union
 
 class DictConfig:
     """
     A configuration object that allows both dict-style and attribute-style access.
-    Supports nested configs and variable interpolation.
+    Supports nested configs (including lists of dicts) and variable interpolation.
 
     Example:
-        cfg = DictConfig({'a': 1, 'b': {'c': 2}})
-        print(cfg.a)      # 1
-        print(cfg['a'])   # 1
-        print(cfg.b.c)    # 2
-        cfg.d = 3         # Add new key
+        cfg = DictConfig({'a': 1, 'b': [{'c': 2}]})
+        print(cfg.b[0].c) # 2
     """
 
     def __init__(self, data: Optional[Dict] = None):
@@ -30,6 +29,22 @@ class DictConfig:
         object.__setattr__(self, '_data', {})
         for key, value in data.items():
             self[key] = value
+
+    def _parse_value(self, value: Any) -> Any:
+        """딕셔너리나 리스트 내부의 값을 재귀적으로 파싱하여 DictConfig로 변환합니다."""
+        if isinstance(value, dict) and not isinstance(value, DictConfig):
+            return DictConfig(value)
+        elif isinstance(value, list):
+            return [self._parse_value(item) for item in value]
+        return value
+
+    def _to_dict_value(self, value: Any) -> Any:
+        """DictConfig나 리스트 안의 DictConfig를 일반 딕셔너리로 되돌립니다."""
+        if isinstance(value, DictConfig):
+            return value.to_dict()
+        elif isinstance(value, list):
+            return [self._to_dict_value(item) for item in value]
+        return value
 
     def __getattr__(self, key: str) -> Any:
         try:
@@ -44,9 +59,7 @@ class DictConfig:
         return self._data[key]
 
     def __setitem__(self, key: str, value: Any) -> None:
-        if isinstance(value, dict) and not isinstance(value, DictConfig):
-            value = DictConfig(value)
-        self._data[key] = value
+        self._data[key] = self._parse_value(value)
 
     def __contains__(self, key: str) -> bool:
         return key in self._data
@@ -83,19 +96,15 @@ class DictConfig:
             self[key] = value
 
     def to_dict(self) -> Dict:
-        """Convert to plain dict (recursive)."""
+        """Convert to plain dict (recursive, including lists)."""
         result = {}
         for key, value in self._data.items():
-            if isinstance(value, DictConfig):
-                result[key] = value.to_dict()
-            else:
-                result[key] = value
+            result[key] = self._to_dict_value(value)
         return result
 
     def copy(self) -> 'DictConfig':
         """Create a deep copy."""
-        return DictConfig(deepcopy(self.to_dict()))
-
+        return DictConfig(copy.deepcopy(self.to_dict()))
 
 def _resolve_interpolation(value: str, config: Dict) -> str:
     """

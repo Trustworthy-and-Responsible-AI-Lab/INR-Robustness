@@ -15,13 +15,13 @@ defaults:
 models:
   # - nft
   # - nfn
-  - scalegmn
+  - inr2vec
   # - dws
 
 datasets:
   - mnist
   - fashion
-  # - cifar
+  - cifar
 
 # Default INR config
 inr_config:
@@ -35,28 +35,21 @@ inr_config:
 attacks:
 
   # INR-space PGD with image-constrained optimization
-  # - attack_space: inr
-  #   attack_type: i2i-naive
-  #   params:
-  #     eps: null # defualt 
-  #     steps: 20
-  #     proj_mode: icop  # Image-constrained optimization projection
-
-  # INR-space PGD with image-constrained optimization
   - attack_space: inr
-    attack_type: i2i-fd
+    attack_type: i2i-naive
     params:
       eps: null # defualt 
       steps: 20
       proj_mode: icop  # Image-constrained optimization projection
 
-  # INR-space PGD with image-constrained optimization
+  # # INR-space PGD with image-constrained optimization
   # - attack_space: inr
-  #   attack_type: iei-hypernet
+  #   attack_type: i2i-fd
   #   params:
-  #     eps: None # defualt 
+  #     eps: null # defualt 
   #     steps: 20
   #     proj_mode: icop  # Image-constrained optimization projection
+
 
   # Embedding-space PGD (NFT only)
   # Note: This attack is only applicable to NFT

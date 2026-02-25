@@ -1,21 +1,19 @@
-from typing import Optional
-import torch
-import yaml
-import torch.nn.functional as F
 import os
+import yaml
+import torch
+import wandb
 import random
-from tqdm import tqdm, trange
-from torch.utils import data
 import torch_geometric
+import torch.nn.functional as F
+from typing import Optional
+
 from basemodels.utils.scalegmn.data import dataset
 from basemodels.utils.scalegmn.scalegmn.models import ScaleGMN
 from basemodels.utils.scalegmn.utils.loss import select_criterion
 from basemodels.utils.scalegmn.utils.optim import setup_optimization
-from basemodels.utils.scalegmn.utils.helpers import overwrite_conf, count_parameters, set_seed, mask_input, mask_hidden, count_named_parameters
+from basemodels.utils.scalegmn.utils.helpers import count_parameters, set_seed, mask_input, mask_hidden
 from basemodels.utils.scalegmn.utils.setup_arg_parser import setup_arg_parser
-import wandb
 from utils.wandb_manager import WandbManager
-# os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":16:8"
 
 
 def main(conf, wandb_manager: Optional[WandbManager] = None):
@@ -68,32 +66,18 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
     train_set = dataset(conf['data'],
                         split='train',
                         # debug=conf["debug"],
+                        prefix="random_init",
                         direction=conf['scalegmn_args']['direction'],
                         equiv_on_hidden=equiv_on_hidden,
                         get_first_layer_mask=get_first_layer_mask)
     conf['scalegmn_args']["layer_layout"] = train_set.get_layer_layout()
-
-    # augment train set for the Augmented CIFAR-10 experiment
-    if extra_aug > 0 and conf['data']['dataset'] == 'cifar_inr':
-        aug_dsets = []
-        for i in range(extra_aug):
-            aug_dsets.append(dataset(conf['data'],
-                                     split='train',
-                                    #  debug=conf["debug"],
-                                     prefix=f"randinit_smaller_aug{i}",
-                                     direction=conf['scalegmn_args']['direction'],
-                                     equiv_on_hidden=equiv_on_hidden,
-                                     get_first_layer_mask=get_first_layer_mask
-                                     )
-                                    )
-        train_set = data.ConcatDataset([train_set] + aug_dsets)
-        print(f"Augmented training set with {len(train_set)} examples.")
 
     val_set = dataset(conf['data'],
                       split='val',
                     #   debug=conf["debug"],
                       # node_pos_embed=conf['scalegmn_args']['graph_constructor']['node_pos_embed'],
                       # edge_pos_embed=conf['scalegmn_args']['graph_constructor']['edge_pos_embed'],
+                    prefix="random_init",
                       direction=conf['scalegmn_args']['direction'],
                       equiv_on_hidden=equiv_on_hidden,
                       get_first_layer_mask=get_first_layer_mask)
@@ -103,6 +87,7 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
                         # debug=conf["debug"],
                       # node_pos_embed=conf['scalegmn_args']['graph_constructor']['node_pos_embed'],
                       # edge_pos_embed=conf['scalegmn_args']['graph_constructor']['edge_pos_embed'],
+                    prefix="random_init",
                       direction=conf['scalegmn_args']['direction'],
                         equiv_on_hidden=equiv_on_hidden,
                         get_first_layer_mask=get_first_layer_mask)
@@ -111,6 +96,7 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
     print(f'Len val set: {len(val_set)}')
     print(f'Len test set: {len(test_set)}')
 
+    print(f'batch size: {conf["batch_size"]}')
     train_loader = torch_geometric.loader.DataLoader(
         dataset=train_set,
         batch_size=conf["batch_size"],
@@ -172,7 +158,7 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
         net.train()
         curr_loss = 0
         len_dataloader = len(train_loader)
-        for i, batch in enumerate(tqdm(train_loader)):
+        for i, batch in enumerate(train_loader):
             step = epoch * len_dataloader + i
             batch = batch.to(device)
 
@@ -264,7 +250,7 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
                 )
 
             wandb_manager.log(log)
-
+            print(f"Validation Loss: {val_loss:.4f}, Validation Acc: {val_acc:.4f}, Test Loss: {test_loss:.4f}, Test Acc: {test_acc:.4f}")
             net.train()
 
             last_val_accs.append(val_acc)
@@ -334,9 +320,9 @@ def train_on_steps(net, train_loader, val_loader, test_loader, optimizer, schedu
     best_test_results, best_val_results = None, None
 
     train_iter = cycle(train_loader)
-    outer_pbar = trange(0, train_conf['train_args']['max_steps'], position=0)
+    max_steps = train_conf['train_args']['max_steps']
 
-    for step in outer_pbar:
+    for step in range(max_steps):
 
         if step > 0 and step % 3000 == 0 or step == train_conf['train_args']['max_steps'] - 1:
             val_loss_dict = evaluate(net, val_loader, device=device)

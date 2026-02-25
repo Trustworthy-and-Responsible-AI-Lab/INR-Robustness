@@ -10,8 +10,8 @@ def setup_optimization(parameters, optimizer_name, optimizer_args, scheduler_arg
         print("Instantiating ReduceLROnPlateau scheduler.")
         scheduler = [torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode=scheduler_args['scheduler_mode'],
                                                                 factor=float(scheduler_args['decay_rate']),
-                                                                patience=scheduler_args['patience'],
-                                                                verbose=True), scheduler_args['scheduler']]
+                                                                patience=scheduler_args['patience']
+                                                                ), scheduler_args['scheduler']]
     elif scheduler_args['scheduler'] == 'StepLR':
         scheduler = [torch.optim.lr_scheduler.StepLR(optimizer, float(scheduler_args['decay_steps']), gamma=float(scheduler_args['decay_rate'])),
                      scheduler_args['scheduler']]
@@ -27,9 +27,9 @@ def setup_optimization(parameters, optimizer_name, optimizer_args, scheduler_arg
 
 
 class WarmupLRScheduler(LRScheduler):
-    def __init__(self, optimizer, warmup_steps=10000, last_epoch=-1, verbose=False):
+    def __init__(self, optimizer, warmup_steps=10000, last_epoch=-1):
         self.warmup_steps = warmup_steps
-        super().__init__(optimizer, last_epoch=last_epoch, verbose=verbose)
+        super().__init__(optimizer, last_epoch=last_epoch)
 
     def get_lr(self):
         if self._step_count < self.warmup_steps:

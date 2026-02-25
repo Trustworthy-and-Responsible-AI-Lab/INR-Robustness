@@ -4,27 +4,38 @@ Unified YAML config - no OmegaConf/Hydra dependencies
 """
 import os
 os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+import torch
+torch.multiprocessing.set_sharing_strategy('file_system')
+import wandb
+import time
+import numpy as np
+import torch.multiprocessing
+import torch.nn.functional as F
 from functools import partial
 from typing import Optional, Union, Dict
-import numpy as np
-import torch
-import torch.nn.functional as F
 from torch.utils import data
-from tqdm import tqdm, trange
-import wandb
-from PIL import Image
+from datetime import timedelta
 
-from basemodels.utils.common_utils import BatchedINRBuilder
-from utils.wandb_manager import WandbManager
-from utils.config_utils import DictConfig, config_to_dict
+from attacks.utils import BatchedINRBuilder
 from basemodels.utils.nfn.train_utils import set_seed
 from basemodels.utils.nfn.data_utils import SirenDataset
 from basemodels.utils.nfn.nfn.common import network_spec_from_wsfeat, WeightSpaceFeatures
 from basemodels.utils.nfn.data_utils import compute_mean_std, cycle
 from basemodels.utils.nfn.models import InvariantNFN
+from utils.wandb_manager import WandbManager
+from utils.config_utils import DictConfig, config_to_dict
 
-import torch.multiprocessing
-torch.multiprocessing.set_sharing_strategy('file_system')
+
+class SimpleTimer:
+    def __init__(self, total_steps):
+        self.total = total_steps
+        self.start = time.time()
+
+    def get_eta(self, current_step):
+        elapsed = time.time() - self.start
+        speed = current_step / elapsed if elapsed > 0 else 0
+        eta = (self.total - current_step) / speed if speed > 0 else 0
+        return str(timedelta(seconds=int(eta)))
 
 
 def _get_cfg_value(cfg, key, default=None):
@@ -40,19 +51,19 @@ def _get_cfg_value(cfg, key, default=None):
 def evaluate(nfnet, loader):
     orig_state = nfnet.training
     nfnet.eval()
-    pbar = tqdm(loader, position=1, leave=False)
+    # pbar = tqdm(loader, position=1, leave=False)
     labels, preds = [], []
     val_losses = []
-    for wts_and_bs, label in pbar:
+    for wts_and_bs, _, label in loader:
         params = WeightSpaceFeatures(*wts_and_bs).to("cuda")
         with torch.no_grad():
             pred = nfnet(params)
         loss = F.cross_entropy(pred, label.cuda())
-        pbar.set_description(f"val loss={loss.item():.3f}")
+        # pbar.set_description(f"val loss={loss.item():.3f}")
         preds.append(torch.argmax(pred, -1).cpu().numpy())
         labels.append(label.numpy())
         val_losses.append(loss.item())
-    pbar.close()
+    # pbar.close()
     val_acc = (np.concatenate(preds) == np.concatenate(labels)).mean().item()
     nfnet.train(orig_state)
     return val_acc, np.mean(val_losses)
@@ -125,35 +136,41 @@ def main(cfg: Union[Dict, DictConfig],
     # Create datasets directly (no hydra.utils.instantiate)
     dset_cfg = cfg.dset if hasattr(cfg, 'dset') else cfg.get('dset', {})
     siren_path = dset_cfg.get('siren_path') or dset_cfg.get('data_path')
-    prefix = dset_cfg.get('prefix', 'randinit_smaller')
+    siren_prefix = dset_cfg.get('prefix', 'init_pool')
     split_points = dset_cfg.get('split_points', [45000, 50000])
-
-    trainset = SirenDataset(
-        siren_path=siren_path,
-        prefix=prefix,
-        split_points=split_points,
-        split="train"
-    )
-    valset = SirenDataset(
-        siren_path=siren_path,
-        prefix=prefix,
-        split_points=split_points,
-        split="val"
-    )
-    print(f"Train set and val set with {len(trainset)} and {len(valset)} examples.")
+    inr_type = dset_cfg.get('inr_type', 'siren')
 
     extra_aug = _get_cfg_value(cfg, 'extra_aug', 0)
-    if extra_aug > 0:
-        aug_dsets = []
-        for i in range(extra_aug):
-            aug_dsets.append(SirenDataset(
-                siren_path=siren_path,
-                prefix=prefix + f"_aug{i}",
-                split_points=split_points,
-                split="train"
-            ))
-        trainset = data.ConcatDataset([trainset] + aug_dsets)
-        print(f"Augmented training set with {len(trainset)} examples.")
+    trainset = SirenDataset(
+        siren_path=siren_path,
+        siren_prefix=siren_prefix,
+        split_points=split_points,
+        split="train",
+        inr_type=inr_type,
+        extra_aug=extra_aug
+    )
+
+    valset = SirenDataset(
+        siren_path=siren_path,
+        siren_prefix=siren_prefix,
+        split_points=split_points,
+        split="val",
+        inr_type=inr_type,
+    )
+
+    print(f"Train set and val set with {len(trainset)} and {len(valset)} examples.")
+    # if extra_aug > 0:
+    #     aug_dsets = []
+    #     for i in range(extra_aug):
+    #         aug_dsets.append(SirenDataset(
+    #             siren_path=siren_path,
+    #             siren_prefix=siren_prefix + f"_aug{i}",
+    #             split_points=split_points,
+    #             split="train",
+    #             inr_type=inr_type,
+    #         ))
+    #     trainset = data.ConcatDataset([trainset] + aug_dsets)
+    #     print(f"Augmented training set with {len(trainset)} examples.")
 
     batch_size = _get_cfg_value(cfg, 'batch_size', 32)
     trainloader = data.DataLoader(trainset, batch_size=batch_size, shuffle=True, num_workers=8, drop_last=True)
@@ -219,15 +236,16 @@ def main(cfg: Union[Dict, DictConfig],
     )
     print(f"Total params in NFN: {sum(p.numel() for p in nfnet.parameters()) / 1000000}M.")
 
+    inr_type = _get_cfg_value(cfg, 'inr_type', 'siren')
     builder = BatchedINRBuilder(
-        batch_size,
         sidelen=32 if cfg.data_name == "cifar" else 28,
         hidden_features=cfg.hidden_features,
-        hidden_layers=cfg.hidden_layers,    
+        hidden_layers=cfg.hidden_layers,
         c_out=3 if cfg.data_name == "cifar" else 1,
         first_omega_0=cfg.first_omega_0,
         hidden_omega_0=cfg.hidden_omega_0,
-        device="cuda"
+        device="cuda",
+        inr_type=inr_type,
     )
 
     if nfnet.normalize:
@@ -265,11 +283,13 @@ def main(cfg: Union[Dict, DictConfig],
     start_time = datetime.now()
     train_iter = cycle(trainloader)
     max_steps = _get_cfg_value(cfg, 'max_steps', 200000)
-    outer_pbar = trange(start_step, max_steps, position=0)
+    # outer_pbar = trange(start_step, max_steps, position=0)
+    timer = SimpleTimer(max_steps)
+
     val_acc = 0.0
 
-    for step in outer_pbar:
-        if step % 3000 == 0 or step == max_steps - 1:
+    for step in range(max_steps):
+        if step % 1000 == 0 or step == max_steps - 1:
             val_acc, val_loss = evaluate(nfnet, valloader)
             val_sample = next(iter(valloader))
             imgs = builder.build_img_from_wts_and_bs(val_sample[0])
@@ -289,19 +309,19 @@ def main(cfg: Union[Dict, DictConfig],
                 "wandb_run_id": wandb_manager.get_run_id(),
             }, ckpt_path)
 
-        wts_and_bs, label = next(train_iter)
+        wts_and_bs, _, label = next(train_iter)
         params = WeightSpaceFeatures(*wts_and_bs).to("cuda")
         loss, pred = train_step(nfnet, opt, params, label)
         if sched is not None:
             sched.step()
-        outer_pbar.set_description(f"train_loss={loss.item():.3f},val_acc={val_acc:.3f}")
-        if step % 10 == 0:
+        print(f"train_loss={loss.item():.3f},val_acc={val_acc:.3f},eta={timer.get_eta(step)}", end="\r", flush=True)
+        if step % 100 == 0:
             metrics = {"train/loss": loss.item()}
             metrics["train/acc"] = (torch.argmax(pred.detach(), -1).cpu().numpy() == label.numpy()).mean().item()
             if sched is not None:
                 metrics["train/lr"] = sched.get_last_lr()[0]
             wandb_manager.log(metrics, step=step)
-    outer_pbar.close()
+    # outer_pbar.close()
 
     # Load best and evaluate on test
     end_time = datetime.now()
@@ -310,10 +330,11 @@ def main(cfg: Union[Dict, DictConfig],
 
     nfnet.load_state_dict(torch.load(os.path.join(cfg.siren_clf_dir, "best.pt"), weights_only=False))
     testset = SirenDataset(
-        data_path=siren_path,
-        prefix=prefix,
+        siren_path=siren_path,
+        siren_prefix=siren_prefix,
         split_points=split_points,
-        split="test"
+        split="test",
+        inr_type=inr_type,
     )
     print(f"Test set with {len(testset)} examples.")
     testloader = data.DataLoader(testset, batch_size=batch_size, num_workers=8)

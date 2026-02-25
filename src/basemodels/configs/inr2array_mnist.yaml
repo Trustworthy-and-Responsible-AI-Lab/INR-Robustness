@@ -3,7 +3,7 @@
 
 data_name: mnist
 seed: 42
-bs: 64
+bs: 128
 total_steps: 200000
 warmup_steps: 10000
 decay_start: null
@@ -29,7 +29,7 @@ inr2array_model_dir: /mnt/data0/jayoung/INR-Robustness/basemodels/nft/${data_nam
 # Dataset config
 dset:
   siren_path: null  # Will be set by run_attacks.py
-  siren_prefix: randinit_smaller
+  siren_prefix: init_pool
   data_path: null   # Will be set by run_attacks.py
   split_points: [55000, 60000]
   data_type: mnist
@@ -49,7 +49,7 @@ model:
   block_type: nft
   num_blocks: 6
   spatial: true
-  compile: true
+  compile: false
   enc_scale: 3
   enc_map_size: 128
   dec_type: sitzmann

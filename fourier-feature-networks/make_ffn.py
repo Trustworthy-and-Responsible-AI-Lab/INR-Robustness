@@ -8,7 +8,6 @@ from tqdm import tqdm
 from torch.utils.data import DataLoader, ConcatDataset
 from torchvision.datasets import MNIST, FashionMNIST, CIFAR10
 from torchvision import transforms
-from matplotlib import pyplot as plt
 
 DATA_MAP = {"mnist": MNIST, "fashion": FashionMNIST, "cifar": CIFAR10}
 
@@ -23,8 +22,7 @@ parser.add_argument("--scale", type=float, default=10.0)
 parser.add_argument("--lr", type=float, default=1e-3)
 parser.add_argument("--training_steps", type=int, default=2000)
 parser.add_argument("--bs", type=int, default=64)
-parser.add_argument("--save_every", type=int, default=1000)
-parser.add_argument("--plot_samples", type=int, default=5)
+parser.add_argument("--ffn_prefix", type=str, default="ffn")
 args = parser.parse_args()
 
 device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
@@ -104,36 +102,40 @@ class BatchedFourierFeatureNetwork(nn.Module):
         return h.transpose(1, 2)
 
     def get_individual_state_dicts(self):
-        """Extract individual state dicts for each network in the batch."""
+        """Extract individual state dicts for each network in the batch.
+
+        Format matches SIREN: net.{layer_idx}.linear.weight, net.{layer_idx}.linear.bias
+        Plus encoder.B for the Fourier encoding matrix.
+        """
         state_dicts = []
         for i in range(self.batch_size):
             state_dict = {
                 'encoder.B': self.B[i].cpu(),
             }
             for j, (w, b) in enumerate(zip(self.weights, self.biases)):
-                # Map to sequential layer indices (0, 2, 4, ... for linear layers)
-                layer_idx = j * 2
-                state_dict[f'mlp.{layer_idx}.weight'] = w[i].cpu()
-                state_dict[f'mlp.{layer_idx}.bias'] = b[i, :, 0].cpu()
+                state_dict[f'net.{j}.linear.weight'] = w[i].cpu()
+                state_dict[f'net.{j}.linear.bias'] = b[i, :, 0].cpu()
             state_dicts.append(state_dict)
         return state_dicts
 
 
 def create_coordinate_grid(height, width, device):
-    """Create normalized coordinate grid in [0, 1]."""
-    y = torch.linspace(0, 1, height, device=device)
-    x = torch.linspace(0, 1, width, device=device)
+    """Create normalized coordinate grid in [0, 1).
+
+    Matches notebook: np.linspace(0, 1, N+1)[:-1]
+    """
+    y = torch.linspace(0, 1, height + 1, device=device)[:-1]
+    x = torch.linspace(0, 1, width + 1, device=device)[:-1]
     yy, xx = torch.meshgrid(y, x, indexing='ij')
     coords = torch.stack([xx, yy], dim=-1).reshape(-1, 2)
     return coords
 
 
-def train_batch_parallel(images, args, device):
+def train_batch_parallel(images, args, device, scaler):
     """
     Train multiple FFNs in parallel using batched matrix operations.
     """
     B, C, H, W = images.shape
-    num_pixels = H * W
 
     # Create coordinate grid (shared across all images)
     coords = create_coordinate_grid(H, W, device)  # (H*W, 2)
@@ -154,24 +156,27 @@ def train_batch_parallel(images, args, device):
     )
 
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+    compiled_model = torch.compile(model)
 
-    # Training loop
-    model.train()
-    for step in range(args.training_steps):
-        optimizer.zero_grad()
-        pred = model(coords)  # (B, H*W, C)
-        loss = 0.5 * torch.mean((pred - targets) ** 2)
-        loss.backward()
-        optimizer.step()
+    # Training loop with AMP
+    compiled_model.train()
+    for _ in range(args.training_steps):
+        optimizer.zero_grad(set_to_none=True)
+        with torch.amp.autocast('cuda'):
+            pred = compiled_model(coords)  # (B, H*W, C)
+            loss = 0.5 * torch.mean((pred - targets) ** 2)
+        scaler.scale(loss).backward()
+        scaler.step(optimizer)
+        scaler.update()
 
     # Compute final PSNRs
-    model.eval()
+    compiled_model.eval()
     with torch.no_grad():
-        pred = model(coords)  # (B, H*W, C)
+        pred = compiled_model(coords)  # (B, H*W, C)
         mse = torch.mean((pred - targets) ** 2, dim=(1, 2))  # (B,)
         psnrs = -10 * torch.log10(mse)
 
-    # Extract individual state dicts
+    # Extract individual state dicts (from original model, not compiled)
     state_dicts = model.get_individual_state_dicts()
 
     return state_dicts, psnrs.cpu().tolist(), pred.detach()
@@ -194,88 +199,50 @@ def main():
 
     # Setup save paths
     ffn_save_path = f"{args.ffn_path}/depth{args.hidden_layers}_width{args.hidden_features}_emb{args.embedding_size}_scale{args.scale}/{args.data_name}"
-    plot_path = f"plots/{args.hidden_layers}_{args.hidden_features}_{args.embedding_size}_{args.scale}/{args.data_name}"
-    os.makedirs(ffn_save_path, exist_ok=True)
-    os.makedirs(plot_path, exist_ok=True)
 
-    # Store all model state dicts and labels
-    all_weights = []
+    # Create label directories
+    for i in range(10):
+        label_dir = f"{ffn_save_path}/{args.ffn_prefix}_{i}s"
+        os.makedirs(label_dir, exist_ok=True)
+
+    return_path = lambda label, num: f"{ffn_save_path}/{args.ffn_prefix}_{label}s/net{num}.pth"
+
+    all_psnrs = []  # Keep only PSNRs for final stats (small)
     all_labels = []
-    all_psnrs = []
+    scaler = torch.amp.GradScaler('cuda')
 
-    sample_plots = []  # For visualization
-
-    idx = 0
-    for batch_images, batch_labels in tqdm(dataloader, desc=f"Training {args.data_name}"):
+    for b_idx, (batch_images, batch_labels) in enumerate(tqdm(dataloader, desc=f"Training {args.data_name}")):
         batch_images = batch_images.to(device)
         B = batch_images.shape[0]
 
         # Train all FFNs in this batch in parallel
-        state_dicts, psnrs, preds = train_batch_parallel(batch_images, args, device)
+        state_dicts, psnrs, _ = train_batch_parallel(batch_images, args, device, scaler)
 
-        # Store results
+        # Save each sample independently
         for i in range(B):
-            all_weights.append(state_dicts[i])
-            all_labels.append(batch_labels[i].item())
-            all_psnrs.append(psnrs[i])
+            label = batch_labels[i].item()
+            psnr = psnrs[i]
+            global_idx = b_idx * args.bs + i
 
-            # Save sample plots
-            if len(sample_plots) < args.plot_samples:
-                C, H, W = batch_images[i].shape
-                pred = preds[i].reshape(H, W, C).cpu()
-                sample_plots.append((batch_images[i].cpu(), pred, batch_labels[i].item(), psnrs[i]))
+            # Save as {prefix}_{label}s/net{global_idx}.pth
+            torch.save(state_dicts[i], return_path(label, global_idx))
+            all_psnrs.append(psnr)
+            all_labels.append(label)
 
-        idx += B
+        del state_dicts
 
-        # Clean up
-        del preds
-        torch.cuda.empty_cache()
-
-        # Periodic save
-        if idx % args.save_every < B:
-            checkpoint = {
-                'weights': all_weights,
-                'labels': all_labels,
-                'psnrs': all_psnrs,
-                'args': vars(args),
-            }
-            torch.save(checkpoint, f"{ffn_save_path}/checkpoint_{idx}.pt")
-            print(f"Saved checkpoint at {idx}, avg PSNR: {np.mean(all_psnrs):.2f} dB")
-
-    # Final save
-    checkpoint = {
-        'weights': all_weights,
+    # Save metadata
+    metadata = {
+        'total_samples': len(all_psnrs),
         'labels': all_labels,
         'psnrs': all_psnrs,
+        'avg_psnr': np.mean(all_psnrs),
+        'std_psnr': np.std(all_psnrs),
         'args': vars(args),
     }
-    torch.save(checkpoint, f"{ffn_save_path}/final.pt")
-    print(f"Training complete. Total images: {len(all_weights)}")
+    torch.save(metadata, f"{ffn_save_path}/metadata.pt")
+    print(f"Training complete. Total images: {len(all_psnrs)}")
     print(f"Average PSNR: {np.mean(all_psnrs):.2f} ± {np.std(all_psnrs):.2f} dB")
-
-    # Plot sample reconstructions
-    if sample_plots:
-        n_samples = len(sample_plots)
-        fig, axes = plt.subplots(2, n_samples, figsize=(3 * n_samples, 6))
-
-        for i, (orig, recon, label, psnr) in enumerate(sample_plots):
-            # Original
-            if orig.shape[0] == 1:
-                axes[0, i].imshow(orig.squeeze(), cmap='gray')
-                axes[1, i].imshow(recon.squeeze(), cmap='gray')
-            else:
-                axes[0, i].imshow(orig.permute(1, 2, 0))
-                axes[1, i].imshow(recon)
-
-            axes[0, i].set_title(f"Original (label={label})")
-            axes[1, i].set_title(f"Recon (PSNR={psnr:.1f})")
-            axes[0, i].axis('off')
-            axes[1, i].axis('off')
-
-        plt.tight_layout()
-        plt.savefig(f"{plot_path}/sample_reconstructions.png", dpi=150)
-        plt.close()
-        print(f"Saved sample reconstructions to {plot_path}/sample_reconstructions.png")
 
 
 if __name__ == "__main__":

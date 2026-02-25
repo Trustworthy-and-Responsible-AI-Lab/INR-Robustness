@@ -1,0 +1,74 @@
+# Experiment Suite 3: Attack Parameter Ablation
+# Study attack effectiveness w.r.t. attack parameters
+
+suite_name: exp3
+description: "Study attack effectiveness w.r.t. attack parameters"
+
+# Shared configuration
+defaults:
+  base_path: /workspace/INR-Robustness/assets
+  output_dir: /home/user/data/INR-Robustness/src/results
+
+# Use pre-trained models with default INRs
+models:
+  # - nft
+  - inr2vec
+  # - nfn
+  # - scalegmn
+  # - mwt
+  # - dws
+
+
+datasets:
+  # - mnist
+  - fashion
+  - cifar
+
+# Default INR config
+inr_config:
+  depth: 1
+  width: 32
+  scale: 30
+  augment_count: 1
+  training_steps: 5000
+  prefix: shared_init
+
+# Attack parameter sweeps
+attack_ablations:
+  # 3.1: PGD iterations (for INR-space PGD)
+  - name: pgd_steps
+    attack_space: image
+    attack_type: i2i-naive
+    param_sweep:
+      steps: [5, 10, 20, 30]
+      proj_mode: [icop]
+
+  # 3.2: Different norms (for INR-space PGD)
+  # Note: This would require extending the PGD implementation
+  # to support different norms explicitly
+  - name: pgd_norms
+    attack_space: image
+    attack_type: i2i-naive
+    param_sweep:
+      norm: [l2, l1, linf]  # l1 would require implementation
+      proj_mode: [icop]
+
+  # 3.3: Perturbation bounds (epsilon scaling)
+  - name: epsilon_ablation
+    attack_space: image
+    attack_type: i2i-naive
+    param_sweep:
+      eps: [0.003, 0.03, 0.06, 0.3]  # ~1/255, 8/255, 16/255 scaled
+      proj_mode: [icop]
+
+
+# Execution settings
+execution:
+  resume: true
+  parallel_models: 1
+  parallel_attacks: 4  # Run 4 attack variants in parallel
+
+# Results settings
+results:
+  csv_name: exp3_attack_ablation_i2i-naive.csv
+  progress: exp3_attack_ablation_progress_i2i-naive.json

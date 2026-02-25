@@ -1,0 +1,77 @@
+# Experiment: FFN (Fourier Feature Network) with DWS classifier
+# Uses FFN as INR representation instead of SIREN
+
+suite_name: exp3_ffn
+
+# Shared configuration
+defaults:
+  base_path: /mnt/data0/jayoung/INR-Robustness
+  output_dir: /home/user/jayoung/INR-Robustness/src/results
+
+# FFN INR configuration
+inr_config:
+  inr_type: ffn  # Use FFN instead of SIREN
+  prefix: ffn
+  # depth: 4       # Ignored for FFN
+  # width: 256      # Ignored for FFN
+  # scale: 10      # Ignored for FFN
+
+# Models to train (DWS works with FFN weights)
+models:
+  - nft
+
+datasets:
+  # - mnist
+  # - fashion
+  - cifar
+
+attacks:
+  # Image-space attacks
+  # - attack_space: image
+  #   attack_type: gaussian
+  #   params: {}
+
+  # - attack_space: image
+  #   attack_type: transfer
+  #   params: {}
+
+  # INR-space attacks
+  - attack_space: image
+    attack_type: i2i-naive
+    params:
+      multi_gpu: true
+      gpu_ids: [0, 1]
+      lr: 5.0e-05
+      lam_inr: 1.0
+      epochs: 100
+      split_points: [45000, 50000]
+      bs: 4
+
+  - attack_space: image
+    attack_type: i2i-fd
+    params:
+      lr: 5.0e-05
+      lam_inr: 100.0
+      lam_der: 0.1
+      lam_cls: 0.1
+      alpha: 0.0001
+      epochs: 100
+      split_points: [45000, 50000]
+
+# Training args for NFT (to handle large FFN memory requirements)
+training_args:
+  batch_size: 8                      # Smaller batch size to fit in memory
+  gradient_accumulation_steps: 4     # Effective batch size = 8 * 4 = 32
+  multi_gpu: true                    # Use all available GPUs with DataParallel
+  # gpu_ids: [0, 1, 2, 3]            # Optional: specify which GPUs to use
+
+# Execution settings
+execution:
+  resume: true
+  parallel_models: 1                 # Use 1 since we're using multi-GPU per model
+  parallel_attacks: 1
+
+# Results settings
+results:
+  csv_name: exp3_ffn.csv
+  progress: exp3_ffn_progress.json

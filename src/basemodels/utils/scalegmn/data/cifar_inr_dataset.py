@@ -18,7 +18,7 @@ class CifarINRDataset(BaseDataset):
             debug=False,
             split="train",
             split_points: Tuple[int, int] = None,
-            prefix="randinit_smaller",
+            prefix="random_init",
             node_pos_embed=False,
             edge_pos_embed=False,
             equiv_on_hidden=False,

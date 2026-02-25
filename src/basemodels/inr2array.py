@@ -4,20 +4,18 @@ Unified YAML config - no OmegaConf/Hydra dependencies
 """
 import os
 os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
-import math
-from functools import partial
-from typing import Optional, Union, Dict
+import time
 import wandb
 import torch
-from torch import nn
-from utils.wandb_manager import WandbManager
-from utils.config_utils import DictConfig, config_to_dict
-from PIL import Image
 import torch._dynamo as dynamo
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, ConcatDataset
+from PIL import Image
+from torch import nn
+from functools import partial
+from datetime import timedelta
+from typing import Optional, Union, Dict
+from torch.utils.data import DataLoader
 from einops.layers.torch import Reduce, Rearrange
-from tqdm import trange
 
 from basemodels.utils.nfn.nfn.layers import *
 from basemodels.utils.nfn.siren_utils import *
@@ -25,9 +23,20 @@ from basemodels.utils.nfn.data_utils import *
 from basemodels.utils.nfn.nfn.common import network_spec_from_wsfeat, WeightSpaceFeatures, NetworkSpec, params_to_func_params
 from basemodels.utils.nfn.train_utils import get_linear_warmup_with_cos_decay, set_seed
 from basemodels.utils.nfn.models import Block
-
+from utils.wandb_manager import WandbManager
+from utils.config_utils import DictConfig, config_to_dict
 from perceiver_pytorch import Perceiver
 
+class SimpleTimer:
+    def __init__(self, total_steps):
+        self.total = total_steps
+        self.start = time.time()
+
+    def get_eta(self, current_step):
+        elapsed = time.time() - self.start
+        speed = current_step / elapsed if elapsed > 0 else 0
+        eta = (self.total - current_step) / speed if speed > 0 else 0
+        return str(timedelta(seconds=int(eta)))
 
 def _get_cfg_value(cfg, key, default=None):
     """Get value from config (supports both dict and DictConfig)."""
@@ -184,11 +193,17 @@ class AutoEncoder(nn.Module):
             Rearrange("b l -> b l ()"),
             UnflattenWeights(network_spec),
         )
+        # Get inr_type from config (default to 'siren' for backward compatibility)
+        inr_type = model_cfg.get('inr_type', 'siren')
+        inr_config = model_cfg.get('siren_config', None) or model_cfg.get('inr_config', None)
+
         if spatial:
             assert len(self.latent_shape) == 2
-            self.batch_siren, init_params = get_spatial_batch_siren(dset_data_type)
+            # Spatial rendering only supports SIREN for now
+            self.batch_siren, init_params = get_spatial_batch_inr(dset_data_type, inr_type=inr_type, inr_config=inr_config)
         else:
-            self.batch_siren, init_params = get_batch_siren(dset_data_type)
+            # Use unified get_batch_inr for both SIREN and FFN
+            self.batch_siren, init_params = get_batch_inr(dset_data_type, inr_type=inr_type, inr_config=inr_config)
         self.init_params = None
         if additive:
             self.init_params = nn.ParameterList([nn.Parameter(p) for p in init_params])
@@ -272,10 +287,12 @@ def evaluate(nfnet, loader, orig_batch_siren, true_target, loss_type='l2', devic
     orig_state = nfnet.training
     nfnet.eval()
     total_loss = torch.zeros(1, device=device)
-    for wts_and_bs, img, _ in loader:
+    for wts_and_bs, init_wts_and_bs, img, _ in loader:
         params = WeightSpaceFeatures(*wts_and_bs).to(device)
         if not true_target:
-            img = orig_batch_siren(params_to_func_params(params))
+            # Pass encoder_B for FFN (will be None for SIREN)
+            enc_B = None  # No encoder_B in this version
+            img = orig_batch_siren(params_to_func_params(params, encoder_B=enc_B))
         img = img.to(device)
         pred_img = nfnet(params)
         batch_loss = compute_losses(img, pred_img, loss_type)
@@ -299,10 +316,12 @@ def sample_recon(nfnet, loader, orig_batch_siren, device="cuda"):
         raise ValueError("Loader is required for reconstruction sampling.")
     orig_state = nfnet.training
     nfnet.eval()
-    wts_and_bs, true_img, _ = next(iter(loader))
+    wts_and_bs, init_wts_and_bs, true_img, _ = next(iter(loader))
     params = WeightSpaceFeatures(*wts_and_bs).to(device)
     params, true_img = params.map(lambda x: x[:32]), true_img[:32]
-    orig_outs = orig_batch_siren(params_to_func_params(params))
+    # Pass encoder_B for FFN (will be None for SIREN)
+    enc_B = None  # No encoder_B in this version
+    orig_outs = orig_batch_siren(params_to_func_params(params, encoder_B=enc_B))
     orig_outs = unprocess_img_arr(orig_outs.cpu().numpy())
     new_outs = nfnet(params)
     new_outs = unprocess_img_arr(new_outs.cpu().numpy())
@@ -373,31 +392,26 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     if isinstance(dset_cfg, DictConfig):
         dset_cfg = dset_cfg.to_dict()
 
-    trainset = SirenAndOriginalDataset(**dset_cfg, split="train")
-    valset = SirenAndOriginalDataset(**dset_cfg, split="val")
-
     extra_aug = _get_cfg_value(cfg, 'extra_aug', 0)
-    if extra_aug > 0:
-        aug_dsets = []
-        for i in range(extra_aug):
-            aug_dset_cfg = {**dset_cfg, 'siren_prefix': f"randinit_smaller_aug{i}"}
-            aug_dsets.append(SirenAndOriginalDataset(**aug_dset_cfg, split="train"))
-        trainset = ConcatDataset([trainset] + aug_dsets)
+    # trainset = SirenAndOriginalDataset(**dset_cfg, split="train")
+    valset = SirenAndOriginalDataset(**dset_cfg, split="val")
+    trainset = SirenAndOriginalDataset(**dset_cfg, split="train", extra_aug=extra_aug)
     print(f"Dataset sizes: train={len(trainset)}, val={len(valset)}.")
 
-    sampler = None
-    aligned_sampling = _get_cfg_value(cfg, 'aligned_sampling', False)
-    if aligned_sampling:
-        assert extra_aug > 0, "Aligned sampling only makes sense with extra augmentations."
-        sampler = AlignedSampler(trainset, len(trainset) // (extra_aug + 1))
+    # sampler = None
+    # aligned_sampling = _get_cfg_value(cfg, 'aligned_sampling', False)
+    # if aligned_sampling:
+    #     assert extra_aug > 0, "Aligned sampling only makes sense with extra augmentations."
+    #     sampler = AlignedSampler(trainset, len(trainset) // (extra_aug + 1))
 
-    train_sampler = sampler
-    shuffle = sampler is None
-    bs = _get_cfg_value(cfg, 'bs', 64)
-    trainloader = DataLoader(trainset, batch_size=bs, shuffle=shuffle, num_workers=8, drop_last=True, sampler=train_sampler)
-    valloader = DataLoader(valset, batch_size=bs, shuffle=False, num_workers=8, drop_last=True)
+    # train_sampler = sampler
+    # shuffle = sampler is None
+    bs = _get_cfg_value(cfg, 'bs', 512)
+    # trainloader = DataLoader(trainset, batch_size=bs, shuffle=shuffle, num_workers=4, drop_last=True, sampler=train_sampler)
+    trainloader = DataLoader(trainset, batch_size=bs, shuffle=True, num_workers=4, drop_last=True)
+    valloader = DataLoader(valset, batch_size=bs, shuffle=False, num_workers=4, drop_last=True)
 
-    sample_batch = next(iter(trainloader))
+    sample_batch = next(iter(trainloader)) # params, init_params, img, siren_label
     spec = network_spec_from_wsfeat(WeightSpaceFeatures(*sample_batch[0]).to("cpu"), set_all_dims=True)
 
     # Create model
@@ -412,16 +426,33 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
 
     base_model = AutoEncoder(model_cfg, spec, valset.data_type, pool_cls=pool_cls).to(device)
 
-    nfnet = base_model
+    # Multi-GPU support with DataParallel
+    use_multi_gpu = _get_cfg_value(cfg, 'multi_gpu', False)
+    gpu_ids = _get_cfg_value(cfg, 'gpu_ids', None)  # e.g., [0, 1, 2, 3]
+    if use_multi_gpu and torch.cuda.device_count() > 1:
+        if gpu_ids is None:
+            gpu_ids = list(range(torch.cuda.device_count()))
+        print(f"Using DataParallel with GPUs: {gpu_ids}")
+        nfnet = torch.nn.DataParallel(base_model, device_ids=gpu_ids)
+    else:
+        nfnet = base_model
+
     compile_model = _get_cfg_value(cfg, 'compile', True)
-    nfnet_fast = torch.compile(base_model) if compile_model else base_model
-    model_for_eval = base_model
+    # Don't compile DataParallel models (can cause issues)
+    if compile_model and not isinstance(nfnet, torch.nn.DataParallel):
+        nfnet_fast = torch.compile(nfnet)
+    else:
+        nfnet_fast = nfnet
+    model_for_eval = base_model  # Always use base model for eval
 
     watch_grads = _get_cfg_value(cfg, 'watch_grads', False)
     if watch_grads and wandb_manager.is_active:
         wandb_manager.watch(nfnet_fast, log="gradients", log_freq=1000)
 
-    orig_batch_siren = get_batch_siren(valset.data_type)[0]
+    # Use unified get_batch_inr for both SIREN and FFN
+    inr_type = dset_cfg.get('inr_type', 'siren') if isinstance(dset_cfg, dict) else _get_cfg_value(dset_cfg, 'inr_type', 'siren')
+    inr_config = model_cfg.get('siren_config', None) or model_cfg.get('inr_config', None) if isinstance(model_cfg, dict) else _get_cfg_value(model_cfg, 'siren_config', None) or _get_cfg_value(model_cfg, 'inr_config', None)
+    orig_batch_siren = get_batch_inr(valset.data_type, inr_type=inr_type, inr_config=inr_config)[0]
 
     print(model_for_eval)
     print(f"Total params in NFN: {sum(p.numel() for p in model_for_eval.parameters()) / 1000000}M.")
@@ -435,9 +466,16 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     decay_start = _get_cfg_value(cfg, 'decay_start', None)
     scheduler = get_linear_warmup_with_cos_decay(opt, total_steps=total_steps, warmup_steps=warmup_steps, decay_start=decay_start)
 
-    amp_enabled = _get_cfg_value(cfg, 'amp_enabled', False) and device.type == "cuda"
+    # Mixed precision training - support both 'train_mixed_precision' and legacy 'amp_enabled'
+    train_mixed_precision = _get_cfg_value(cfg, 'train_mixed_precision', _get_cfg_value(cfg, 'amp_enabled', False))
+    amp_enabled = train_mixed_precision and device.type == "cuda"
     scaler = torch.amp.GradScaler(enabled=amp_enabled)
     start_step, best_val_loss = 0, float("inf")
+
+    # Early stopping configuration
+    early_stopping_patience = _get_cfg_value(cfg, 'early_stopping_patience', None)  # None = disabled
+    early_stopping_min_delta = _get_cfg_value(cfg, 'early_stopping_min_delta', 0.0)
+    steps_without_improvement = 0
 
     if prev_ckpt is not None:
         model_for_eval.load_state_dict(prev_ckpt["nfnet"])
@@ -446,6 +484,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
         best_val_loss = prev_ckpt["best_val_loss"]
         scheduler.load_state_dict(prev_ckpt["scheduler"])
         scaler.load_state_dict(prev_ckpt["scaler"])
+        steps_without_improvement = prev_ckpt.get("steps_without_improvement", 0)
 
     batches_per_epoch = max(len(trainloader), 1)
     current_epoch = start_step // batches_per_epoch
@@ -465,20 +504,29 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     amp_dtype_str = _get_cfg_value(cfg, 'amp_dtype', 'float16')
     grad_clip = _get_cfg_value(cfg, 'grad_clip', None)
 
-    outer_pbar = trange(start_step, total_steps, position=0, disable=False)
-    for step in outer_pbar:
+    # Gradient accumulation: simulate larger batch size with smaller micro-batches
+    # effective_batch_size = bs * gradient_accumulation_steps
+    gradient_accumulation_steps = _get_cfg_value(cfg, 'gradient_accumulation_steps', 1)
+    if gradient_accumulation_steps > 1:
+        print(f"Using gradient accumulation: {gradient_accumulation_steps} steps (effective batch size: {bs * gradient_accumulation_steps})")
+
+    # outer_pbar = trange(start_step, total_steps, position=0, disable=False)
+    timer = SimpleTimer(total_steps)
+    for step in range(total_steps):
         try:
-            wts_and_bs, img, _ = next(train_iter)
+            wts_and_bs, init_wts_and_bs, img, _ = next(train_iter)
         except StopIteration:
             current_epoch += 1
             if hasattr(trainloader.sampler, "set_epoch"):
                 trainloader.sampler.set_epoch(current_epoch)
             train_iter = iter(trainloader)
-            wts_and_bs, img, _ = next(train_iter)
+            wts_and_bs, init_wts_and_bs, img, _ = next(train_iter)
 
         params = WeightSpaceFeatures(*wts_and_bs).to(device)
         if not true_target:
-            img = orig_batch_siren(params_to_func_params(params))
+            # Pass encoder_B for FFN (will be None for SIREN)
+            # enc_B = encoder_B.to(device) if encoder_B[0] != -1 else None
+            img = orig_batch_siren(params_to_func_params(params, encoder_B=None))
         img = img.to(device)
 
         if step == start_step and debug_compile:
@@ -486,26 +534,34 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
             _, _, _, _, _, explanation_verbose = dynamo.explain(target_model, params)
             print(explanation_verbose)
 
-        opt.zero_grad()
+        # Zero gradients at start of accumulation window
+        if step % gradient_accumulation_steps == 0:
+            opt.zero_grad()
+
         amp_dtype = {"float16": torch.float16, "bfloat16": torch.bfloat16}[amp_dtype_str]
         with torch.amp.autocast("cuda", enabled=amp_enabled, dtype=amp_dtype):
             pred_img = nfnet_fast(params)
             train_loss = compute_losses(img, pred_img)
+            # Scale loss for gradient accumulation
+            if gradient_accumulation_steps > 1:
+                train_loss = train_loss / gradient_accumulation_steps
         scaler.scale(train_loss).backward()
-        scaler.unscale_(opt)
 
+        # Only update weights at end of accumulation window
         tot_norm_value = 0.0
-        if grad_clip is not None:
-            tot_norm = nn.utils.clip_grad_norm_(nfnet.parameters(), grad_clip)
-            tot_norm_value = tot_norm.item()
+        if (step + 1) % gradient_accumulation_steps == 0:
+            scaler.unscale_(opt)
+            if grad_clip is not None:
+                tot_norm = nn.utils.clip_grad_norm_(nfnet.parameters(), grad_clip)
+                tot_norm_value = tot_norm.item()
+            scaler.step(opt)
+            scaler.update()
+            scheduler.step()
 
-        scaler.step(opt)
-        scaler.update()
-        scheduler.step()
-        loss_for_log = train_loss.detach()
+        loss_for_log = train_loss.detach() * gradient_accumulation_steps  # Unscale for logging
         train_loss_scalar = loss_for_log.item()
 
-        if step % 10 == 0:
+        if step % 1000 == 0:
             wandb_manager.log(
                 {
                     "train/loss": train_loss_scalar,
@@ -527,9 +583,15 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
                     "val/recon_siren": [wandb.Image(Image.fromarray(x)) for x in new_siren],
                     "val/true_img": [wandb.Image(Image.fromarray(x)) for x in true_img],
                 }, step=step)
-            if val_loss_scalar < best_val_loss:
-                torch.save(model_for_eval.state_dict(), os.path.join(cfg.inr2array_model_dir, "best_nfnet.pt"))
+
+            # Early stopping check
+            if val_loss_scalar < best_val_loss - early_stopping_min_delta:
+                torch.save(model_for_eval.state_dict(), os.path.join(cfg.inr2array_model_dir, "best.pt"))
                 best_val_loss = val_loss_scalar
+                steps_without_improvement = 0
+            else:
+                steps_without_improvement += 1
+
             torch.save(
                 {
                     "step": step,
@@ -539,11 +601,20 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
                     "scaler": scaler.state_dict(),
                     "best_val_loss": best_val_loss,
                     "wandb_run_id": wandb_manager.get_run_id(),
+                    "steps_without_improvement": steps_without_improvement,
                 },
                 ckpt_path,
             )
             latest_val_loss = val_loss_scalar
-            outer_pbar.set_description(f"train_loss: {train_loss_scalar:.3f}, val_loss: {latest_val_loss:.3f}")
+            # outer_pbar.write(f"train_loss: {train_loss_scalar:.3f}, val_loss: {latest_val_loss:.3f}")
+            
+            if early_stopping_patience is not None and steps_without_improvement >= early_stopping_patience:
+                print(f"Early stopping triggered at step {step}. No improvement for {steps_without_improvement} validation checks.")
+                wandb_manager.log({"early_stopped": True, "early_stop_step": step}, step=step)
+                break
+
+        if step % 100 == 0:
+            print(f"Step {step} | ETA: {timer.get_eta(step)} | train_loss: {train_loss_scalar:.3f}, val_loss: {latest_val_loss:.3f}", flush=True)
 
         if debug:
             break
@@ -553,17 +624,17 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     print(f"Training time elapsed: {elapsed}")
     print("Starting testing")
 
-    model_for_eval.load_state_dict(torch.load(os.path.join(cfg.inr2array_model_dir, "best_nfnet.pt"), map_location=device, weights_only=False))
+    model_for_eval.load_state_dict(torch.load(os.path.join(cfg.inr2array_model_dir, "best.pt"), map_location=device, weights_only=False))
     testset = SirenAndOriginalDataset(**dset_cfg, split="test")
-    testloader = DataLoader(testset, batch_size=bs, shuffle=False, num_workers=8, drop_last=True)
+    testloader = DataLoader(testset, batch_size=bs, shuffle=False, num_workers=4, drop_last=True)
     test_loss = evaluate(model_for_eval, testloader, orig_batch_siren, true_target, loss_type, device=device)
 
     trainset_eval = SirenAndOriginalDataset(**dset_cfg, split="train")
-    trainloader_eval = DataLoader(trainset_eval, batch_size=bs, shuffle=False, num_workers=8, drop_last=True)
+    trainloader_eval = DataLoader(trainset_eval, batch_size=bs, shuffle=False, num_workers=4, drop_last=True)
     train_loss = evaluate(model_for_eval, trainloader_eval, orig_batch_siren, true_target, loss_type, device=device)
 
-    print(f"Train loss: {train_loss.item():.3f} | {os.path.join(cfg.inr2array_model_dir, 'best_nfnet.pt')}")
-    print(f"Test loss: {test_loss.item():.3f} | {os.path.join(cfg.inr2array_model_dir, 'best_nfnet.pt')}")
+    print(f"Train loss: {train_loss.item():.3f} | {os.path.join(cfg.inr2array_model_dir, 'best.pt')}")
+    print(f"Test loss: {test_loss.item():.3f} | {os.path.join(cfg.inr2array_model_dir, 'best.pt')}")
     wandb_manager.log({"test/loss": test_loss.item(), "train/final_loss": train_loss.item()}, step=total_steps)
     wandb_manager.log_summary({
         "test/loss": test_loss.item(),

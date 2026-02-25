@@ -1,0 +1,34 @@
+suite_name: "i2i_naive_transferability"
+description: "Inter-classifier transferability test for i2i-naive attack"
+
+# Transferability matrix configuration
+transferability:
+  source_models: ["nft", "dws", "scalegmn", "nfn", "inr2vec"]
+  target_models: ["nft", "dws", "scalegmn", "nfn", "inr2vec"]
+
+# Datasets to evaluate
+datasets: ["mnist", "fashion", "cifar"]
+
+# Attack configuration
+attack:
+  type: "i2i-naive"
+  eps: null  # Use default: 0.3 for MNIST/Fashion, 0.03 for CIFAR
+  steps: 20
+  norm: "linf"
+
+# INR configuration (SIREN architecture)
+inr_config:
+  depth: 1
+  width: 32
+  scale: 30.0
+  inr_type: "siren"
+  prefix: "randinit_smaller"
+
+# Default paths
+defaults:
+  base_path: "/mnt/data0/jayoung/INR-Robustness"
+
+# Results configuration
+results:
+  csv_name: "transferability_results.csv"
+  progress: "transferability_progress.json"

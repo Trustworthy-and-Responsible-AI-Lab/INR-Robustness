@@ -6,8 +6,8 @@ description: "Study robustness w.r.t. INR configurations"
 
 # Shared configuration
 defaults:
-  base_path: /mnt/data0/jayoung/INR-Robustness
-  output_dir: /home/user/jayoung/INR-Robustness/src/results
+  base_path: null  # Set via CLI or INR_ROBUSTNESS_BASE_PATH env var
+  output_dir: /home/user/data/INR-Robustness/src/results
 
 models:
   - dws

@@ -12,7 +12,7 @@ Usage:
         GaussianDefendedClassifier,
         DiffusionDenoiser,
         EmbeddingSpaceAT,
-        FullPipelineAT,
+        INRSpaceAT,
     )
 """
 
@@ -26,12 +26,8 @@ from .gaussian_noise import (
 
 from .adversarial_training import (
     ATConfig,
-    EmbeddingSpacePGD,
     EmbeddingSpaceAT,
-    WeightSpacePGD,
-    FullPipelineAT,
-    FullPipelineATWithPGDWSFeat,
-    create_at_trainer,
+    INRSpaceAT,
 )
 
 from .diffusion_denoiser import (
@@ -64,12 +60,8 @@ __all__ = [
     'create_defended_model',
     # Adversarial Training
     'ATConfig',
-    'EmbeddingSpacePGD',
     'EmbeddingSpaceAT',
-    'WeightSpacePGD',
-    'FullPipelineAT',
-    'FullPipelineATWithPGDWSFeat',
-    'create_at_trainer',
+    'INRSpaceAT',
     # Diffusion Denoising
     'DiffusionConfig',
     'DiffusionDenoiser',
