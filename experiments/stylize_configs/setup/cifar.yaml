@@ -1,3 +1,0 @@
-# @package _global_
-siren_path: ./experiments/data/siren_cifar_wts
-style: contrast

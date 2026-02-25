@@ -1,3 +1,0 @@
-_target_: nfn.layers.Pointwise
-_partial_: true
-out_channels: 128

@@ -1,0 +1,52 @@
+# Experiment Suite 1: Base Experiment
+# Train all models with default INRs and attack with all methods
+
+suite_name: exp1
+description: "Train all models and attack with all methods"
+
+# Shared configuration
+defaults:
+  base_path: /mnt/data0/jayoung/INR-Robustness
+
+# Default INR configuration
+inr_config:
+  depth: 1
+  width: 32
+  scale: 30
+  augment_count: 1
+  training_steps: 5000
+
+# Experiment matrix: Cartesian product
+# Total: 5 models × 3 datasets × 6 attacks = 90 experiments
+models:
+  # - dws
+  # - nfn
+  - nft
+  - scalegmn
+
+datasets:
+  - mnist
+  - fashion
+  - cifar
+
+attacks:
+
+  - attack_space: image
+    attack_type: i2i-fd
+    params:
+      # lr: 5.0e-04
+      lam_inr: 100.0
+      lam_der: 0.1
+      lam_cls: 0.1
+      epochs: 100
+
+# Execution settings
+execution:
+  resume: true           # Resume from checkpoint if exists
+  parallel_models: 4     # Train 4 models in parallel (1 per GPU)
+  parallel_attacks: 1    # Sequential attacks per model
+
+# Results settings
+results:
+  csv_name: exp1_i2i-fd.csv
+  progress: exp1_progress_i2i-fd.json
