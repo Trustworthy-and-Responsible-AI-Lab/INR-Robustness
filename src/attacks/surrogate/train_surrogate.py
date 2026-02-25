@@ -121,7 +121,8 @@ class SurrogateTrainer:
         params = tuple([[i.to(device) for i in inr] for inr in params])
         batch_size = labels.shape[0]
 
-        embs = self.victim.encode(WeightSpaceFeatures(*params))
+        # Detach to prevent unnecessary gradient computation through the frozen victim encoder.
+        embs = self.victim.encode(WeightSpaceFeatures(*params)).detach()
         flat_embs = embs.view(batch_size, -1)
         flat_x = imgs.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
         pred_embs = self.surrogate(flat_x)                       # (B, E)
@@ -141,10 +142,16 @@ class SurrogateTrainer:
 
             with torch.no_grad():
                 perturbed_embs = self.victim.encode(perturbed_params)  # h' (B, E)
+                # Render BOTH original and perturbed INR to correctly compute delta_x.
+                # Using imgs directly as the baseline introduces SIREN reconstruction error
+                # (|render(θ*) - imgs| / alpha), which gets amplified by 1/alpha.
+                original_imgs_recon = self.builder.build_img_from_wts_and_bs((params.weights, params.biases))
                 perturbed_imgs_recon = self.builder.build_img_from_wts_and_bs((perturbed_params.weights, perturbed_params.biases))
+                x_orig_recon = torch.permute(original_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0
                 x_p = torch.permute(perturbed_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0 # x'
 
-            delta_x = ((x_p - imgs)/self.alpha).detach()                        # (B,C,H,W)
+            # Pure J_render * Δθ, no reconstruction noise
+            delta_x = ((x_p - x_orig_recon) / self.alpha).detach()              # (B,C,H,W)
             delta_emb = ((perturbed_embs - flat_embs) / self.alpha).detach()   # (B, E) 
 
             with fwAD.dual_level():
@@ -212,14 +219,20 @@ class SurrogateTrainer:
             flat_perturbed_inr = self.flatten_wsfeat(perturbed_wsfeat)
 
             with torch.no_grad():
-                # Render perturbed INR to image
+                # Render BOTH original and perturbed INR to correctly compute delta_x.
+                # Using imgs directly as the baseline introduces SIREN reconstruction error
+                # (|render(θ*) - imgs| / alpha), which gets amplified by 1/alpha.
+                original_imgs_recon = self.builder.build_img_from_wts_and_bs(
+                    (target_wsfeat.weights, target_wsfeat.biases)
+                )
                 perturbed_imgs_recon = self.builder.build_img_from_wts_and_bs(
                     (perturbed_wsfeat.weights, perturbed_wsfeat.biases)
                 )
+                x_orig_recon = torch.permute(original_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0
                 x_p = torch.permute(perturbed_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0
 
-            # Finite difference targets
-            delta_x = ((x_p - imgs) / self.alpha).detach()  # (B, C, H, W)
+            # Finite difference targets: pure J_render * Δθ, no reconstruction noise
+            delta_x = ((x_p - x_orig_recon) / self.alpha).detach()  # (B, C, H, W)
             delta_inr = ((flat_perturbed_inr - flat_target_inr) / self.alpha).detach()  # (B, total_params)
 
             # Forward-mode AD to compute Jacobian-vector product
