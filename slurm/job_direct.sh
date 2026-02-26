@@ -15,10 +15,14 @@
 #SBATCH --mem=32G
 #SBATCH --time=24:00:00
 
-set -euo pipefail
+set -eo pipefail
 
+# MKL activate scripts reference $MKL_INTERFACE_LAYER before it is set,
+# which triggers "unbound variable" under set -u. Disable -u for this block.
+set +u
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate inr
+set -u
 
 : "${CONFIG_REL:?ERROR: CONFIG_REL env var is not set}"
 
