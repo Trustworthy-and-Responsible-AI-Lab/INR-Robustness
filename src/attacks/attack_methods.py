@@ -98,7 +98,7 @@ def run_pgd(
     gamma = 2 * target_eps / steps
 
     attack = PGD_MAP[norm](model=surrogate,
-                eps=eps,
+                eps=target_eps,
                 alpha=gamma,
                 steps=steps,
                 img_scale=[-1, 1]
@@ -119,7 +119,7 @@ def run_pgd(
             with torch.enable_grad():
                 adv_imgs = attack(imgs, labels)
 
-            report, stats, arrays = assert_within_eps(imgs, adv_imgs, eps, norm=norm)
+            report, stats, arrays = assert_within_eps(imgs, adv_imgs, target_eps, norm=norm)
             print("projection check:", report)
 
             # Clean accuracy
