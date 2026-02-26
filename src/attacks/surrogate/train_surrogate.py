@@ -35,12 +35,13 @@ class SurrogateTrainer:
                  builder, 
                  dataloader, 
                  exp_ckpt_path, 
-                 lam_inr=1.0, lam_der=1.0, lam_cls=1.0, lam_recon=0.0, lam_emb=1.0, alpha=0.6/7, epochs=100, lr=5e-4, 
-                 device='cuda', 
-                 patience=10, 
+                 lam_inr=1.0, lam_der=1.0, lam_cls=1.0, lam_recon=0.0, lam_emb=1.0, alpha=0.6/7, epochs=100, lr=5e-4,
+                 device='cuda',
+                 patience=10,
                  wandb_manager=None,
                  log_image_interval=100,
-                 type='FD', 
+                 type='FD',
+                 aug_eps=0.0,
                  **kwargs,):
         
         self.dataset_name = dataset_name
@@ -63,6 +64,7 @@ class SurrogateTrainer:
         self.if_FD = type == 'FD'
         self.if_i2i = kwargs['attack_type'].startswith("i2i")
         self.exp_plot_path = kwargs['exp_plot_path']
+        self.aug_eps = aug_eps  # image-space noise augmentation for OOD robustness
 
         self.log_image_interval = log_image_interval if self.if_i2i else 0
 
@@ -154,13 +156,24 @@ class SurrogateTrainer:
             delta_x = ((x_p - x_orig_recon) / self.alpha).detach()              # (B,C,H,W)
             delta_emb = ((perturbed_embs - flat_embs) / self.alpha).detach()   # (B, E) 
 
+            flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
             with fwAD.dual_level():
-                flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
                 dual_input = fwAD.make_dual(flat_x, flat_delta_x)
                 _, d_hat = fwAD.unpack_dual(self.surrogate(dual_input))  # (B, E)
 
             loss_der = (d_hat - delta_emb).pow(2).mean()
-            loss = loss + self.lam_der * loss_der # + lam_cls * loss_cls
+
+            # OOD robustness: also match Jacobian at noise-augmented inputs.
+            if self.aug_eps > 0.0:
+                aug_noise = torch.empty_like(imgs).uniform_(-self.aug_eps, self.aug_eps)
+                imgs_aug = (imgs + aug_noise).clamp(-1.0, 1.0)
+                flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                with fwAD.dual_level():
+                    dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x)
+                    _, d_hat_aug = fwAD.unpack_dual(self.surrogate(dual_aug))
+                loss_der = (loss_der + (d_hat_aug - delta_emb).pow(2).mean()) * 0.5
+
+            loss = loss + self.lam_der * loss_der
 
         metrics = {
             "loss": float(loss.item()),
@@ -236,13 +249,25 @@ class SurrogateTrainer:
             delta_inr = ((flat_perturbed_inr - flat_target_inr) / self.alpha).detach()  # (B, total_params)
 
             # Forward-mode AD to compute Jacobian-vector product
+            flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
             with fwAD.dual_level():
-                flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
                 dual_input = fwAD.make_dual(flat_x, flat_delta_x)
                 _, d_hat = fwAD.unpack_dual(self.surrogate(dual_input))  # (B, total_params)
 
             loss_der = (d_hat - delta_inr).pow(2).mean()
-            loss = loss + self.lam_der * loss_der # + lam_cls * loss_cls
+
+            # OOD robustness: also match Jacobian at noise-augmented inputs so that
+            # J_S(x+noise) ≈ J_fit, keeping gradient accurate at adversarial images.
+            if self.aug_eps > 0.0:
+                aug_noise = torch.empty_like(imgs).uniform_(-self.aug_eps, self.aug_eps)
+                imgs_aug = (imgs + aug_noise).clamp(-1.0, 1.0)
+                flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                with fwAD.dual_level():
+                    dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x)
+                    _, d_hat_aug = fwAD.unpack_dual(self.surrogate(dual_aug))
+                loss_der = (loss_der + (d_hat_aug - delta_inr).pow(2).mean()) * 0.5
+
+            loss = loss + self.lam_der * loss_der
 
         metrics = {
             "loss": float(loss.item()),

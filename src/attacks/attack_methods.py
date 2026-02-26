@@ -90,8 +90,9 @@ def run_pgd(
 
     # Set PGD
     eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
-    steps = kwargs.get("steps", 20)
+    steps = kwargs.get("steps", 100)
     norm = kwargs.get("norm", "linf")
+    n_restarts = kwargs.get("n_restarts", 5)
 
     eps_scaled = eps * 2  # for [-1, 1] range
     target_eps = get_target_eps(norm, eps_scaled, dataset_name)
@@ -108,17 +109,31 @@ def run_pgd(
     builder = kwargs['builder']
     clean_correct, adv_correct, total = 0, 0, 0
 
-    print(f"PGD attack initialized with eps={eps}, alpha={gamma}, steps={steps}, norm={norm}")
+    print(f"PGD attack initialized with eps={eps}, alpha={gamma}, steps={steps}, norm={norm}, n_restarts={n_restarts}")
 
     for i, (inrs, init_params, imgs, labels) in tqdm(enumerate(testloader)):
         with torch.no_grad():
             imgs = imgs.to(device, non_blocking=True)
             labels = labels.to(device, non_blocking=True)
 
-            # PGD attack
-            with torch.enable_grad():
-                adv_imgs = attack(imgs, labels)
+        # Multi-restart PGD: run n_restarts times, keep per-sample worst case
+        best_adv_imgs = imgs.clone()
+        best_loss = torch.full((imgs.shape[0],), -float('inf'), device=device)
 
+        for _ in range(n_restarts):
+            with torch.enable_grad():
+                adv_imgs_r = attack(imgs, labels)
+            with torch.no_grad():
+                per_sample_loss = nn.CrossEntropyLoss(reduction='none')(
+                    surrogate(adv_imgs_r), labels
+                )
+            update_mask = per_sample_loss > best_loss
+            best_adv_imgs = torch.where(update_mask.view(-1, 1, 1, 1), adv_imgs_r, best_adv_imgs)
+            best_loss = torch.where(update_mask, per_sample_loss, best_loss)
+
+        adv_imgs = best_adv_imgs
+
+        with torch.no_grad():
             report, stats, arrays = assert_within_eps(imgs, adv_imgs, target_eps, norm=norm)
             print("projection check:", report)
 

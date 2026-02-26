@@ -17,6 +17,7 @@ A research framework for studying adversarial robustness of **Implicit Neural Re
 - [Defense Mechanisms](#defense-mechanisms)
 - [INR Configuration](#inr-configuration)
 - [Results](#results)
+- [Changelog](#changelog)
 
 ---
 
@@ -57,6 +58,8 @@ INR-Robustness/
     │   ├── data_loading.py            # Dataset loaders
     │   ├── hypernet/                  # Hypernetwork-based attack
     │   ├── surrogate/                 # Surrogate model training
+    │   │   ├── train_surrogate.py     # SurrogateTrainer (MLP, FD loss, noise augmentation)
+    │   │   └── utils.py               # SurrogateAttacker wrapper
     │   ├── transfer/                  # Transfer attack training
     │   └── torchattacks/              # PGD variants (Linf, L2, L1, weight-space, embedding)
     ├── basemodels/                    # Victim model architectures
@@ -98,7 +101,7 @@ conda env create -f environment.yml
 conda activate inr
 ```
 
-Key dependencies: Python 3.11, PyTorch (CUDA 12.1), `torch_geometric`, `perceiver_pytorch`, `random-fourier-features-pytorch`, `wandb`, `einops`, `scikit-image`.
+Key dependencies: Python 3.11, PyTorch (CUDA 12.1), `torch_geometric`, `perceiver_pytorch`, `random-fourier-features-pytorch`, `wandb`, `einops`, `scikit-learn`.
 
 ---
 
@@ -133,7 +136,7 @@ For adversarially-trained variants:
 
 The project root (`base_path`) is resolved in order of priority:
 
-1. **CLI `--config_base_path`** (highest priority): the `src/` directory path. The project root is automatically derived as its parent (`os.path.dirname(config_base_path)`).
+1. **CLI `--config_base_path`** (highest priority): the `src/` directory path. The project root is automatically derived as `os.path.dirname(config_base_path)`.
 2. **YAML `defaults.base_path`**: used as fallback if `--config_base_path` is not set.
 
 ---
@@ -142,18 +145,36 @@ The project root (`base_path`) is resolved in order of priority:
 
 ### Suite Runner (Recommended)
 
+The suite runner is the primary way to run experiments. It reads a YAML config, expands it into a list of individual experiments, and runs them sequentially.
+
 ```bash
 # Run by experiment number and model name
+# Loads: src/experiments/configs/suites/exp{N}/exp{N}_{name}.yaml
 python src/experiments/suite_runner.py --exp 1 --name nft
 
-# Run a specific named config
+# Run a specific named config (no --exp, loads from configs/ directly)
 python src/experiments/suite_runner.py --name suites/exp2/num_inrs/dws_mnist
 
 # Enable WandB logging
 python src/experiments/suite_runner.py --exp 1 --name dws --wandb
 
-# Override project root via config_base_path
+# Override project root (src/ path → parent is the project root)
 python src/experiments/suite_runner.py --exp 1 --name nft --config_base_path /my/project/src
+
+# Dry-run: print experiment plan without executing
+python src/experiments/suite_runner.py --exp 1 --name nft --dry-run
+```
+
+**Path resolution:**
+
+```
+config_base_path (default: auto-detected src/ dir)
+  └── experiments/configs/suites/exp{N}/exp{N}_{name}.yaml  ← suite config
+  └── exp_results/exp{N}/                                    ← results output
+
+base_path = os.path.dirname(config_base_path)               ← project root
+  └── assets/sirens/...                                      ← INR data
+  └── assets/basemodels/...                                  ← model checkpoints
 ```
 
 **CLI Arguments:**
@@ -161,8 +182,8 @@ python src/experiments/suite_runner.py --exp 1 --name nft --config_base_path /my
 | Argument | Default | Description |
 |---|---|---|
 | `--exp` | — | Experiment number (1–5). Loads `configs/suites/exp{N}/exp{N}_{name}.yaml` |
-| `--name` | `i2i-fd` | Suite config name (typically model or attack name) |
-| `--config_base_path` | auto-detected `src/` path | Path to `src/`. Project root = `os.path.dirname(config_base_path)` |
+| `--name` | `i2i-fd` | Suite config name or relative path to config |
+| `--config_base_path` | auto-detected `src/` path | Path to `src/`. Project root = parent dir |
 | `--wandb` | disabled | Enable Weights & Biases experiment tracking |
 | `--dry-run` | disabled | Print experiment plan without executing |
 
@@ -188,7 +209,7 @@ mgr = Attacks(
     victim_model="nft",         # "nft", "nfn", "dws", "scalegmn", "mwt", "inr2vec"
     base_path="/path/to/project/root",
 )
-result = mgr.run(eps=0.03, steps=20)
+result = mgr.run(eps=0.03, steps=100)
 # result: {"clean_acc": ..., "adv_acc": ..., "total": ...}
 ```
 
@@ -214,21 +235,36 @@ models: [nft]
 datasets: [mnist, fashion, cifar]
 
 attacks:
+  # Gaussian noise baseline
   - attack_space: image
     attack_type: gaussian
     params: {}
 
+  # Transfer attack via ResNet18 surrogate
   - attack_space: image
     attack_type: transfer
     params:
       eps: 0.3
-      steps: 20
+      steps: 100
       norm: Linf
 
+  # Surrogate-based image attack (NI-GBMS adaptation)
+  - attack_space: image
+    attack_type: i2i-fd
+    params:
+      eps: 0.3          # L∞ budget in [0,1] scale (internally scaled ×2 for [-1,1] images)
+      steps: 100        # PGD steps (default: 100)
+      n_restarts: 5     # Multi-restart PGD, keep per-sample worst case (default: 5)
+      aug_eps: 0.6      # Noise augmentation for surrogate OOD robustness (default: 0.0)
+      norm: Linf
+
+  # Direct PGD in INR weight space with image constraint
   - attack_space: inr
-    attack_type: i2i-naive
+    attack_type: inr
     params:
       eps: 0.01
+      steps: 100
+      proj_mode: icop   # "weight_linf", "image_linf", or "icop"
 
 results:
   csv_name: exp1_nft_results.csv
@@ -272,26 +308,56 @@ The suite runner selects a generation strategy based on keys present in the YAML
 | `transfer` | PGD attack optimized against a ResNet18 surrogate | `eps`, `steps`, `norm` |
 | `e2e` | End-to-end PGD through the MWT meta-learner | `eps`, `steps` |
 
+### Surrogate-based Image Attack (`i2i-fd`, `i2e-fd`)
+
+These attacks train an MLP surrogate `S: image → INR weights (or embedding)` and use it as a differentiable proxy for PGD. The surrogate is trained with:
+
+1. **Reconstruction loss** — `||S(x) - θ*(x)||²`
+2. **Derivative matching (FD)** — `||J_S(x)·J_render·Δθ - Δθ||²`, adapted from NI-GBMS (arXiv:2405.02952) to train `J_S ≈ dθ*/dx`
+3. **Classification loss** — `CE(victim(S(x)), y)`
+
+| Parameter | Default | Description |
+|---|---|---|
+| `eps` | dataset default | L∞ perturbation budget in `[0,1]` scale (scaled ×2 internally for `[-1,1]` images) |
+| `steps` | 100 | PGD steps |
+| `n_restarts` | 5 | Multi-restart PGD — runs `n_restarts` times from random start, keeps per-sample worst case |
+| `norm` | `Linf` | Perturbation norm (`Linf`, `L2`, `L1`) |
+| `aug_eps` | 0.0 | Noise augmentation eps for surrogate training. Trains `J_S(x+noise) ≈ J_fit` to reduce OOD error at adversarial inputs. Set to `2*eps` (i.e., `0.6` for MNIST) for best effect. |
+| `lam_inr` | 1.0 | Weight for reconstruction loss |
+| `lam_der` | 1.0 | Weight for derivative matching loss |
+| `lam_cls` | 1.0 | Weight for classification loss |
+| `epochs` | 100 | Surrogate training epochs |
+
 ### INR Weight Space (`attack_space: inr`)
 
 | `attack_type` | Description | Key Params |
 |---|---|---|
 | `i2i-naive` | Gaussian or L∞-bounded perturbation of SIREN weights | `eps` |
-| `i2i-fd` | Feature deception: optimize INR weights to fool classifier while preserving image reconstruction | `eps`, `steps` |
+| `i2i-fd` | Feature deception: optimize INR weights to fool classifier while preserving image reconstruction | `eps`, `steps`, `aug_eps` |
 | `i2i-hypernet` | Hypernetwork trained to generate adversarial SIREN weights | `eps`, `steps`, `latent_dim` |
-| `inr` | Direct PGD on `WeightSpaceFeatures` (`PGDWSFeat`) | `eps`, `steps`, `norm` |
+| `inr` | Direct PGD on `WeightSpaceFeatures` (`PGDWSFeat`) | `eps`, `steps`, `proj_mode` |
+
+**`proj_mode` options for `inr` attack:**
+
+| Mode | Description |
+|---|---|
+| `weight_linf` | Project perturbation to L∞ ball in weight space |
+| `image_linf` | Project to L∞ ball in rendered image space (iterative shrink) |
+| `icop` | ICOP: classification gradient orthogonalized w.r.t. image-space constraint gradient |
 
 ### Embedding Space (`attack_space: embedding`)
 
 | `attack_type` | Description | Key Params |
 |---|---|---|
 | `i2e-naive` | Optimize embedding to fool classifier (std-normalized ε) | `eps`, `steps` |
-| `i2e-fd` | Feature deception in embedding space with reconstruction constraint | `eps`, `steps` |
+| `i2e-fd` | Feature deception in embedding space with reconstruction constraint | `eps`, `steps`, `aug_eps` |
 | `embedding` | Direct PGD in std-normalized embedding space (`PGDEmbedding`) | `eps`, `steps`, `norm` |
 
 **Norm options:** `Linf`, `L2`, `L1`
 
 **Default epsilon values by dataset:** MNIST → 0.3, Fashion-MNIST → 0.1, CIFAR-10 → 0.03
+
+> **Note:** Epsilon values are in `[0,1]` pixel scale. Internally, images are normalized to `[-1,1]`, so the actual PGD budget is `eps × 2`.
 
 **Model × Attack Space compatibility:**
 
@@ -367,3 +433,22 @@ Each row contains the full experiment configuration and the following metrics:
 | `status` | `"success"` or error message |
 
 With `--wandb`, runs are grouped by suite name and tagged with model, dataset, and attack type for easy filtering in the WandB dashboard.
+
+---
+
+## Changelog
+
+### Recent Fixes
+
+**`attack_methods.py` — `run_pgd`**
+- Fixed epsilon bug: PGD now uses `target_eps` (correctly scaled for `[-1,1]` images) instead of the raw `[0,1]`-scale `eps`. Previously caused 2× underestimation of the perturbation budget for L∞ and orders-of-magnitude error for L2/L1.
+- Increased default `steps` from 20 → 100 for stronger attacks.
+- Added `n_restarts` (default 5): runs PGD multiple times with independent random starts, keeps the per-sample adversarial image with the highest surrogate loss.
+
+**`attacks/surrogate/train_surrogate.py`**
+- Fixed baseline image error in derivative matching: now renders both the original and perturbed SIREN (`render(θ*)`, `render(θ*+Δθ)`) instead of using the raw training image as the baseline. Prevents SIREN reconstruction error from being amplified by `1/alpha` in the FD target.
+- Added `flat_embs.detach()` in `step_i2e` to prevent spurious gradient flow through the frozen victim encoder.
+- Added `aug_eps` parameter: when set, trains the Jacobian matching loss at noise-augmented inputs `x + U(-aug_eps, aug_eps)` in addition to clean inputs, improving surrogate accuracy at adversarial (OOD) images during PGD.
+
+**`experiments/suite_runner.py`**
+- Fixed `base_path` priority: CLI `--config_base_path` now correctly overrides the YAML `defaults.base_path`. Project root is derived as `os.path.dirname(config_base_path)`.
