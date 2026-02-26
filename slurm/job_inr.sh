@@ -43,6 +43,9 @@ echo " Host    : $(hostname)"
 echo " Dataset : ${DATASET}"
 echo " Mode    : ${INIT_MODE}"
 echo " Started : $(date)"
+echo " CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-<unset>}"
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null \
+    && echo " GPU OK" || echo " WARNING: nvidia-smi failed — no GPU?"
 echo "========================================"
 
 cd "${ROOT_DIR}/src/inr"   # siren_utils.py must be importable from here

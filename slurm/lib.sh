@@ -46,7 +46,7 @@ submit() {
         --job-name="e${exp}_${name}"
         --chdir="${ROOT_DIR}"
         --time="${time}"
-        --export="EXP=${exp},NAME=${name}"
+        --export="ALL,EXP=${exp},NAME=${name}"
         "${JOB_SCRIPT}"
     )
     if $DRY_RUN; then
@@ -70,7 +70,7 @@ submit_direct() {
         --job-name="${job_name}"
         --chdir="${ROOT_DIR}"
         --time="${time}"
-        --export="CONFIG_REL=${config_rel}"
+        --export="ALL,CONFIG_REL=${config_rel}"
         "${JOB_DIRECT}"
     )
     if $DRY_RUN; then

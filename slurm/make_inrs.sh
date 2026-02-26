@@ -48,7 +48,7 @@ submit_inr_job() {
     sbatch \
         --job-name="${job_name}" \
         --chdir="${ROOT_DIR}" \
-        --export="DATASET=${dataset},INIT_MODE=${init_mode},NUM_INITS=${num_inits},FORCE_TEST_FROM_TRAIN=${force_test},DATA_PATH=${DATA_PATH},SIREN_PATH=${SIREN_PATH},ROOT_DIR=${ROOT_DIR}" \
+        --export="ALL,DATASET=${dataset},INIT_MODE=${init_mode},NUM_INITS=${num_inits},FORCE_TEST_FROM_TRAIN=${force_test},DATA_PATH=${DATA_PATH},SIREN_PATH=${SIREN_PATH},ROOT_DIR=${ROOT_DIR}" \
         "${SCRIPT_DIR}/job_inr.sh"
 
     echo "Submitted: ${dataset} / ${init_mode} (num_inits=${num_inits}, force_test=${force_test})"
