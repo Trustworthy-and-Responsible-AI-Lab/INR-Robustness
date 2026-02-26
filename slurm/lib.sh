@@ -4,7 +4,7 @@
 # Wall-time policy (determined from active attack_type in YAML):
 #   i2i-fd / i2i-hypernet / i2e-fd  →  surrogate training  →  72h (2-3 days)
 #   i2i-naive / i2e-naive            →  PGD only            →  48h
-#   gaussian / transfer / other      →  fast evaluation     →  24h
+#   gaussian / transfer / other      →  fast evaluation     →  48h
 
 # ── Paths (set relative to this lib) ────────────────────────────────────────
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -5,7 +5,7 @@
 # Pipeline per dataset:
 #   1) shared_init  — one shared initialization, fit all images
 #   2) random_init  — independent random init per image
-#   3) init_pool    — pool of N random inits; each image uses the best one
+#   3) init_pool    — pool of N random inits; each image picks one at random
 #
 # Saved to: {NFS_ROOT}/assets/sirens/depth1_width32_scale30/{dataset}/
 #

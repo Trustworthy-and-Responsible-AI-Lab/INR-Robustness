@@ -1,19 +1,18 @@
 #!/bin/bash
 # Generic Slurm job script for INR-Robustness experiments.
-# Called by submit_exp*.sh with:
+# Called by lib.sh/_sbatch_all (via submit / submit_direct) with:
 #   --job-name=e{EXP}_{NAME}
 #   --chdir=<project root>
-#   --export=EXP=<N>,NAME=<name>
+#   --export=ALL,DONE_MARKER=<path>,EXP=<N>,NAME=<name>
 #
-# Partition notes (available: dgx2, gpu, eecs, preempt, sail-gpu0):
-#   gpu   : 7-day max, 8 GPU-days budget → default for eval/surrogate jobs
-#   eecs  : same time/GPU limit, smaller RAM budget (250 GB-days) → fallback
-#   dgx2  : 7-day max, 8 GPU-days budget, 1500 GB RAM → good for large jobs
-#   preempt/sail-gpu0: preemptable, no checkpointing → not used by default
+# Partition notes (available: dgx2, gpu, sail):
+#   dgx2  : eecs account, 7-day max, 8 GPU-days budget, 1500 GB RAM
+#   gpu   : eecs account, 7-day max, 8 GPU-days budget
+#   sail  : sail account, best-effort queue
 #
-# Resource budget per job (1 GPU × 1 day = 1 GPU-day):
-#   gpu/eecs : up to 8 simultaneous 1-GPU/1-day jobs before hitting budget
-#   RAM      : 32 GB × 1 day = 32 GB-days per job (well within 750/250 GB-day budget)
+# Resource budget per job (1 GPU × 2 days = 2 GPU-days):
+#   dgx2/gpu : up to 4 simultaneous 1-GPU/2-day jobs before hitting budget
+#   RAM      : 64 GB × 2 days = 128 GB-days per job (well within budget)
 
 #SBATCH --output=logs/slurm/%x_%j.out
 #SBATCH --error=logs/slurm/%x_%j.err

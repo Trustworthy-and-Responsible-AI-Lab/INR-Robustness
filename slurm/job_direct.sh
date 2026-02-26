@@ -3,8 +3,8 @@
 # follow the standard exp{N}/exp{N}_{name}.yaml naming convention
 # (e.g., exp2/num_inrs/, exp2/ffn/).
 #
-# Called with:
-#   --export=CONFIG_REL=<path relative to src/experiments/configs/suites/>
+# Called by lib.sh/_sbatch_all (via submit_direct) with:
+#   --export=ALL,DONE_MARKER=<path>,CONFIG_REL=<path relative to src/experiments/configs/suites/>
 # The path should include the .yaml extension.
 
 #SBATCH --output=logs/slurm/%x_%j.out
