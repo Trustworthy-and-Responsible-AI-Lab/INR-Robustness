@@ -57,11 +57,14 @@ submit_inr_job() {
     for pair in "${ACCOUNT_PARTITION_PAIRS[@]}"; do
         local account="${pair%%:*}"
         local partition="${pair##*:}"
+        local cpus=8
+        [[ "${partition}" == "gpu" ]] && cpus=4
         sbatch \
             --job-name="${job_name}" \
             --chdir="${ROOT_DIR}" \
             --account="${account}" \
             --partition="${partition}" \
+            --cpus-per-task="${cpus}" \
             --export="ALL,DONE_MARKER=${done_marker},DATASET=${dataset},INIT_MODE=${init_mode},NUM_INITS=${num_inits},FORCE_TEST_FROM_TRAIN=${force_test},DATA_PATH=${DATA_PATH},SIREN_PATH=${SIREN_PATH},ROOT_DIR=${ROOT_DIR}" \
             "${SCRIPT_DIR}/job_inr.sh"
         echo "  → queued on ${account}/${partition}"

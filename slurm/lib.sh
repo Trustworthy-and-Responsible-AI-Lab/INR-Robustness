@@ -44,6 +44,19 @@ get_time() {
     fi
 }
 
+# ── get_cpus <partition> ─────────────────────────────────────────────────────
+# Returns --cpus-per-task for the given partition.
+#   gpu  : 4  (smaller nodes, fewer cores available per job)
+#   others: 8
+get_cpus() {
+    local partition="$1"
+    if [[ "${partition}" == "gpu" ]]; then
+        echo "4"
+    else
+        echo "8"
+    fi
+}
+
 # ── _sbatch_all <job_name> <time> <done_marker> <extra_export> <script> ──────
 # Internal helper: submit <script> to every account/partition pair.
 _sbatch_all() {
@@ -51,6 +64,7 @@ _sbatch_all() {
     for pair in "${ACCOUNT_PARTITION_PAIRS[@]}"; do
         local account="${pair%%:*}"
         local partition="${pair##*:}"
+        local cpus; cpus=$(get_cpus "${partition}")
         local cmd=(
             sbatch
             --job-name="${job_name}"
@@ -58,6 +72,7 @@ _sbatch_all() {
             --account="${account}"
             --partition="${partition}"
             --time="${time}"
+            --cpus-per-task="${cpus}"
             --export="ALL,DONE_MARKER=${done_marker},${extra_export}"
             "${script}"
         )

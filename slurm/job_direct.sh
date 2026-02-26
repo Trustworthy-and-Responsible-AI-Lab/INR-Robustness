@@ -18,12 +18,18 @@
 
 set -eo pipefail
 
+# ── CUDA module ──────────────────────────────────────────────────────────────
+module load cuda || true
+
 # MKL activate scripts reference $MKL_INTERFACE_LAYER before it is set,
 # which triggers "unbound variable" under set -u. Disable -u for this block.
 set +u
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate inr
 set -u
+
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
+export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 
 : "${CONFIG_REL:?ERROR: CONFIG_REL env var is not set}"
 

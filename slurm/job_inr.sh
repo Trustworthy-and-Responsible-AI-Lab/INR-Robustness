@@ -23,10 +23,16 @@
 
 set -eo pipefail
 
+# ── CUDA module ──────────────────────────────────────────────────────────────
+module load cuda || true
+
 set +u
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate inr
 set -u
+
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
+export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 
 : "${DATASET:?ERROR: DATASET is not set}"
 : "${INIT_MODE:?ERROR: INIT_MODE is not set}"
