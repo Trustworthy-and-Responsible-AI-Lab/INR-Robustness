@@ -35,23 +35,37 @@ fi
 # Pool sizes per dataset (paper: 10 for mnist/fashion, 20 for cifar)
 declare -A POOL_SIZE=([mnist]=10 [fashion]=10 [cifar]=20)
 
+# Account/partition pairs — same order as lib.sh
+ACCOUNT_PARTITION_PAIRS=(
+    "eecs:dgx2"
+    "sail:sail"
+    "eecs:gpu"
+)
+
 # ── Submit helper ─────────────────────────────────────────────────────────────
-# Extra options (NUM_INITS, FORCE_TEST_FROM_TRAIN) are passed as separate
-# scalar variables so that --export values never contain spaces.
+# Submits to every account/partition pair. The first job that gets scheduled
+# acquires an flock and runs; the rest see the done-file and exit immediately.
 submit_inr_job() {
     local dataset="$1"
     local init_mode="$2"
     local num_inits="${3:-10}"
     local force_test="${4:-0}"
     local job_name="inr_${dataset}_${init_mode}"
+    local done_marker="${ROOT_DIR}/logs/slurm/${job_name}.done"
 
-    sbatch \
-        --job-name="${job_name}" \
-        --chdir="${ROOT_DIR}" \
-        --export="ALL,DATASET=${dataset},INIT_MODE=${init_mode},NUM_INITS=${num_inits},FORCE_TEST_FROM_TRAIN=${force_test},DATA_PATH=${DATA_PATH},SIREN_PATH=${SIREN_PATH},ROOT_DIR=${ROOT_DIR}" \
-        "${SCRIPT_DIR}/job_inr.sh"
-
-    echo "Submitted: ${dataset} / ${init_mode} (num_inits=${num_inits}, force_test=${force_test})"
+    echo "Submitting: ${dataset} / ${init_mode}"
+    for pair in "${ACCOUNT_PARTITION_PAIRS[@]}"; do
+        local account="${pair%%:*}"
+        local partition="${pair##*:}"
+        sbatch \
+            --job-name="${job_name}" \
+            --chdir="${ROOT_DIR}" \
+            --account="${account}" \
+            --partition="${partition}" \
+            --export="ALL,DONE_MARKER=${done_marker},DATASET=${dataset},INIT_MODE=${init_mode},NUM_INITS=${num_inits},FORCE_TEST_FROM_TRAIN=${force_test},DATA_PATH=${DATA_PATH},SIREN_PATH=${SIREN_PATH},ROOT_DIR=${ROOT_DIR}" \
+            "${SCRIPT_DIR}/job_inr.sh"
+        echo "  → queued on ${account}/${partition}"
+    done
 }
 
 # ── Submit jobs ───────────────────────────────────────────────────────────────

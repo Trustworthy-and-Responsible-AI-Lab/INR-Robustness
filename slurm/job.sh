@@ -17,7 +17,8 @@
 
 #SBATCH --output=logs/slurm/%x_%j.out
 #SBATCH --error=logs/slurm/%x_%j.err
-#SBATCH --partition=dgx2,sail-gpu0,gpu
+#SBATCH --account=eecs
+#SBATCH --partition=dgx2,gpu
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
@@ -39,6 +40,21 @@ set -u
 
 mkdir -p logs/slurm
 
+# ── Done-file / lock: only the first scheduled copy actually runs ─────────────
+DONE_MARKER="${DONE_MARKER:-}"
+if [[ -n "${DONE_MARKER}" ]]; then
+    if [[ -f "${DONE_MARKER}" ]]; then
+        echo "Already completed by another instance (${DONE_MARKER}). Exiting."
+        exit 0
+    fi
+    LOCK_FILE="${DONE_MARKER%.done}.lock"
+    exec 9>"${LOCK_FILE}"
+    if ! flock -n 9; then
+        echo "Another instance is already running. Exiting."
+        exit 0
+    fi
+fi
+
 echo "========================================"
 echo " Job     : ${SLURM_JOB_NAME} (${SLURM_JOB_ID})"
 echo " Host    : $(hostname)"
@@ -55,3 +71,9 @@ python src/experiments/suite_runner.py \
 echo "========================================"
 echo " Finished: $(date)"
 echo "========================================"
+
+# Mark done and release lock
+if [[ -n "${DONE_MARKER}" ]]; then
+    touch "${DONE_MARKER}"
+    flock -u 9
+fi

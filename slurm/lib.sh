@@ -15,12 +15,22 @@ JOB_DIRECT="${LIB_DIR}/job_direct.sh"
 # Callers may set DRY_RUN=true before sourcing or after
 DRY_RUN="${DRY_RUN:-false}"
 
+# ── Account/partition pairs (preference order) ───────────────────────────────
+# Format: "account:partition"
+# All copies are submitted; the first one scheduled wins (others exit via
+# done-file check). Partitions within an account can be comma-separated.
+ACCOUNT_PARTITION_PAIRS=(
+    "eecs:dgx2"
+    "sail:sail"
+    "eecs:gpu"
+)
+
 # ── get_time <config_yaml_path> ──────────────────────────────────────────────
 # Returns the appropriate --time value by reading active attack_type lines.
 get_time() {
     local config_path="$1"
     if [[ ! -f "$config_path" ]]; then
-        echo "24:00:00"; return
+        echo "48:00:00"; return
     fi
     # Only non-commented attack_type entries
     local attacks
@@ -30,53 +40,55 @@ get_time() {
     elif echo "$attacks" | grep -qE 'i2i-naive|i2e-naive'; then
         echo "48:00:00"
     else
-        echo "24:00:00"
+        echo "48:00:00"
     fi
 }
 
+# ── _sbatch_all <job_name> <time> <done_marker> <extra_export> <script> ──────
+# Internal helper: submit <script> to every account/partition pair.
+_sbatch_all() {
+    local job_name="$1" time="$2" done_marker="$3" extra_export="$4" script="$5"
+    for pair in "${ACCOUNT_PARTITION_PAIRS[@]}"; do
+        local account="${pair%%:*}"
+        local partition="${pair##*:}"
+        local cmd=(
+            sbatch
+            --job-name="${job_name}"
+            --chdir="${ROOT_DIR}"
+            --account="${account}"
+            --partition="${partition}"
+            --time="${time}"
+            --export="ALL,DONE_MARKER=${done_marker},${extra_export}"
+            "${script}"
+        )
+        if $DRY_RUN; then
+            echo "  [DRY-RUN] [${account}/${partition}] ${cmd[*]}"
+        else
+            "${cmd[@]}"
+            echo "  → queued on ${account}/${partition}"
+        fi
+    done
+}
+
 # ── submit <exp_num> <suite_name> ────────────────────────────────────────────
-# Resolves src/experiments/configs/suites/exp{N}/exp{N}_{name}.yaml,
-# picks wall-time from get_time(), then calls sbatch.
 submit() {
     local exp="$1" name="$2"
     local config="${ROOT_DIR}/src/experiments/configs/suites/exp${exp}/exp${exp}_${name}.yaml"
     local time; time=$(get_time "$config")
-    local cmd=(
-        sbatch
-        --job-name="e${exp}_${name}"
-        --chdir="${ROOT_DIR}"
-        --time="${time}"
-        --export="ALL,EXP=${exp},NAME=${name}"
-        "${JOB_SCRIPT}"
-    )
-    if $DRY_RUN; then
-        echo "[DRY-RUN] [${time}] ${cmd[*]}"
-    else
-        "${cmd[@]}"
-        echo "Submitted [${time}]: exp${exp} / ${name}"
-    fi
+    local job_name="e${exp}_${name}"
+    local done_marker="${ROOT_DIR}/logs/slurm/${job_name}.done"
+
+    echo "Submitting [${time}]: exp${exp} / ${name}"
+    _sbatch_all "${job_name}" "${time}" "${done_marker}" "EXP=${exp},NAME=${name}" "${JOB_SCRIPT}"
 }
 
 # ── submit_direct <config_rel> <job_name> ────────────────────────────────────
-# For configs in subdirectories that don't follow the standard naming pattern
-# (e.g., exp2/num_inrs/dws_mnist.yaml).
-# config_rel is relative to src/experiments/configs/suites/.
 submit_direct() {
     local config_rel="$1" job_name="$2"
     local config="${ROOT_DIR}/src/experiments/configs/suites/${config_rel}"
     local time; time=$(get_time "$config")
-    local cmd=(
-        sbatch
-        --job-name="${job_name}"
-        --chdir="${ROOT_DIR}"
-        --time="${time}"
-        --export="ALL,CONFIG_REL=${config_rel}"
-        "${JOB_DIRECT}"
-    )
-    if $DRY_RUN; then
-        echo "[DRY-RUN] [${time}] ${cmd[*]}"
-    else
-        "${cmd[@]}"
-        echo "Submitted direct [${time}]: ${config_rel}"
-    fi
+    local done_marker="${ROOT_DIR}/logs/slurm/${job_name}.done"
+
+    echo "Submitting direct [${time}]: ${config_rel}"
+    _sbatch_all "${job_name}" "${time}" "${done_marker}" "CONFIG_REL=${config_rel}" "${JOB_DIRECT}"
 }
