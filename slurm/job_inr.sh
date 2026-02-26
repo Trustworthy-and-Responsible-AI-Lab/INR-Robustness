@@ -1,8 +1,16 @@
 #!/bin/bash
 # Slurm job script for INR generation (make_inr_init.py).
-# Submitted by make_inrs.sh via:
-#   sbatch --export=DATASET=...,INIT_MODE=...,EXTRA_ARGS=...,DATA_PATH=...,SIREN_PATH=...,ROOT_DIR=...
-#          slurm/job_inr.sh
+# Submitted by make_inrs.sh via --export (no free-form string args to avoid
+# sbatch splitting on spaces inside --export values).
+#
+# Exported variables:
+#   DATASET                 — mnist | fashion | cifar
+#   INIT_MODE               — shared_init | init_pool | random_init
+#   DATA_PATH               — path to raw dataset root
+#   SIREN_PATH              — path to sirens root
+#   ROOT_DIR                — project root
+#   NUM_INITS        (opt)  — pool size for init_pool mode
+#   FORCE_TEST_FROM_TRAIN (opt) — 1 to enable, absent/0 to disable
 
 #SBATCH --output=logs/slurm/%x_%j.out
 #SBATCH --error=logs/slurm/%x_%j.err
@@ -24,7 +32,8 @@ set -u
 : "${DATA_PATH:?ERROR: DATA_PATH is not set}"
 : "${SIREN_PATH:?ERROR: SIREN_PATH is not set}"
 : "${ROOT_DIR:?ERROR: ROOT_DIR is not set}"
-EXTRA_ARGS="${EXTRA_ARGS:-}"
+NUM_INITS="${NUM_INITS:-10}"
+FORCE_TEST_FROM_TRAIN="${FORCE_TEST_FROM_TRAIN:-0}"
 
 mkdir -p "${ROOT_DIR}/logs/slurm"
 
@@ -33,13 +42,20 @@ echo " Job     : ${SLURM_JOB_NAME} (${SLURM_JOB_ID})"
 echo " Host    : $(hostname)"
 echo " Dataset : ${DATASET}"
 echo " Mode    : ${INIT_MODE}"
-echo " Extra   : ${EXTRA_ARGS}"
 echo " Started : $(date)"
 echo "========================================"
 
 cd "${ROOT_DIR}/src/inr"   # siren_utils.py must be importable from here
 
-# shellcheck disable=SC2086
+# Build optional flags without any word-splitting risk
+extra_flags=()
+if [[ "${INIT_MODE}" == "init_pool" ]]; then
+    extra_flags+=(--num_inits "${NUM_INITS}")
+fi
+if [[ "${FORCE_TEST_FROM_TRAIN}" == "1" ]]; then
+    extra_flags+=(--force_test_from_train)
+fi
+
 python make_inr_init.py \
     --dataset_name "${DATASET}" \
     --hidden_layers 1 \
@@ -51,7 +67,7 @@ python make_inr_init.py \
     --data_path "${DATA_PATH}" \
     --siren_path "${SIREN_PATH}" \
     --init_mode "${INIT_MODE}" \
-    ${EXTRA_ARGS}
+    "${extra_flags[@]}"
 
 echo "========================================"
 echo " Finished: $(date)"

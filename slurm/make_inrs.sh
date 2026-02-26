@@ -36,19 +36,22 @@ fi
 declare -A POOL_SIZE=([mnist]=10 [fashion]=10 [cifar]=20)
 
 # ── Submit helper ─────────────────────────────────────────────────────────────
+# Extra options (NUM_INITS, FORCE_TEST_FROM_TRAIN) are passed as separate
+# scalar variables so that --export values never contain spaces.
 submit_inr_job() {
     local dataset="$1"
     local init_mode="$2"
-    local extra_args="${3:-}"
+    local num_inits="${3:-10}"
+    local force_test="${4:-0}"
     local job_name="inr_${dataset}_${init_mode}"
 
     sbatch \
         --job-name="${job_name}" \
         --chdir="${ROOT_DIR}" \
-        --export="DATASET=${dataset},INIT_MODE=${init_mode},EXTRA_ARGS=${extra_args},DATA_PATH=${DATA_PATH},SIREN_PATH=${SIREN_PATH},ROOT_DIR=${ROOT_DIR}" \
+        --export="DATASET=${dataset},INIT_MODE=${init_mode},NUM_INITS=${num_inits},FORCE_TEST_FROM_TRAIN=${force_test},DATA_PATH=${DATA_PATH},SIREN_PATH=${SIREN_PATH},ROOT_DIR=${ROOT_DIR}" \
         "${SCRIPT_DIR}/job_inr.sh"
 
-    echo "Submitted: ${dataset} / ${init_mode} ${extra_args}"
+    echo "Submitted: ${dataset} / ${init_mode} (num_inits=${num_inits}, force_test=${force_test})"
 }
 
 # ── Submit jobs ───────────────────────────────────────────────────────────────
@@ -62,10 +65,10 @@ for DATASET in "${DATASETS[@]}"; do
     submit_inr_job "${DATASET}" "shared_init"
 
     # 2) random_init  (test samples reuse one of the training seeds)
-    submit_inr_job "${DATASET}" "random_init" "--force_test_from_train"
+    submit_inr_job "${DATASET}" "random_init" 10 1
 
     # 3) init_pool
-    submit_inr_job "${DATASET}" "init_pool" "--num_inits ${POOL}"
+    submit_inr_job "${DATASET}" "init_pool" "${POOL}"
 done
 
 echo ""
