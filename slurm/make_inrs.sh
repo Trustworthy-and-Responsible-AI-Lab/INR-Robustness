@@ -35,7 +35,7 @@ fi
 # Pool sizes per dataset (paper: 10 for mnist/fashion, 20 for cifar)
 declare -A POOL_SIZE=([mnist]=10 [fashion]=10 [cifar]=20)
 
-# ── Job template (inline sbatch) ─────────────────────────────────────────────
+# ── Submit helper ─────────────────────────────────────────────────────────────
 submit_inr_job() {
     local dataset="$1"
     local init_mode="$2"
@@ -44,40 +44,10 @@ submit_inr_job() {
 
     sbatch \
         --job-name="${job_name}" \
-        --partition=gpu,eecs \
-        --gres=gpu:1 \
-        --cpus-per-task=8 \
-        --mem=32G \
-        --time=24:00:00 \
-        --output="${ROOT_DIR}/logs/slurm/${job_name}_%j.out" \
-        --error="${ROOT_DIR}/logs/slurm/${job_name}_%j.err" \
-        --wrap="
-set +u
-source \"\$(conda info --base)/etc/profile.d/conda.sh\"
-conda activate inr
-set -u
+        --chdir="${ROOT_DIR}" \
+        --export="DATASET=${dataset},INIT_MODE=${init_mode},EXTRA_ARGS=${extra_args},DATA_PATH=${DATA_PATH},SIREN_PATH=${SIREN_PATH},ROOT_DIR=${ROOT_DIR}" \
+        "${SCRIPT_DIR}/job_inr.sh"
 
-mkdir -p '${ROOT_DIR}/logs/slurm'
-cd '${ROOT_DIR}/src/inr'   # siren_utils.py must be importable from here
-
-echo '=== make_inr: dataset=${dataset} init_mode=${init_mode} ==='
-echo 'Started: '\$(date)
-
-python make_inr_init.py \
-    --dataset_name '${dataset}' \
-    --hidden_layers 1 \
-    --hidden_features 32 \
-    --first_omega_0 30 \
-    --hidden_omega_0 30 \
-    --total_steps 5000 \
-    --bs 64 \
-    --data_path '${DATA_PATH}' \
-    --siren_path '${SIREN_PATH}' \
-    --init_mode '${init_mode}' \
-    ${extra_args}
-
-echo 'Finished: '\$(date)
-"
     echo "Submitted: ${dataset} / ${init_mode} ${extra_args}"
 }
 
