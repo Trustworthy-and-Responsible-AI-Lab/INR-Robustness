@@ -21,12 +21,13 @@ set -eo pipefail
 # ── CUDA module ──────────────────────────────────────────────────────────────
 module load cuda || true
 
-# MKL activate scripts reference $MKL_INTERFACE_LAYER before it is set,
-# which triggers "unbound variable" under set -u. Disable -u for this block.
-set +u
+# Conda activation scripts may call `which` for optional tools (e.g. fi_info)
+# that return exit code 1 when absent, which kills the script under set -e.
+# Also disable -u because MKL scripts reference unset variables.
+set +eu
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate inr
-set -u
+set -eu
 
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"

@@ -6,8 +6,8 @@ channels:
   - defaults
 dependencies:
   - python==3.11.14
-  - pytorch-cuda=12.1
-  - pytorch=*=*cuda12.1*
+  - pytorch-cuda=12.4
+  - pytorch=*=*cuda12.4*
   - torchvision
   - matplotlib
   - omegaconf
