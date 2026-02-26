@@ -101,15 +101,57 @@ conda env create -f environment.yml
 conda activate inr
 ```
 
-Key dependencies: Python 3.11, PyTorch (CUDA 12.1), `torch_geometric`, `perceiver_pytorch`, `random-fourier-features-pytorch`, `wandb`, `einops`, `scikit-learn`.
+Key dependencies: Python 3.11, PyTorch (CUDA 12.4), `torch_geometric`, `perceiver_pytorch`, `random-fourier-features-pytorch`, `wandb`, `einops`, `scikit-learn`.
 
 ---
 
 ## Data Preparation
 
-### 1. Download Pre-fitted INRs
+### 1. Generate INRs (from scratch)
 
-Download pre-fitted SIREN weight datasets from [Google Drive](https://drive.google.com/drive/folders/16W6gvtU9-myZ6F2W_bTHsR6QswaFzGi_?usp=sharing) and place them under the project root:
+Run the INR generation pipeline **before** any experiments. Each dataset requires three initialization strategies, which are used by different victim models.
+
+| Init mode | Used by | Description |
+|---|---|---|
+| `shared_init` | INR2Vec | Single shared initialization; all images fitted from the same starting point |
+| `init_pool` | NFN, NFT | Pool of N random inits; each image picks one at random |
+| `random_init` | DWS, ScaleGMN | Independent random init per image; test samples reuse a training init |
+
+Submit all generation jobs (3 datasets × 3 init modes = 9 Slurm jobs):
+
+```bash
+# All datasets (mnist, fashion, cifar)
+bash slurm/make_inrs.sh
+
+# Single dataset only
+bash slurm/make_inrs.sh mnist
+```
+
+Monitor progress:
+
+```bash
+squeue -u $USER
+```
+
+Generated files are saved to:
+
+```
+{NFS_ROOT}/assets/sirens/depth1_width32_scale30/{dataset}/
+  inits/shared_init/shared_init.pth          # 1 file
+  inits/init_pool/pool_id{0..N}.pth          # N files (10 for mnist/fashion, 20 for cifar)
+  {init_mode}_{label}s/net{global_idx}.pth   # 70k files (mnist/fashion) or 60k (cifar) per mode
+```
+
+Verify generation completeness:
+
+```bash
+python src/inr/verify_inrs.py               # all datasets × all modes
+python src/inr/verify_inrs.py --dataset mnist --init_mode shared_init
+```
+
+### Alternative: Download Pre-fitted INRs
+
+Pre-fitted SIREN weight datasets are available from [Google Drive](https://drive.google.com/drive/folders/16W6gvtU9-myZ6F2W_bTHsR6QswaFzGi_?usp=sharing). Place them under the project root:
 
 ```
 {base_path}/assets/sirens/depth{D}_width{W}_scale{S}/{dataset}/
