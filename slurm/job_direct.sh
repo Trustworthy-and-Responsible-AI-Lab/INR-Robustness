@@ -1,0 +1,54 @@
+#!/bin/bash
+# Slurm job script for configs that live in subdirectories and don't
+# follow the standard exp{N}/exp{N}_{name}.yaml naming convention
+# (e.g., exp2/num_inrs/, exp2/ffn/).
+#
+# Called with:
+#   --export=CONFIG_REL=<path relative to src/experiments/configs/suites/>
+# The path should include the .yaml extension.
+
+#SBATCH --output=logs/slurm/%x_%j.out
+#SBATCH --error=logs/slurm/%x_%j.err
+#SBATCH --partition=gpu,eecs
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=32G
+#SBATCH --time=24:00:00
+
+set -euo pipefail
+
+source "$(conda info --base)/etc/profile.d/conda.sh"
+conda activate inr
+
+: "${CONFIG_REL:?ERROR: CONFIG_REL env var is not set}"
+
+mkdir -p logs/slurm
+
+CONFIG_PATH="src/experiments/configs/suites/${CONFIG_REL}"
+OUTPUT_DIR="src/exp_results/$(dirname "${CONFIG_REL}")"
+
+echo "========================================"
+echo " Job     : ${SLURM_JOB_NAME} (${SLURM_JOB_ID})"
+echo " Host    : $(hostname)"
+echo " Config  : ${CONFIG_PATH}"
+echo " Started : $(date)"
+echo "========================================"
+
+# suite_runner's CLI doesn't support arbitrary paths; invoke the class directly.
+python - <<PYEOF
+import sys, os
+sys.path.insert(0, "src")
+from experiments.suite_runner import ExperimentSuite
+
+suite = ExperimentSuite(
+    suite_config_path="${CONFIG_PATH}",
+    output_dir="${OUTPUT_DIR}",
+    wandb_enabled=False,
+    base_path_override=os.path.abspath("."),
+)
+suite.run_suite()
+PYEOF
+
+echo "========================================"
+echo " Finished: $(date)"
+echo "========================================"

@@ -33,7 +33,7 @@ def _add_common_arguments(parser):
     parser.add_argument("--statistics-path", type=str, default="dataset/statistics.pth", help="path to dataset statistics")
     parser.add_argument("--split-path", type=str, default="dataset/mnist_splits.json", help="path to dataset statistics")
     parser.add_argument("--data-path", type=str, help="path for dataset")
-    parser.add_argument("--base-path", type=str, default="/mnt/data0/jayoung/INR-Robustness", help="base path for data and checkpoints",)
+    parser.add_argument("--base-path", type=str, default="/nfs/stak/users/hongsa/INR-Robustness", help="base path for data and checkpoints",)
 
     # Model
     parser.add_argument("--model_type", type=str, default="dwsnet", choices=["dwsnet", "mlp"], help="model",)

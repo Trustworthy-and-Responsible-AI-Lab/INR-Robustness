@@ -195,7 +195,7 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
     if conf.get('save_dir') is not None:
         checkpoint_dir = conf['save_dir']
     else:
-        base_dir = f"/mnt/data0/jayoung/INR-Robustness/MWT/{conf['dataset']}"
+        base_dir = f"/nfs/stak/users/hongsa/INR-Robustness/MWT/{conf['dataset']}"
         checkpoint_dir = os.path.join(base_dir, "checkpoints")
     if not os.path.exists(checkpoint_dir):
         os.makedirs(checkpoint_dir)

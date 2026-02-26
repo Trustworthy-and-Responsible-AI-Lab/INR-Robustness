@@ -135,6 +135,6 @@ def main(data_name: str,
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data_name", type=str, default="cifar")
-    parser.add_argument("--base_path", type=str, default="/mnt/data0/jayoung/INR-Robustness")
+    parser.add_argument("--base_path", type=str, default="/nfs/stak/users/hongsa/INR-Robustness")
     args = parser.parse_args()
     main(args.data_name, args.base_path)

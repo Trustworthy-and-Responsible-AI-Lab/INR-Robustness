@@ -279,11 +279,11 @@ if __name__ == "__main__":
     parser.add_argument("--bs", type=int, default=64)
     parser.add_argument("--total_steps", type=int, default=5000)
     parser.add_argument("--lr", type=float, default=5e-4)
-    parser.add_argument("--data_path", type=str, default="/mnt/data0/jayoung/INR-Robustness/raw")
+    parser.add_argument("--data_path", type=str, default="/nfs/stak/users/hongsa/INR-Robustness/raw")
     parser.add_argument("--output_dir", type=str)
     parser.add_argument("--augment", type=str2bool, default=False)
 
-    parser.add_argument("--siren_path", type=str, default="/mnt/data0/jayoung/INR-Robustness/sirens/ablation_siren")
+    parser.add_argument("--siren_path", type=str, default="/nfs/stak/users/hongsa/INR-Robustness/sirens/ablation_siren")
     parser.add_argument("--siren_prefix", type=str, default="randinit_smaller")
     parser.add_argument("--first_omega_0", type=int, default=30)
     parser.add_argument("--hidden_features", type=int, default=32)

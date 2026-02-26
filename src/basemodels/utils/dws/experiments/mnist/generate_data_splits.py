@@ -60,8 +60,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     set_logger()
-    save_path = f"/mnt/data0/jayoung/INR-Robustness/siren-from-dws/mnist-inrs"
-    data_path = f"/mnt/data0/jayoung/INR-Robustness/siren-from-dws/mnist-inrs"
+    save_path = f"/nfs/stak/users/hongsa/INR-Robustness/siren-from-dws/mnist-inrs"
+    data_path = f"/nfs/stak/users/hongsa/INR-Robustness/siren-from-dws/mnist-inrs"
 
     generate_splits(
         data_path=data_path,

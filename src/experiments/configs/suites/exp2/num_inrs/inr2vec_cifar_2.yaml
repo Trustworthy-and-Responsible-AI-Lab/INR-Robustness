@@ -6,8 +6,8 @@ description: "Study robustness w.r.t. INR configurations"
 
 # Shared configuration
 defaults:
-  base_path: /mnt/data0/jayoung/INR-Robustness
-  output_dir: /home/user/jayoung/INR-Robustness/src/results
+  base_path: /nfs/stak/users/hongsa/INR-Robustness
+  output_dir: /nfs/stak/users/hongsa/INR-Robustness/src/exp_results
 
 models:
   - inr2vec

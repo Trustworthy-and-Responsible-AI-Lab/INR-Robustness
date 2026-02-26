@@ -403,9 +403,9 @@ if __name__ == "__main__":
     parser.add_argument("--bs", type=int, default=64)
     parser.add_argument("--total_steps", type=int, default=5000)
     parser.add_argument("--lr", type=float, default=5e-4)
-    parser.add_argument("--data_path", type=str, default="/workspace/INR-Robustness/assets/raw")
+    parser.add_argument("--data_path", type=str, default="/nfs/stak/users/hongsa/INR-Robustness/assets/raw")
 
-    parser.add_argument("--siren_path", type=str, default="/workspace/INR-Robustness/assets/sirens")
+    parser.add_argument("--siren_path", type=str, default="/nfs/stak/users/hongsa/INR-Robustness/assets/sirens")
     parser.add_argument("--first_omega_0", type=int, default=30)
     parser.add_argument("--hidden_features", type=int, default=32)
     parser.add_argument("--hidden_layers", type=int, default=1)

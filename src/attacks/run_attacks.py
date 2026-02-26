@@ -1484,7 +1484,7 @@ def main():
     parser.add_argument("--lr", type=float, default=0.00005, help="learning rate")
     parser.add_argument("--inr_path", type=int, default="sirens/ablation_siren/depth0_width32_scale30/cifar", help="siren path")
     parser.add_argument("--wandb", action="store_true", help="Enable wandb logging")
-    parser.add_argument("--base_path", type=str, default="/mnt/data0/jayoung/INR-Robustness", help="Base path for saving outputs")
+    parser.add_argument("--base_path", type=str, default="/nfs/stak/users/hongsa/INR-Robustness", help="Base path for saving outputs")
 
     # i2e-fd and i2i-fd (surrogate-based attacks)
     parser.add_argument("--lam_emb", type=float, default=1.0, help="lambda for embedding loss (i2e)")

@@ -46,7 +46,7 @@ class INRPerturbedDataset(BaseDataset):
         self.split_points = [45000, 50000] if dataset == "cifar" else [55000, 60000]
         self._inr_adv_path = inr_adv_path
         self._inr_adv_prefix = inr_adv_prefix
-        self._raw_data_path = raw_data_path or "/mnt/data0/jayoung/INR-Robustness/raw"
+        self._raw_data_path = raw_data_path or "/nfs/stak/users/hongsa/INR-Robustness/raw"
 
         super().__init__(
             dataset,

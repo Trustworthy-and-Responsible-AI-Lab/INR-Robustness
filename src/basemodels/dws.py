@@ -350,7 +350,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--base-path",
         type=str,
-        default="/mnt/data0/jayoung/INR-Robustness",
+        default="/nfs/stak/users/hongsa/INR-Robustness",
         help="base path for data and checkpoints",
     )
     parser.add_argument(

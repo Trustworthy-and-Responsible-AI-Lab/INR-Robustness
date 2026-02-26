@@ -6,8 +6,8 @@ description: "Study attack effectiveness w.r.t. attack parameters"
 
 # Shared configuration
 defaults:
-  base_path: /mnt/data0/jayoung/INR-Robustness
-  output_dir: /home/user/jayoung/INR-Robustness/src/results
+  base_path: /nfs/stak/users/hongsa/INR-Robustness
+  output_dir: /nfs/stak/users/hongsa/INR-Robustness/src/exp_results
 
 # Use pre-trained models with default INRs
 models:

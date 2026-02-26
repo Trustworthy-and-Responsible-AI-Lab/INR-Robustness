@@ -6,8 +6,8 @@ description: "Compare image-space vs INR-space vs embedding-space attacks"
 
 # Shared configuration
 defaults:
-  base_path: /mnt/data0/jayoung/INR-Robustness
-  output_dir: /home/user/jayoung/INR-Robustness/src/results
+  base_path: /nfs/stak/users/hongsa/INR-Robustness
+  output_dir: /nfs/stak/users/hongsa/INR-Robustness/src/exp_results
 
 # Models that support different attack spaces
 # NFT: supports all 3 spaces (image, INR, embedding)

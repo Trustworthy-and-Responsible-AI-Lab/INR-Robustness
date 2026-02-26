@@ -26,7 +26,7 @@ inr_config:
 
 # Default paths
 defaults:
-  base_path: "/mnt/data0/jayoung/INR-Robustness"
+  base_path: /nfs/stak/users/hongsa/INR-Robustness
 
 # Results configuration
 results:

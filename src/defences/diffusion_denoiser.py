@@ -144,7 +144,7 @@ class DiffusionDenoiser(nn.Module):
             if model_path is None:
                 # Default path
                 # model_path = "cifar10/cifar10_uncond_50M_500K.pt"
-                ckpt_path = "/mnt/data0/jayoung/INR-Robustness/defence/cifar/cifar10_uncond_vlb_50M_500K.pt"
+                ckpt_path = "/nfs/stak/users/hongsa/INR-Robustness/defence/cifar/cifar10_uncond_vlb_50M_500K.pt"
 
             if Path(ckpt_path).exists():
                 model.load_state_dict(torch.load(ckpt_path, weights_only=False))
