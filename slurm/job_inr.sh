@@ -14,11 +14,11 @@
 
 #SBATCH --output=logs/slurm/%x_%j.out
 #SBATCH --error=logs/slurm/%x_%j.err
-#SBATCH --partition=gpu,eecs
+#SBATCH --partition=dgx2,sail-gpu0,gpu
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=32G
-#SBATCH --time=24:00:00
+#SBATCH --mem=64G
+#SBATCH --time=48:00:00
 
 set -eo pipefail
 
