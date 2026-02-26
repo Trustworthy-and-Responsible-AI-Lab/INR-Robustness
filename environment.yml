@@ -7,7 +7,7 @@ channels:
 dependencies:
   - python==3.11.14
   - pytorch-cuda=12.1
-  - pytorch
+  - pytorch=*=*cuda12.1*
   - torchvision
   - matplotlib
   - omegaconf

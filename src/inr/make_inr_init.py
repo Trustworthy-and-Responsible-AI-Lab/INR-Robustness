@@ -260,8 +260,9 @@ def main(args):
     testset = DATA_MAP[args.dataset_name](args.data_path, transform=DEF_TFM, train=False, download=True)
     dataset = ConcatDataset([trainset, testset])
 
+    num_workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 8))
     dataloader = DataLoader(dataset, batch_size=args.bs, shuffle=False,
-                             num_workers=8, pin_memory=True, persistent_workers=True)
+                             num_workers=num_workers, pin_memory=True, persistent_workers=True)
 
     siren_save_path = f"{args.siren_path}/depth{args.hidden_layers}_width{args.hidden_features}_scale{args.first_omega_0}/{args.dataset_name}"          
     plot_path = f"plots/{args.hidden_layers}_{args.hidden_features}_{args.first_omega_0}/{args.dataset_name}"
