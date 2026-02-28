@@ -31,7 +31,7 @@ submit "${EXP}" "inr2vec_i2i-naive" # → 72h (also has i2i-fd)
 # Variant sweeps (mixed attack types)
 submit "${EXP}" "i2i-naive_nft"        # → 72h (i2i-fd included)
 submit "${EXP}" "i2i-naive_dws_depth3" # → 72h (i2i-fd included)
-submit "${EXP}" "i2i-naive_dws_width64"# → 72h (i2i-fd included)
+submit "${EXP}" "i2i-naive_dws_width64" # → 72h (i2i-fd included)
 
 # ── B) INR architecture ablations ────────────────────────────────────────
 echo "--- B) INR architecture ablations ---"
