@@ -260,8 +260,9 @@ def main(args):
     testset = DATA_MAP[args.dataset_name](args.data_path, transform=DEF_TFM, train=False, download=True)
     dataset = ConcatDataset([trainset, testset])
 
+    num_workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 8))
     dataloader = DataLoader(dataset, batch_size=args.bs, shuffle=False,
-                             num_workers=8, pin_memory=True, persistent_workers=True)
+                             num_workers=num_workers, pin_memory=True, persistent_workers=True)
 
     siren_save_path = f"{args.siren_path}/depth{args.hidden_layers}_width{args.hidden_features}_scale{args.first_omega_0}/{args.dataset_name}"          
     plot_path = f"plots/{args.hidden_layers}_{args.hidden_features}_{args.first_omega_0}/{args.dataset_name}"
@@ -326,6 +327,9 @@ def main(args):
     # =============================================
     # Training loop
     # =============================================
+    n_train = len(trainset)
+    train_inits_collected = []   # used only for random_init + force_test_from_train
+
     total_loss = 0
     for b_idx, (targets_b, label) in tqdm(enumerate(dataloader)):
         targets_b = torch.permute(targets_b, (0, 2, 3, 1)).to(device, non_blocking=True)  # (B,H,W,C)
@@ -342,7 +346,25 @@ def main(args):
             batched_params, init_indices = prepare_batched_params_pool(init_pool, B)
 
         elif init_mode == "random_init":
-            batched_params, per_sample_inits = prepare_batched_params_random(make_model, B, device)
+            if args.force_test_from_train:
+                # Each test sample reuses one of the training inits (chosen at random).
+                # Training samples still get fresh random inits, which are collected as we go.
+                per_sample_inits = []
+                for i in range(B):
+                    global_idx = b_idx * args.bs + i
+                    if global_idx < n_train:
+                        init_p = get_init_params(make_model())
+                        train_inits_collected.append(init_p)
+                    else:
+                        init_p = random.choice(train_inits_collected)
+                    per_sample_inits.append(init_p)
+                param_dicts = [
+                    {k: v.detach().clone().requires_grad_(True) for k, v in p.items()}
+                    for p in per_sample_inits
+                ]
+                batched_params = stack_param_dicts(param_dicts)
+            else:
+                batched_params, per_sample_inits = prepare_batched_params_random(make_model, B, device)
 
         # --- Train ---
         final_params_local, buffers_local = train_inr_batched_rank(
@@ -403,9 +425,9 @@ if __name__ == "__main__":
     parser.add_argument("--bs", type=int, default=64)
     parser.add_argument("--total_steps", type=int, default=5000)
     parser.add_argument("--lr", type=float, default=5e-4)
-    parser.add_argument("--data_path", type=str, default="/workspace/INR-Robustness/assets/raw")
+    parser.add_argument("--data_path", type=str, default="/nfs/stak/users/hongsa/INR-Robustness/assets/raw")
 
-    parser.add_argument("--siren_path", type=str, default="/workspace/INR-Robustness/assets/sirens")
+    parser.add_argument("--siren_path", type=str, default="/nfs/stak/users/hongsa/INR-Robustness/assets/sirens")
     parser.add_argument("--first_omega_0", type=int, default=30)
     parser.add_argument("--hidden_features", type=int, default=32)
     parser.add_argument("--hidden_layers", type=int, default=1)
@@ -420,10 +442,16 @@ if __name__ == "__main__":
                              "random_init = independent random init per sample")
     parser.add_argument("--num_inits", type=int, default=10,
                         help="Number of initializations in the pool (only for init_pool mode)")
+    parser.add_argument("--force_test_from_train", action="store_true",
+                        help="(random_init only) Test samples reuse one of the training init seeds "
+                             "instead of drawing a fresh independent random init")
     parser.add_argument("--seed", type=int, default=42,
                         help="Random seed for reproducibility")
 
     args = parser.parse_args()
+
+    if args.force_test_from_train and args.init_mode != "random_init":
+        parser.error("--force_test_from_train is only meaningful with --init_mode random_init")
 
     # Set seeds for reproducibility
     torch.manual_seed(args.seed)

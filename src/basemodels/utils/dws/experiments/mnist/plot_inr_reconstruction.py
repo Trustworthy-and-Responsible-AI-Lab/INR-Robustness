@@ -20,7 +20,7 @@ parser.add_argument(
 args = parser.parse_args()
 
 dataset = INRImageDataset(
-    path=f"/mnt/data0/jayoung/INR-Robustness/sirens/siren_{args.dataset_name}_wts/splits.json",  # path to splits json file
+    path=f"/nfs/stak/users/hongsa/INR-Robustness/sirens/siren_{args.dataset_name}_wts/splits.json",  # path to splits json file
     augmentation=False,
     split="train",
     inr_kwargs={"n_layers": 3, "in_dim": 2, "up_scale": 16, "out_channels": 3 if args.dataset_name == "cifar" else 1},

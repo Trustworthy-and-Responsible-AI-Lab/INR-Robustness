@@ -61,7 +61,7 @@ def main(
     batch_size: int,
     device,
     eval_every: int,
-    base_path: str = "/mnt/data0/jayoung/INR-Robustness",
+    base_path: str = "/nfs/stak/users/hongsa/INR-Robustness",
     save_dir: Optional[str] = None,
     siren_path: Optional[str] = None,  # Path to SIREN weights directory (for INR config support)
     # Training options
@@ -337,7 +337,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--base-path",
         type=str,
-        default="/mnt/data0/jayoung/INR-Robustness",
+        default="/nfs/stak/users/hongsa/INR-Robustness",
         help="base path for data and checkpoints",
     )
     parser.add_argument(

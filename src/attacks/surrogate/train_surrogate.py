@@ -35,12 +35,13 @@ class SurrogateTrainer:
                  builder, 
                  dataloader, 
                  exp_ckpt_path, 
-                 lam_inr=1.0, lam_der=1.0, lam_cls=1.0, lam_recon=0.0, lam_emb=1.0, alpha=0.6/7, epochs=100, lr=5e-4, 
-                 device='cuda', 
-                 patience=10, 
+                 lam_inr=1.0, lam_der=1.0, lam_cls=1.0, lam_recon=0.0, lam_emb=1.0, alpha=0.6/7, epochs=100, lr=5e-4,
+                 device='cuda',
+                 patience=10,
                  wandb_manager=None,
                  log_image_interval=100,
-                 type='FD', 
+                 type='FD',
+                 aug_eps=0.0,
                  **kwargs,):
         
         self.dataset_name = dataset_name
@@ -63,6 +64,7 @@ class SurrogateTrainer:
         self.if_FD = type == 'FD'
         self.if_i2i = kwargs['attack_type'].startswith("i2i")
         self.exp_plot_path = kwargs['exp_plot_path']
+        self.aug_eps = aug_eps  # image-space noise augmentation for OOD robustness
 
         self.log_image_interval = log_image_interval if self.if_i2i else 0
 
@@ -121,7 +123,8 @@ class SurrogateTrainer:
         params = tuple([[i.to(device) for i in inr] for inr in params])
         batch_size = labels.shape[0]
 
-        embs = self.victim.encode(WeightSpaceFeatures(*params))
+        # Detach to prevent unnecessary gradient computation through the frozen victim encoder.
+        embs = self.victim.encode(WeightSpaceFeatures(*params)).detach()
         flat_embs = embs.view(batch_size, -1)
         flat_x = imgs.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
         pred_embs = self.surrogate(flat_x)                       # (B, E)
@@ -141,19 +144,36 @@ class SurrogateTrainer:
 
             with torch.no_grad():
                 perturbed_embs = self.victim.encode(perturbed_params)  # h' (B, E)
+                # Render BOTH original and perturbed INR to correctly compute delta_x.
+                # Using imgs directly as the baseline introduces SIREN reconstruction error
+                # (|render(θ*) - imgs| / alpha), which gets amplified by 1/alpha.
+                original_imgs_recon = self.builder.build_img_from_wts_and_bs((params.weights, params.biases))
                 perturbed_imgs_recon = self.builder.build_img_from_wts_and_bs((perturbed_params.weights, perturbed_params.biases))
+                x_orig_recon = torch.permute(original_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0
                 x_p = torch.permute(perturbed_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0 # x'
 
-            delta_x = ((x_p - imgs)/self.alpha).detach()                        # (B,C,H,W)
+            # Pure J_render * Δθ, no reconstruction noise
+            delta_x = ((x_p - x_orig_recon) / self.alpha).detach()              # (B,C,H,W)
             delta_emb = ((perturbed_embs - flat_embs) / self.alpha).detach()   # (B, E) 
 
+            flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
             with fwAD.dual_level():
-                flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
                 dual_input = fwAD.make_dual(flat_x, flat_delta_x)
                 _, d_hat = fwAD.unpack_dual(self.surrogate(dual_input))  # (B, E)
 
             loss_der = (d_hat - delta_emb).pow(2).mean()
-            loss = loss + self.lam_der * loss_der # + lam_cls * loss_cls
+
+            # OOD robustness: also match Jacobian at noise-augmented inputs.
+            if self.aug_eps > 0.0:
+                aug_noise = torch.empty_like(imgs).uniform_(-self.aug_eps, self.aug_eps)
+                imgs_aug = (imgs + aug_noise).clamp(-1.0, 1.0)
+                flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                with fwAD.dual_level():
+                    dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x)
+                    _, d_hat_aug = fwAD.unpack_dual(self.surrogate(dual_aug))
+                loss_der = (loss_der + (d_hat_aug - delta_emb).pow(2).mean()) * 0.5
+
+            loss = loss + self.lam_der * loss_der
 
         metrics = {
             "loss": float(loss.item()),
@@ -212,24 +232,42 @@ class SurrogateTrainer:
             flat_perturbed_inr = self.flatten_wsfeat(perturbed_wsfeat)
 
             with torch.no_grad():
-                # Render perturbed INR to image
+                # Render BOTH original and perturbed INR to correctly compute delta_x.
+                # Using imgs directly as the baseline introduces SIREN reconstruction error
+                # (|render(θ*) - imgs| / alpha), which gets amplified by 1/alpha.
+                original_imgs_recon = self.builder.build_img_from_wts_and_bs(
+                    (target_wsfeat.weights, target_wsfeat.biases)
+                )
                 perturbed_imgs_recon = self.builder.build_img_from_wts_and_bs(
                     (perturbed_wsfeat.weights, perturbed_wsfeat.biases)
                 )
+                x_orig_recon = torch.permute(original_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0
                 x_p = torch.permute(perturbed_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0
 
-            # Finite difference targets
-            delta_x = ((x_p - imgs) / self.alpha).detach()  # (B, C, H, W)
+            # Finite difference targets: pure J_render * Δθ, no reconstruction noise
+            delta_x = ((x_p - x_orig_recon) / self.alpha).detach()  # (B, C, H, W)
             delta_inr = ((flat_perturbed_inr - flat_target_inr) / self.alpha).detach()  # (B, total_params)
 
             # Forward-mode AD to compute Jacobian-vector product
+            flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
             with fwAD.dual_level():
-                flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
                 dual_input = fwAD.make_dual(flat_x, flat_delta_x)
                 _, d_hat = fwAD.unpack_dual(self.surrogate(dual_input))  # (B, total_params)
 
             loss_der = (d_hat - delta_inr).pow(2).mean()
-            loss = loss + self.lam_der * loss_der # + lam_cls * loss_cls
+
+            # OOD robustness: also match Jacobian at noise-augmented inputs so that
+            # J_S(x+noise) ≈ J_fit, keeping gradient accurate at adversarial images.
+            if self.aug_eps > 0.0:
+                aug_noise = torch.empty_like(imgs).uniform_(-self.aug_eps, self.aug_eps)
+                imgs_aug = (imgs + aug_noise).clamp(-1.0, 1.0)
+                flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                with fwAD.dual_level():
+                    dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x)
+                    _, d_hat_aug = fwAD.unpack_dual(self.surrogate(dual_aug))
+                loss_der = (loss_der + (d_hat_aug - delta_inr).pow(2).mean()) * 0.5
+
+            loss = loss + self.lam_der * loss_der
 
         metrics = {
             "loss": float(loss.item()),

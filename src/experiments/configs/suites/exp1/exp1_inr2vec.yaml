@@ -6,8 +6,8 @@ description: "Train all models and attack with all methods"
 
 # Shared configuration
 defaults:
-  base_path: /workspace/INR-Robustness
-  output_dir: /home/user/data/INR-Robustness/src/results
+  base_path: /nfs/stak/users/hongsa/INR-Robustness
+  output_dir: /nfs/stak/users/hongsa/INR-Robustness/src/exp_results
 
 # Default INR configuration
 inr_config:

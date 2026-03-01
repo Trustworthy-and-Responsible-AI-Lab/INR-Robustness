@@ -10,7 +10,7 @@ suite_name: at_embedding_eval
 description: "Embedding-space Adversarial Training"                                                                                                                            
                                                                                                                                                                                 
 defaults:                                                                                                                                                                      
-  base_path: /mnt/data0/jayoung/INR-Robustness                                                                                                                                    
+  base_path: /nfs/stak/users/hongsa/INR-Robustness                                                                                                                                    
                                                                                                                                                                                 
 inr_config:                                                                                                                                                                    
   depth: 1                                                                                                                                                                     

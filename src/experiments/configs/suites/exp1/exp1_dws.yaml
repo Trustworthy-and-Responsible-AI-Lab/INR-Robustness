@@ -6,8 +6,8 @@ description: "Train all models and attack with all methods"
 
 # Shared configuration
 defaults:
-  base_path: /workspace/INR-Robustness
-  output_dir: /workspace/INR-Robustness/src/exp_results
+  base_path: /nfs/stak/users/hongsa/INR-Robustness
+  output_dir: /nfs/stak/users/hongsa/INR-Robustness/src/exp_results
 
 # Experiment matrix: Cartesian product
 # Total: 5 models × 3 datasets × 6 attacks = 90 experiments

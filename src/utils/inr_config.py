@@ -39,13 +39,11 @@ class INRConfig:
             
     
     def get_inr_path(self, base_path: str, dataset: str) -> str:
-        # Handle FFN type
-        config_dir = f"depth{self.depth}_width{self.width}_scale{self.scale}"
-        siren_root = os.path.join(
-            base_path, "assets", "sirens", config_dir, dataset
-        )
+        if self.inr_type == "ffn":
+            return os.path.join(base_path, "assets", "ffns", dataset)
 
-        return siren_root
+        config_dir = f"depth{self.depth}_width{self.width}_scale{self.scale}"
+        return os.path.join(base_path, "assets", "sirens", config_dir, dataset)
 
     def to_dict(self) -> dict:
         """Convert to dictionary for serialization."""

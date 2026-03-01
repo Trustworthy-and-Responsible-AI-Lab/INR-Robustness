@@ -6,8 +6,8 @@ channels:
   - defaults
 dependencies:
   - python==3.11.14
-  - pytorch-cuda=12.1
-  - pytorch
+  - pytorch-cuda=12.4
+  - pytorch=*=*cuda12.4*
   - torchvision
   - matplotlib
   - omegaconf
@@ -20,6 +20,7 @@ dependencies:
   - einops
   - pandas
   - ipykernel
+  - fsspec
   - markupsafe
   - markdown
   - grpcio

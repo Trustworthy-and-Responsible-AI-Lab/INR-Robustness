@@ -329,7 +329,7 @@ class Attacks:
             siren_path = inr_config.get_inr_path(base_path, dataset_name)
 
         # Setup directories
-        defense_dir = path_config.get_basemodel_dir(model=victim_model, dataset=dataset_name, inr_config=inr_config, at_type=at_type, extra_aug=kwargs.get("extra_aug", 0))
+        defense_dir = path_config.get_basemodel_dir(model=victim_model, dataset=dataset_name, inr_config=inr_config, at_type=at_type)
 
         os.makedirs(defense_dir, exist_ok=True)
 
@@ -1402,19 +1402,18 @@ class Attacks:
 
         elif self.attack_space == "inr":
             if self.attack_type in ('gaussian', 'transfer'):
-                return run_inr_perturbation_attack(**kwargs)
-                # raise NotImplementedError("INR-space gaussian/transfer attack is not implemented yet.")
+                return run_inr_perturbation_attack(self, **kwargs)
             elif self.attack_type in ("i2i-hypernet", "i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive"):
                 print(kwargs)
-                return run_inr_pgd_attack(**kwargs)
+                return run_inr_pgd_attack(self, **kwargs)
             else:
                 raise ValueError(f"Unsupported attack_type for inr space: {self.attack_type}")
-                
+
         # Embedding-space PGD attack on NFN embeddings (NFT pipeline only).
         elif self.attack_space == "embedding":
             if self.attack_type in ("i2e-fd", "i2e-naive") and self.victim_model in ("nft", "inr2vec"):
                 print(kwargs)
-                return run_embedding_pgd_attack(**kwargs)
+                return run_embedding_pgd_attack(self, **kwargs)
             else:
                 raise ValueError(f"Unsupported attack_type for embedding space: {self.attack_type}")
 
@@ -1485,7 +1484,7 @@ def main():
     parser.add_argument("--lr", type=float, default=0.00005, help="learning rate")
     parser.add_argument("--inr_path", type=int, default="sirens/ablation_siren/depth0_width32_scale30/cifar", help="siren path")
     parser.add_argument("--wandb", action="store_true", help="Enable wandb logging")
-    parser.add_argument("--base_path", type=str, default="/mnt/data0/jayoung/INR-Robustness", help="Base path for saving outputs")
+    parser.add_argument("--base_path", type=str, default="/nfs/stak/users/hongsa/INR-Robustness", help="Base path for saving outputs")
 
     # i2e-fd and i2i-fd (surrogate-based attacks)
     parser.add_argument("--lam_emb", type=float, default=1.0, help="lambda for embedding loss (i2e)")

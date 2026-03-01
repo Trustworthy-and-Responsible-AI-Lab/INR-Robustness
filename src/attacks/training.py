@@ -403,8 +403,11 @@ def _ensure_dws_splits_json(siren_path: str, dataset_name: str, prefix: str = "r
         label = int(re.search(label_pattern, sp).group(1))
         idx_to_label[idx] = label
 
+    # Split points aligned with torchvision train/test boundary:
+    #   CIFAR:          50k train | 10k test  → val = last 5k of torchvision train, test = torchvision test
+    #   MNIST/Fashion:  60k train | 10k test  → val = last 5k of torchvision train, test = torchvision test
     val_point = 45000 if dataset_name == "cifar" else 55000
-    test_point = 55000 if dataset_name == "cifar" else 60000
+    test_point = 50000 if dataset_name == "cifar" else 60000
 
     idx = {
         "train": list(range(val_point)),
