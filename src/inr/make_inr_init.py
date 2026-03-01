@@ -1,8 +1,10 @@
 import os
+import sys
 import argparse
 import random
 
 import torch
+from torch import nn
 from tqdm import tqdm
 from torch.utils._pytree import tree_map
 from torch.func import functional_call, vmap, grad
@@ -11,6 +13,18 @@ from torchvision.datasets import MNIST, FashionMNIST, CIFAR10
 from torchvision import transforms
 from siren_utils import Siren, get_mgrid
 from matplotlib import pyplot as plt
+
+from basemodels.utils.dws.nn.inr import INR
+
+
+class INRWrapper(nn.Module):
+    """Wraps the DWS INR to match Siren's forward signature: returns (output, coords)."""
+    def __init__(self, inr_model):
+        super().__init__()
+        self.inr = inr_model
+
+    def forward(self, coords):
+        return self.inr(coords), coords
 
 # ----------------
 # Distributed init
@@ -137,6 +151,21 @@ def create_fresh_model(in_features, out_features, hidden_features, hidden_layers
     ).to(device)
 
 
+def create_fresh_inr_model(in_features, out_features, up_scale, hidden_layers,
+                           pe_features, fix_pe, device):
+    # INR n_layers = first_layer + hidden_layers + output_layer
+    n_layers = hidden_layers + 2
+    inr = INR(
+        in_dim=in_features,
+        n_layers=n_layers,
+        up_scale=up_scale,
+        out_channels=out_features,
+        pe_features=pe_features,
+        fix_pe=fix_pe,
+    )
+    return INRWrapper(inr).to(device)
+
+
 def get_init_params(model):
     """Extract detached parameter dict from model."""
     return {k: v.detach().clone() for k, v in dict(model.named_parameters()).items()}
@@ -249,8 +278,9 @@ def main(args):
 
     # --- Determine init_mode and siren_prefix ---
     init_mode = args.init_mode
+    model_arch = args.model_arch
     args.siren_prefix = init_mode  # auto-set: shared_init / init_pool / random_init
-    print(f"[init_mode] {init_mode}, [siren_prefix] {args.siren_prefix}")
+    print(f"[model_arch] {model_arch}, [init_mode] {init_mode}, [siren_prefix] {args.siren_prefix}")
     if init_mode == "init_pool":
         assert args.num_inits > 1, "init_pool mode requires --num_inits > 1"
         print(f"[init_pool] pool size = {args.num_inits}")
@@ -264,8 +294,14 @@ def main(args):
     dataloader = DataLoader(dataset, batch_size=args.bs, shuffle=False,
                              num_workers=num_workers, pin_memory=True, persistent_workers=True)
 
-    siren_save_path = f"{args.siren_path}/depth{args.hidden_layers}_width{args.hidden_features}_scale{args.first_omega_0}/{args.dataset_name}"          
-    plot_path = f"plots/{args.hidden_layers}_{args.hidden_features}_{args.first_omega_0}/{args.dataset_name}"
+    if model_arch == "siren":
+        arch_dir = f"depth{args.hidden_layers}_width{args.hidden_features}_scale{args.first_omega_0}"
+    else:
+        arch_dir = f"inr_depth{args.hidden_layers}_upscale{args.up_scale}"
+        if args.pe_features is not None:
+            arch_dir += f"_pe{args.pe_features}"
+    siren_save_path = f"{args.siren_path}/{arch_dir}/{args.dataset_name}"
+    plot_path = f"plots/{arch_dir}/{args.dataset_name}"
     os.makedirs(plot_path, exist_ok=True)
 
     # --- Init save directory ---
@@ -282,23 +318,35 @@ def main(args):
     out_features = 3 if args.dataset_name == "cifar" else 1
 
     # --- Helper: model factory ---
-    def make_model():
-        return create_fresh_model(
-            in_features=2,
-            out_features=out_features,
-            hidden_features=args.hidden_features,
-            hidden_layers=args.hidden_layers,
-            first_omega_0=args.first_omega_0,
-            hidden_omega_0=args.first_omega_0,
-            device=device,
-        )
+    if model_arch == "inr":
+        def make_model():
+            return create_fresh_inr_model(
+                in_features=2,
+                out_features=out_features,
+                up_scale=args.up_scale,
+                hidden_layers=args.hidden_layers,
+                pe_features=args.pe_features,
+                fix_pe=args.fix_pe,
+                device=device,
+            )
+    else:
+        def make_model():
+            return create_fresh_model(
+                in_features=2,
+                out_features=out_features,
+                hidden_features=args.hidden_features,
+                hidden_layers=args.hidden_layers,
+                first_omega_0=args.first_omega_0,
+                hidden_omega_0=args.first_omega_0,
+                device=device,
+            )
 
     STEPS, LR = args.total_steps, args.lr
 
     # =============================================
     # Create model template (used for vmap structure)
     # =============================================
-    model_template: Siren = make_model()
+    model_template = make_model()
 
     # =============================================
     # Prepare initializations based on init_mode
@@ -328,7 +376,7 @@ def main(args):
     # Training loop
     # =============================================
     n_train = len(trainset)
-    train_inits_collected = []   # used only for random_init + force_test_from_train
+    train_inits_collected = []   # used only for init_pool + force_test_from_train
 
     total_loss = 0
     for b_idx, (targets_b, label) in tqdm(enumerate(dataloader)):
@@ -343,28 +391,32 @@ def main(args):
             batched_params = prepare_batched_params_shared(shared_init_params, B)
 
         elif init_mode == "init_pool":
-            batched_params, init_indices = prepare_batched_params_pool(init_pool, B)
-
-        elif init_mode == "random_init":
             if args.force_test_from_train:
-                # Each test sample reuses one of the training inits (chosen at random).
-                # Training samples still get fresh random inits, which are collected as we go.
+                # Training samples draw from pool normally; we collect those inits.
+                # Test samples reuse one of the collected training inits (chosen at random).
                 per_sample_inits = []
+                init_indices = []
                 for i in range(B):
                     global_idx = b_idx * args.bs + i
                     if global_idx < n_train:
-                        init_p = get_init_params(make_model())
-                        train_inits_collected.append(init_p)
+                        idx = random.randint(0, len(init_pool) - 1)
+                        init_indices.append(idx)
+                        train_inits_collected.append(init_pool[idx])
+                        per_sample_inits.append(init_pool[idx])
                     else:
                         init_p = random.choice(train_inits_collected)
-                    per_sample_inits.append(init_p)
+                        init_indices.append(None)
+                        per_sample_inits.append(init_p)
                 param_dicts = [
                     {k: v.detach().clone().requires_grad_(True) for k, v in p.items()}
                     for p in per_sample_inits
                 ]
                 batched_params = stack_param_dicts(param_dicts)
             else:
-                batched_params, per_sample_inits = prepare_batched_params_random(make_model, B, device)
+                batched_params, init_indices = prepare_batched_params_pool(init_pool, B)
+
+        elif init_mode == "random_init":
+            batched_params, per_sample_inits = prepare_batched_params_random(make_model, B, device)
 
         # --- Train ---
         final_params_local, buffers_local = train_inr_batched_rank(
@@ -398,7 +450,10 @@ def main(args):
             if init_mode == "shared_init":
                 save_dict["init"] = shared_init_params
             elif init_mode == "init_pool":
-                save_dict["init"] = init_pool[init_indices[i]]
+                if per_sample_inits is not None:
+                    save_dict["init"] = per_sample_inits[i]
+                else:
+                    save_dict["init"] = init_pool[init_indices[i]]
             elif init_mode == "random_init":
                 save_dict["init"] = per_sample_inits[i]
 
@@ -433,6 +488,19 @@ if __name__ == "__main__":
     parser.add_argument("--hidden_layers", type=int, default=1)
     parser.add_argument("--hidden_omega_0", type=float, default=30.0)
 
+    # === Model architecture ===
+    parser.add_argument("--model_arch", type=str, default="siren",
+                        choices=["siren", "inr"],
+                        help="Model architecture: siren = original SIREN, "
+                             "inr = DWS INR network")
+    # INR-specific options
+    parser.add_argument("--up_scale", type=int, default=4,
+                        help="INR up_scale factor (hidden_dim = in_dim * up_scale, only for --model_arch inr)")
+    parser.add_argument("--pe_features", type=int, default=None,
+                        help="Positional encoding features for INR (None = no PE, only for --model_arch inr)")
+    parser.add_argument("--fix_pe", type=str2bool, default=True,
+                        help="Use fixed positional encoding (only for --model_arch inr with --pe_features)")
+
     # === Init mode options ===
     parser.add_argument("--init_mode", type=str, default="shared_init",
                         choices=["shared_init", "init_pool", "random_init"],
@@ -443,15 +511,15 @@ if __name__ == "__main__":
     parser.add_argument("--num_inits", type=int, default=10,
                         help="Number of initializations in the pool (only for init_pool mode)")
     parser.add_argument("--force_test_from_train", action="store_true",
-                        help="(random_init only) Test samples reuse one of the training init seeds "
-                             "instead of drawing a fresh independent random init")
+                        help="(init_pool only) Test samples reuse one of the pool inits drawn "
+                             "during training instead of drawing independently from the pool")
     parser.add_argument("--seed", type=int, default=42,
                         help="Random seed for reproducibility")
 
     args = parser.parse_args()
 
-    if args.force_test_from_train and args.init_mode != "random_init":
-        parser.error("--force_test_from_train is only meaningful with --init_mode random_init")
+    if args.force_test_from_train and args.init_mode != "init_pool":
+        parser.error("--force_test_from_train is only meaningful with --init_mode init_pool")
 
     # Set seeds for reproducibility
     torch.manual_seed(args.seed)
