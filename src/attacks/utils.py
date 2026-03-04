@@ -265,114 +265,73 @@ class BatchedINRBuilder:
     #     # emb = emb.view(self.batch_size, -1)
     #     return emb
 
-
-    def build_img_from_wts_and_bs(self, wts_and_bs, if_wsfeat: bool = False, requires_grad: bool = False):
-        """Build images from INR weights and biases.
-
-        Args:
-            wts_and_bs: Weights and biases (tuple or WeightSpaceFeatures)
-            if_wsfeat: Whether wts_and_bs is already a WeightSpaceFeatures
-            requires_grad: Whether to preserve gradients
-
-        Returns:
-            Rendered images tensor (B, H, W, C) in [0, 1]
-        """
+    def build_img_from_wts_and_bs(self, wts_and_bs, if_wsfeat=False, requires_grad=False):
         if if_wsfeat:
             wsfeat = wts_and_bs
         else:
             wsfeat = WeightSpaceFeatures(*wts_and_bs).to(self.device)
         coords_shared = get_mgrid(self.sidelen, 2).to(self.device)
-
-        # Create a single template model for functional_call
         model_template = self._create_model_template()
-
         keys = list(dict(model_template.named_parameters()).keys())
+        
         state_dicts = params_to_state_dicts(keys, wsfeat)
+        stacked = {}
+        for key in keys:
+            stacked[key] = torch.stack([sd[key] for sd in state_dicts])
 
-        imgs = []
-        for sd in state_dicts:
-            if requires_grad:
-                # Use functional_call to preserve gradient flow
-                img = functional_call(model_template, sd, (coords_shared,))[0]
-                imgs.append(img)
-            else:
-                with torch.no_grad():
-                    img = functional_call(model_template, sd, (coords_shared,))[0]
-                    imgs.append(img.detach().clone())
+        def single_call(params):
+            out, _ = functional_call(model_template, params, (coords_shared,))
+            return out
 
-        imgs = torch.cat(imgs, dim=0)
+        imgs = vmap(single_call)(stacked)
         imgs = imgs.view(-1, self.sidelen, self.sidelen, self.c_out)
         imgs = (imgs + 1) / 2
-        # imgs = torch.permute(imgs, (0, 3, 1, 2))  # CWH
-
+        
+        if not requires_grad:
+            imgs = imgs.detach()
+        
         return imgs
-
-
+    
     @torch.no_grad()
-    def visualize_reconstruction(self, wts_and_bs, wts_and_bs_adv, x, x_adv=None, eps=None, steps=None, norm=None, plot_dir=".", object="Perturbed", title="Reconstruction"):
-        x = torch.permute(x, (0, 2, 3, 1)).to(self.device, non_blocking=True)  # (B,N,3)
-        if x_adv is not None:
-            x_adv = torch.permute(x_adv, (0, 2, 3, 1)).to(self.device, non_blocking=True)  # (B,N,3)
-
+    def visualize_reconstruction(self, wts_and_bs, x, wts_and_bs_adv=None, x_adv=None, eps=None, steps=None, norm=None, plot_dir=".", object="Perturbed", title="Reconstruction"):
+        x = torch.permute(x, (0, 2, 3, 1)).to(self.device, non_blocking=True)
         coords_shared = get_mgrid(self.sidelen, 2).to(self.device)
-        model_template, batched_params, _ = self._load_wts_and_bs(wts_and_bs)
-        _, batched_params_adv, _ = self._load_wts_and_bs(wts_and_bs_adv)
 
-        recon = vmap(self._single_forward, in_dims=(None, 0, None, None))(model_template, batched_params, {}, coords_shared)
-        recon = torch.permute(recon.view(-1, self.c_out, self.sidelen, self.sidelen), (0, 2, 3, 1)).to(self.device, non_blocking=True)  # (B,N,3)
-        recon_adv = vmap(self._single_forward, in_dims=(None, 0, None, None))(model_template, batched_params_adv, {}, coords_shared)
-        recon_adv = torch.permute(recon_adv.view(-1, self.c_out, self.sidelen, self.sidelen), (0, 2, 3, 1)).to(self.device, non_blocking=True)  # (B,N,3)
-        num_show = min(4, recon.shape[0])
+        def recon(wts):
+            mt, bp, _ = self._load_wts_and_bs(wts)
+            out = vmap(self._single_forward, in_dims=(None, 0, None, None))(mt, bp, {}, coords_shared)
+            return out.view(-1, self.sidelen, self.sidelen, self.c_out)
 
-        # plot 4 columns - orig img, reconstruction from orig, perturbed img, reconstruction from perturbed
-        num_cols = 4 if x_adv is not None else 3
-        fig, axes = plt.subplots(num_show, num_cols, figsize=(2 * num_cols, 2 * num_show))
+        def to_img(t):
+            return ((t.detach().cpu() + 1.0) / 2.0).clamp(0, 1).numpy()
+
+        recon_clean = recon(wts_and_bs)
+        ref = x  # MSE reference
+
+        panels = [(x, "Original", None), (recon_clean, "Recon", x)]
+        if x_adv is not None:
+            x_adv = torch.permute(x_adv, (0, 2, 3, 1)).to(self.device, non_blocking=True)
+            panels.append((x_adv, object, None))
+            ref = x_adv
+        if wts_and_bs_adv is not None:
+            panels.append((recon(wts_and_bs_adv), f"{object} Recon", ref))
+
+        num_show = min(4, x.shape[0])
+        fig, axes = plt.subplots(num_show, len(panels), figsize=(2 * len(panels), 2 * num_show))
         if eps:
             fig.suptitle(f"eps={eps}, steps={steps}, norm={norm}", y=0.98)
         if num_show == 1:
             axes = np.array([axes])
         for i in range(num_show):
-            col_idx = 0
-            mse = torch.mean((x[i] - recon[i]) ** 2).item()
+            for j, (data, label, mse_ref) in enumerate(panels):
+                axes[i, j].imshow(to_img(data[i]))
+                if mse_ref is not None:
+                    mse = torch.mean((mse_ref[i] - data[i]) ** 2).item()
+                    axes[i, j].set_title(f"{label}\n(MSE={mse:.4f})")
+                else:
+                    axes[i, j].set_title(label)
+                axes[i, j].axis("off")
 
-            x_img = x[i].detach().cpu()
-            pred_img = recon[i].detach().cpu()
-            pred_adv_img = recon_adv[i].detach().cpu()
-
-            x_img = (x_img + 1.0) / 2.0
-            pred_img = (pred_img + 1.0) / 2.0
-            pred_adv_img = (pred_adv_img + 1.0) / 2.0
-
-            x_img = x_img.clamp(0, 1).numpy()
-            pred_img = pred_img.clamp(0, 1).numpy()
-            pred_adv_img = pred_adv_img.clamp(0, 1).numpy()
-
-            
-            axes[i, col_idx].imshow(x_img)
-            axes[i, col_idx].set_title("Original")
-            axes[i, col_idx].axis("off")
-            col_idx += 1
-
-            axes[i, col_idx].imshow(pred_img)
-            axes[i, col_idx].set_title(f"Original Recon\n(MSE={mse:.4f})")
-            axes[i, col_idx].axis("off")
-            col_idx += 1
-
-            if x_adv is not None:
-                mse_adv = torch.mean((x_adv[i] - recon_adv[i]) ** 2).item()
-                x_adv_img = x_adv[i].detach().cpu()
-                x_adv_img = (x_adv_img + 1.0) / 2.0
-                x_adv_img = x_adv_img.clamp(0, 1).numpy()
-                axes[i, col_idx].imshow(x_adv_img)
-                axes[i, col_idx].set_title(object)
-                axes[i, col_idx].axis("off")
-                col_idx += 1
-                
-            axes[i, col_idx].imshow(pred_adv_img)
-            axes[i, col_idx].set_title(f"{object} Recon" + (f"\n(MSE={mse_adv:.4f})" if x_adv is not None else ""))
-            axes[i, col_idx].axis("off")
-
-            plt.subplots_adjust(hspace=0.1) # 행 간격을 0.1로 타이트하게 조정
         plt.tight_layout()
         os.makedirs(plot_dir, exist_ok=True)
         plt.savefig(f"{plot_dir}/{title}.png")
