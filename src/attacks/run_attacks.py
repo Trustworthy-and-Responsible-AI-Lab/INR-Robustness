@@ -17,7 +17,6 @@ from attacks.utils import BatchedINRBuilder, DEFAULT_EPS, DEFAULT_EPS_STD
 from attacks.mwt_e2e_attack import main as run_end_to_end_attack
 
 from attacks.hypernet.train_hypernet.train_img_neural_process import main as run_train_hypernet
-from attacks.hypernet.hypernet_attack import main as run_hypernet_attack
 from attacks.surrogate.train_surrogate import main as run_train_surrogate
 
 from attacks.model_loading import load_victim_model, load_victim_for_at, load_at_defended_victim_model
@@ -25,8 +24,8 @@ from attacks.model_loading import load_transfer as run_train_transfer_surrogate
 from attacks.training import *
 from attacks.attack_methods import (
     run_pgd,
+    run_pgd_against_surrogate,
     run_image_gaussian_attack,
-    run_image_transfer_attack,
     run_inr_perturbation_attack,
     run_inr_pgd_attack,
     run_embedding_pgd_attack,
@@ -73,7 +72,7 @@ class Attacks:
         self.base_path = base_path
         self.path_config = PathConfig(base_path=base_path)
 
-        self._wandb_manager = wandb_manager
+        self.wandb = wandb_manager
 
         # Defense configuration
         self.defense_config = defense_config
@@ -92,16 +91,16 @@ class Attacks:
         self.inr_config = None
         self.custom_siren_path = None
 
-    @property
-    def wandb(self) -> WandbManager:
-        """Get wandb manager, creating default disabled one if not provided."""
-        if self._wandb_manager is None:
-            self._wandb_manager = WandbManager(enabled=False)
-        return self._wandb_manager
+    # @property
+    # def wandb(self) -> WandbManager:
+    #     """Get wandb manager, creating default disabled one if not provided."""
+    #     if self._wandb_manager is None:
+    #         self._wandb_manager = WandbManager(enabled=False)
+    #     return self._wandb_manager
 
-    def set_wandb_manager(self, manager: WandbManager):
-        """Set wandb manager (for suite integration)."""
-        self._wandb_manager = manager
+    # def set_wandb_manager(self, manager: WandbManager):
+    #     """Set wandb manager (for suite integration)."""
+    #     self._wandb_manager = manager
 
     def get_siren_path(self):
         """Get SIREN path (custom or INR-config-aware default)."""
@@ -750,23 +749,27 @@ class Attacks:
             result = {}
 
         # Ensure result is a dict
-        if not isinstance(result, dict):
-            result = {"raw_result": result}
+        # if not isinstance(result, dict):
+        #     result = {"raw_result": result}
 
         # Standardize keys
-        standardized = {
-            "clean_acc": result.get("clean_acc", 0.0),
-            "adv_acc": result.get("adv_acc", 0.0),
-            "total": result.get("total", result.get("total_samples", 0)),
-            "eps": result.get("eps", None),
-            "steps": result.get("steps", None),
-            "gamma": result.get("gamma", None),
-            "status": result.get("status", "success"),
-            # Defense information
-            "defense_enabled": self.defense_enabled,
-            "defense_type": self.defense_type,
-            "defense_params": self.defense_params if self.defense_enabled else None,
-        }
+        # standardized = {
+        #     "cls_acc": result.get("cls_acc", 0.0),
+        #     "surrogate_clean_acc": result.get("surrogate_clean_acc", 0.0),
+        #     "surrogate_adv_acc": result.get("surrogate_adv_acc", 0.0),
+        #     "clean_acc": result.get("clean_acc", 0.0),
+        #     "adv_acc": result.get("adv_acc", 0.0),
+        #     "total": result.get("total", result.get("total_samples", 0)),
+        #     "eps": result.get("eps", None),
+        #     "steps": result.get("steps", None),
+        #     "gamma": result.get("gamma", None),
+        #     "status": result.get("status", "success"),
+        #     # Defense information
+        #     "defense_enabled": self.defense_enabled,
+        #     "defense_type": self.defense_type,
+        #     "defense_params": self.defense_params if self.defense_enabled else None,
+        # }
+        standardized = result
 
         # Add any additional fields from result
         for key in ["error_msg", "checkpoint_path", "training_time_sec", "attack_time_sec"]:
@@ -805,16 +808,8 @@ class Attacks:
             "inr2vec": train_inr2vec,
         }
 
-        train_func = training_func_map[model_type]
-
-        # Pass INR config if available (for ablation studies)
-        # if self.inr_config is not None:
-        kwargs['inr_config'] = self.inr_config
-        kwargs['siren_path'] = self.inr_config.get_inr_path(base_path=self.base_path, dataset=self.dataset_name)
-        kwargs['prefix'] = self.inr_config.prefix
-
         try:
-            result = train_func(
+            result = training_func_map[model_type](
                 dataset_name=self.dataset_name,
                 base_path=self.base_path,
                 **kwargs
@@ -1276,14 +1271,6 @@ class Attacks:
         "i2e-naive": run_train_surrogate,
         "transfer": run_train_transfer_surrogate,
     }
-    # SURROGATE_ATTACK_FUNC = {
-    #     "i2i-hypernet": run_pgd,
-    #     "i2i-fd": run_pgd,
-    #     "i2i-naive": run_pgd,
-    #     "i2e-fd": run_pgd,
-    #     "i2e-naive": run_pgd,
-    #     "transfer": run_pgd,
-    # }
     DATALOADER_MAP = {
         "inr": SirenAndOriginalDataset,
         "embedding": SirenOriginalAndEmbeddingDataset,
@@ -1296,6 +1283,7 @@ class Attacks:
         **kwargs: Any,
     ) -> Optional[Dict[str, Any]]:
         kwargs["path_config"] = self.path_config
+        kwargs["inr_config"] = self.inr_config
         kwargs["exp_plot_path"] = self.exp_plot_path
         kwargs["attack_type"] = self.attack_type
             
@@ -1326,7 +1314,6 @@ class Attacks:
         victim_wrapped = load_victim_model(
                                         dataset_name=self.dataset_name,
                                         victim_model=self.victim_model, 
-                                        inr_config=self.inr_config, 
                                         device=self.device, 
                                         load_state=True, 
                                         return_wrapped=True,
@@ -1364,12 +1351,13 @@ class Attacks:
             datasets = {s: self.DATALOADER_MAP[loader_type](**dataloader_kwargs, split=s) for s in split}
             return tuple(DataLoader(dset, batch_size=kwargs.get("batch_size", 128), shuffle=s=='train', num_workers=2, drop_last=False) for s, dset in datasets.items())
 
+        result = {}
         if kwargs.get("evaluate_classifier", False):
             print("Evaluating classifier accuracy on clean test set")
             kwargs["dataloader"] = (None, None, _build_dataloader(loader_type="inr", split=["test"])[0])
             res = run_evaluate_classifiers(**kwargs)
-            print(f"Classifier accuracy on {self.dataset_name}: {res['clean_acc']:.4f}")
-            return res
+            print(f"Classifier accuracy on {self.dataset_name}: {res['cls_acc']:.4f}")
+            result = result | res
         
         if self.attack_space == "image":
             assert self.attack_type in ("gaussian", "transfer", "e2e", "i2i-hypernet", "i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive", "inr2vec", "mlp")
@@ -1388,10 +1376,17 @@ class Attacks:
                 type="FD" if "fd" in self.attack_type else "Naive",
                 **kwargs,
             )
+            if kwargs.get('attack_against_surrogate', False):
+                res = run_pgd_against_surrogate(
+                    dataset_name=self.dataset_name,
+                    **kwargs)
+                result = result | res
 
-            result = run_pgd(
+            res = run_pgd(
                 dataset_name=self.dataset_name,
                 **kwargs)
+            result = result | res
+        
                             
             self.wandb.log({
                 "clean_acc": result["clean_acc"],
