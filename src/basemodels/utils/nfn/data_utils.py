@@ -14,7 +14,7 @@ from torchvision.datasets import MNIST, CIFAR10, FashionMNIST
 import pandas as pd
 import PIL.Image as Image
 from .nfn.common import state_dict_to_tensors
-from inr.make_inr_optimized_new import flat_to_params_dict
+from inr.make_inr_init import flat_to_params_dict
 
 
 def cycle(loader):
