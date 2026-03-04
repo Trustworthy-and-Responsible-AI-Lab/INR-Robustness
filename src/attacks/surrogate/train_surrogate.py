@@ -216,12 +216,11 @@ class SurrogateTrainer:
         loss_cls = celoss(y_pred, labels)
         
         # with torch.no_grad():
-        #     pred_imgs = builder.build_img_from_wts_and_bs(pred_wsfeat, if_wsfeat=True)
-        #     pred_imgs = pred_imgs.permute(0, 3, 1, 2) * 2.0 - 1.0  # [-1, 1] 범위
+        pred_imgs = self.builder.build_img_from_wts_and_bs(pred_wsfeat, if_wsfeat=True, requires_grad=True)
+        pred_imgs = pred_imgs.permute(0, 3, 1, 2) * 2.0 - 1.0  # [-1, 1] 범위
+        loss_img_recon = torch.nn.functional.mse_loss(pred_imgs, imgs)
 
-        # loss_img_recon = torch.nn.functional.mse_loss(pred_imgs, imgs)
-
-        loss = self.lam_inr * loss_inr + self.lam_cls * loss_cls
+        loss = self.lam_inr * loss_inr + self.lam_cls * loss_cls + self.lam_recon * loss_img_recon
 
         loss_der = torch.tensor(0.0, device=device)
         
@@ -274,7 +273,7 @@ class SurrogateTrainer:
             "inr": float(loss_inr.item()),
             "cls": float(loss_cls.item()),
             "der": float(loss_der.item()) if self.if_FD else 0.0,
-            "recon": 0.0,
+            "recon": float(loss_img_recon.item()),
             "acc": float((y_pred.argmax(dim=1) == labels).float().mean().item()),
         }
 
@@ -318,7 +317,7 @@ class SurrogateTrainer:
                         flat_pred_inr = self.surrogate(flat_x)
                         pred_wsfeat = unflatten_to_wsfeat(flat_pred_inr, self.weight_shapes, self.bias_shapes)
 
-                        self.builder.visualize_reconstruction(target_wsfeat, pred_wsfeat, img, plot_dir=self.exp_plot_path, object="Predicted", title=f"train_{global_step}")
+                        self.builder.visualize_reconstruction(wts_and_bs=target_wsfeat, wts_and_bs_adv=pred_wsfeat, x=img, plot_dir=self.exp_plot_path, object="Predicted", title=f"train_{global_step}")
                     self.surrogate.train()
 
             val_result = self.evaluate_surrogate(self.valloader)
