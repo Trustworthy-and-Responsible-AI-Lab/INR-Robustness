@@ -15,3 +15,5 @@ assets/
 *.ipynb
 *.out
 *.png
+*.pt
+*.pth
