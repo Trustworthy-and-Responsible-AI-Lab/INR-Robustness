@@ -109,7 +109,8 @@ class PathConfig:
             lr = attack_params.get("lr", 5e-5)
             kl_weight = attack_params.get("kl_weight", 0.1)
             fw_weight = attack_params.get("fw_weight", 100)
-            param_parts = [str(lr), str(kl_weight), str(fw_weight)]
+            cls_weight = attack_params.get("cls_weight", 1.0)
+            param_parts = [str(lr), str(kl_weight), str(fw_weight), str(cls_weight)]
 
         elif attack_type in ("i2i-fd", "i2e-fd"):
             lr = attack_params.get("lr", 5e-5)
@@ -117,17 +118,16 @@ class PathConfig:
             lam_inr = attack_params.get("lam_inr", 100.0)
             lam_der = attack_params.get("lam_der", 0.1 if attack_type == 'i2i-fd' else 0.001)
             lam_cls = attack_params.get("lam_cls", 0.1)
-            # lam_recon = attack_params.get("lam_recon", 0.1)
+            lam_recon = attack_params.get("lam_recon", 0.1)
             alpha = attack_params.get("alpha", 0.0001)
-            param_parts = [str(lr), str(lam_emb) if attack_type == 'i2e-fd' else str(lam_inr), str(lam_der), str(lam_cls) if attack_type == 'i2i-fd' else "", str(alpha)]
+            param_parts = [str(lr), str(lam_emb) if attack_type == 'i2e-fd' else str(lam_inr), str(lam_der), str(lam_cls) if attack_type == 'i2i-fd' else "", str(lam_recon), str(alpha)]
 
         elif attack_type in ("i2i-naive", "i2e-naive"):
             lr = attack_params.get("lr", 5e-5)
             lam_inr = attack_params.get("lam_inr", 100.0)
             lam_cls = attack_params.get("lam_cls", 0.1)
             lam_recon = attack_params.get("lam_recon", 0.1)
-
-            param_parts = [str(lr)] if attack_type == "i2e-naive" else [str(lr), str(lam_inr), str(lam_cls)]
+            param_parts = [str(lr)] if attack_type == "i2e-naive" else [str(lr), str(lam_inr), str(lam_cls), str(lam_recon)]
 
         # Get base checkpoint directory from PathConfig
         ckpt_dir = self.get_attack_checkpoint_dir(
