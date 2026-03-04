@@ -3,6 +3,7 @@ import torch.nn.functional as F
 
 from .diff_operators import *
 from .modules  import *
+from .utils import hypo_params_to_wsfeat
 
 
 def image_mse(mask, model_output, gt):
@@ -71,11 +72,14 @@ def hypo_weight_loss(model_output):
     return weight_sum * (1 / total_weights)
 
 
-def image_hypernetwork_loss(mask, kl, fw, model_output, gt):
+def cls_loss(model_output, gt, victim_cls):
+    return F.cross_entropy(victim_cls(hypo_params_to_wsfeat(model_output['hypo_params'])), gt['label'])
+
+def image_hypernetwork_loss(mask, kl, fw, cls, victim_cls, model_output, gt):
     return {'img_loss': image_mse(mask, model_output, gt)['img_loss'],
             'latent_loss': kl * latent_loss(model_output),
-            'hypo_weight_loss': fw * hypo_weight_loss(model_output)}
-
+            'hypo_weight_loss': fw * hypo_weight_loss(model_output),
+            'cls_loss': cls * cls_loss(model_output, gt, victim_cls)}
 
 def function_mse(model_output, gt):
     return {'func_loss': ((model_output['model_out'] - gt['func']) ** 2).mean()}

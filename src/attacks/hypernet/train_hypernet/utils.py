@@ -13,6 +13,7 @@ from skimage.metrics import peak_signal_noise_ratio as compare_psnr
 from .dataio import *
 from .diff_operators import *
 from .meta_modules import *
+from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
 
 def cond_mkdir(path):
     if not os.path.exists(path):
@@ -192,7 +193,7 @@ def write_helmholtz_summary(model, model_input, gt, model_output, writer, total_
         hypernet_activation_summary(model, model_input, gt, model_output, writer, total_steps, prefix)
 
 
-def write_image_summary_small(image_resolution, mask, model, model_input, gt, model_output, writer, total_steps, prefix='train_'):
+def write_image_summary_small(image_resolution, mask, model_input, gt, model_output, writer, total_steps, prefix='train_'):
     if mask is None:
         gt_img = lin2img(gt['img'], image_resolution)
         gt_dense = gt_img
@@ -213,15 +214,14 @@ def write_image_summary_small(image_resolution, mask, model, model_input, gt, mo
     #                      global_step=total_steps)
 
     output_vs_gt = torch.cat((gt_img, pred_img), dim=-1)
-    writer.add_image(prefix + 'gt_vs_pred', make_grid(output_vs_gt, scale_each=False, normalize=True),
-                     global_step=total_steps)
+    writer.log_image(prefix + 'gt_vs_pred', make_grid(output_vs_gt, scale_each=False, normalize=True), step=total_steps)
     write_psnr(pred_img, gt_dense, writer, total_steps, prefix + 'img_dense_')
 
     min_max_summary(prefix + 'coords', model_input['coords'], writer, total_steps)
     min_max_summary(prefix + 'pred_img', pred_img, writer, total_steps)
     min_max_summary(prefix + 'gt_img', gt_img, writer, total_steps)
 
-    hypernet_activation_summary(model, model_input, gt, model_output, writer, total_steps, prefix)
+    # hypernet_activation_summary(model, model_input, gt, model_output, writer, total_steps, prefix)
 
 
 def make_contour_plot(array_2d,mode='log'):
@@ -291,7 +291,7 @@ def hypernet_activation_summary(model, model_input, gt, model_output, writer, to
         hypo_parameters, embedding = model.get_hypo_net_weights(model_input)
 
         for name, param in hypo_parameters.items():
-            writer.add_histogram(prefix + name, param.cpu(), global_step=total_steps)
+            writer.log_histogram(prefix + name, param.cpu(), step=total_steps)
 
         writer.add_histogram(prefix + 'latent_code', embedding.cpu(), global_step=total_steps)
 
@@ -565,8 +565,8 @@ def write_audio_summary(logging_root_path, model, model_input, gt, model_output,
 
 
 def min_max_summary(name, tensor, writer, total_steps):
-    writer.add_scalar(name + '_min', tensor.min().detach().cpu().numpy(), total_steps)
-    writer.add_scalar(name + '_max', tensor.max().detach().cpu().numpy(), total_steps)
+    writer.log({name + '_min': tensor.min().detach().cpu().numpy()}, total_steps)
+    writer.log({name + '_max': tensor.max().detach().cpu().numpy()}, total_steps)
 
 
 def write_psnr(pred_img, gt_img, writer, iter, prefix):
@@ -591,5 +591,16 @@ def write_psnr(pred_img, gt_img, writer, iter, prefix):
         psnrs.append(psnr)
         ssims.append(ssim)
 
-    writer.add_scalar(prefix + "psnr", np.mean(psnrs), iter)
-    writer.add_scalar(prefix + "ssim", np.mean(ssims), iter)
+    writer.log({prefix + "psnr": np.mean(psnrs)}, iter)
+    writer.log({prefix + "ssim": np.mean(ssims)}, iter)
+
+
+def hypo_params_to_wsfeat(hypo_params):
+    weights = []
+    biases = []
+    for name, param in hypo_params.items():
+        if 'weight' in name:
+            weights.append(param.unsqueeze(1))  # (B, out, in) → (B, 1, out, in)
+        elif 'bias' in name:
+            biases.append(param.unsqueeze(1))   # (B, out) → (B, 1, out)
+    return WeightSpaceFeatures(tuple(weights), tuple(biases))

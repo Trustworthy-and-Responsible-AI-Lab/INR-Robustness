@@ -104,11 +104,11 @@ class ConvolutionalNeuralProcessImplicit2DHypernet(nn.Module):
                  image_resolution=None, 
                  hidden_features=None, 
                  num_hidden_layers=None,
-                 partial_conv=False):
+                 partial_conv=False,
+                 ):
         
         super().__init__()
         latent_dim = 256
-
         if partial_conv:
             self.encoder = PartialConvImgEncoder(channel=in_features, image_resolution=image_resolution)
         else:
@@ -136,7 +136,6 @@ class ConvolutionalNeuralProcessImplicit2DHypernet(nn.Module):
         hypo_params = self.hyper_net(embedding)
 
         model_output = self.hypo_net(model_input, params=hypo_params)
-
         return {'model_in': model_output['model_in'], 'model_out': model_output['model_out'], 'latent_vec': embedding,
                 'hypo_params': hypo_params}
 

@@ -62,7 +62,7 @@ class SurrogateClassifier(nn.Module):
         self.victim_wrapped = victim_wrapped
 
     def forward(self, x, return_wsfeats=False):
-        inr, _ = self.surrogate.get_hypo_net_weights({'img_sparse': x}, eval=True)
+        inr, _ = self.surrogate.get_hypo_net_weights({'img_sparse': x})
         hypo_params_state_dicts = convert_to_state_dicts(inr)
         wts_and_bs = [state_dict_to_tensors(sd) for sd in hypo_params_state_dicts]
         wts_and_bs = default_collate(wts_and_bs)

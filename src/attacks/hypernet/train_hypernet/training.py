@@ -10,9 +10,10 @@ import numpy as np
 import os
 import shutil
 
+from .utils import hypo_params_to_wsfeat
 
-def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_checkpoint, model_dir, loss_fn,
-          summary_fn, val_dataloader=None, double_precision=False, clip_grad=False, use_lbfgs=False, loss_schedules=None):
+def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_checkpoint, checkpoints_dir, loss_fn,
+          builder=None, wandb_manager=None, val_dataloader=None, double_precision=False, clip_grad=False, use_lbfgs=False, exp_plot_dir=None):
 
     optim = torch.optim.Adam(lr=lr, params=model.parameters())
 
@@ -21,23 +22,6 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
     if use_lbfgs:
         optim = torch.optim.LBFGS(lr=lr, params=model.parameters(), max_iter=50000, max_eval=50000,
                                   history_size=50, line_search_fn='strong_wolfe')
-
-    # if os.path.exists(model_dir):
-    #     val = input("The model directory %s exists. Overwrite? (y/n)"%model_dir)
-    #     if val == 'y':
-    #         shutil.rmtree(model_dir)
-
-    os.makedirs(model_dir, exist_ok=True)
-
-    summaries_dir = os.path.join(model_dir, 'summaries')
-    # utils.cond_mkdir(summaries_dir)
-    os.makedirs(summaries_dir, exist_ok=True)
-
-    checkpoints_dir = os.path.join(model_dir, 'checkpoints')
-    # utils.cond_mkdir(checkpoints_dir)
-    os.makedirs(checkpoints_dir, exist_ok=True)
-
-    writer = SummaryWriter(summaries_dir)
 
     total_steps = 0
     with tqdm(total=len(train_dataloader) * epochs) as pbar:
@@ -78,20 +62,26 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
                 for loss_name, loss in losses.items():
                     single_loss = loss.mean()
 
-                    if loss_schedules is not None and loss_name in loss_schedules:
-                        writer.add_scalar(loss_name + "_weight", loss_schedules[loss_name](total_steps), total_steps)
-                        single_loss *= loss_schedules[loss_name](total_steps)
+                    # if loss_schedules is not None and loss_name in loss_schedules:
+                    #     writer.add_scalar(loss_name + "_weight", loss_schedules[loss_name](total_steps), total_steps)
+                    #     single_loss *= loss_schedules[loss_name](total_steps)
 
-                    writer.add_scalar(loss_name, single_loss, total_steps)
                     train_loss += single_loss
-
                 train_losses.append(train_loss.item())
-                writer.add_scalar("total_train_loss", train_loss, total_steps)
 
+                losses["total_train_loss"] = train_loss
+                wandb_manager.log(losses, total_steps)
+
+                loss_dict = {k: f"{v.item():.4f}" for k, v in losses.items()}
+                # print(f"Step {total_steps}, Loss: {train_loss.item():.4f}", loss_dict)
                 if not total_steps % steps_til_summary:
-                    torch.save(model.state_dict(),
-                               os.path.join(checkpoints_dir, 'model_current.pth'))
-                    summary_fn(model, model_input, gt, model_output, writer, total_steps)
+                    torch.save(model.state_dict(), os.path.join(checkpoints_dir, 'model_current.pth'))
+                    
+                    builder.visualize_reconstruction(wts_and_bs=hypo_params_to_wsfeat(model_output['hypo_params']), 
+                                                     x=model_input['img_sparse'], 
+                                                     plot_dir=exp_plot_dir, 
+                                                     title=f"train_{total_steps}")
+
 
                 if not use_lbfgs:
                     optim.zero_grad()
@@ -120,7 +110,7 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
                                 val_loss = loss_fn(model_output, gt)
                                 val_losses.append(val_loss)
 
-                            writer.add_scalar("val_loss", np.mean(val_losses), total_steps)
+                            wandb_manager.log({"val_loss": np.mean(val_losses)}, total_steps)
                         model.train()
 
                 total_steps += 1
@@ -129,7 +119,8 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
                    os.path.join(checkpoints_dir, 'final.pth'))
         np.savetxt(os.path.join(checkpoints_dir, 'train_losses_final.txt'),
                    np.array(train_losses))
-
+        
+    return model
 
 class LinearDecaySchedule():
     def __init__(self, start_val, final_val, num_steps):
