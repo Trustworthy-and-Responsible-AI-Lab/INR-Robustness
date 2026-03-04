@@ -57,6 +57,9 @@ class ResultsCollector:
         "attack_param_7",
 
         # Core results
+        "cls_acc",
+        "surrogate_clean_acc",
+        "surrogate_adv_acc",
         "clean_acc",
         "adv_acc",
         "total_samples",
@@ -154,6 +157,9 @@ class ResultsCollector:
 
         # Core results
         row["clean_acc"] = attack_result.get("clean_acc", "")
+        row["cls_acc"] = attack_result.get("cls_acc", "")
+        row["surrogate_clean_acc"] = attack_result.get("surrogate_clean_acc", "")
+        row["surrogate_adv_acc"] = attack_result.get("surrogate_adv_acc", "")
         row["adv_acc"] = attack_result.get("adv_acc", "")
         row["total_samples"] = attack_result.get("total", attack_result.get("total_samples", ""))
 

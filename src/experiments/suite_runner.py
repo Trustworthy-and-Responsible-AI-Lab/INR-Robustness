@@ -582,9 +582,9 @@ class ExperimentSuite:
                 exp_config=exp.to_dict(),
                 attack_result=standardized_result
             )
-
-            print(f"  Clean Acc: {standardized_result.get('clean_acc', 'N/A'):.4f}, "
-                  f"Adv Acc: {standardized_result.get('adv_acc', 'N/A'):.4f}")
+            print(f"Suite result: {standardized_result}")
+            # print(f"  Clean Acc: {standardized_result.get('clean_acc', 'N/A'):.4f}, "
+            #       f"Adv Acc: {standardized_result.get('adv_acc', 'N/A'):.4f}")
 
             return standardized_result
 
