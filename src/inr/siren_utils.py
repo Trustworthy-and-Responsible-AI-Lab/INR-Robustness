@@ -1,8 +1,6 @@
-import math
 import numpy as np
 import torch
 from torch import nn
-from torch.func import functional_call, grad, vmap
 
 
 
@@ -67,6 +65,7 @@ class Siren(nn.Module):
         outermost_linear=False,
         first_omega_0=30,
         hidden_omega_0=30.,
+        is_first=True,
         **args
     ):
         super().__init__()
@@ -74,7 +73,7 @@ class Siren(nn.Module):
         self.net = []
         self.net.append(
             SineLayer(
-                in_features, hidden_features, is_first=True, omega_0=first_omega_0
+                in_features, hidden_features, is_first=is_first, omega_0=first_omega_0
             )
         )
 

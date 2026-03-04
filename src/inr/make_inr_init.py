@@ -488,9 +488,9 @@ if __name__ == "__main__":
     parser.add_argument("--hidden_omega_0", type=float, default=30.0)
 
     # --- Model options ---
-    parser.add_argument("--bias_zero_init", type=str2bool, default=False,
+    parser.add_argument("--bias_zero_init", type=str2bool, default=False, # True for random_init, False for fixed_init
                         help="Zero-initialize all bias parameters")
-    parser.add_argument("--is_first", type=str2bool, default=True,
+    parser.add_argument("--is_first", type=str2bool, default=True, # True for fixed_init, False for random_init
                         help="Whether to use is_first=True in the first layer of the SIREN")
 
     # --- Init mode ---
