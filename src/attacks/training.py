@@ -47,17 +47,8 @@ def train_nfn(dataset_name: str, base_path: str, **kwargs) -> str:
 
     # Extract INR config from kwargs
     inr_config = kwargs.get('inr_config', None)
-    siren_path = kwargs.get('siren_path', None)
-    siren_prefix = kwargs.get('prefix', None)
-
-    extra_aug = kwargs.get('extra_aug', 0)
-
-    # Use PathConfig for INR-config-aware paths
-    path_config = PathConfig(base_path=base_path)
-
-    # Determine siren path
-    # if siren_path is None:
-    #     siren_path = path_config.get_siren_dir(dataset=dataset_name, inr_config=inr_config)
+    path_config = kwargs.get('path_config', None)
+    extra_aug = 20 if dataset_name == 'cifar' else 10
 
     # Determine save directory (INR-config-aware)
     save_dir = path_config.get_basemodel_dir(model="nfn", dataset=dataset_name, inr_config=inr_config)
@@ -71,11 +62,16 @@ def train_nfn(dataset_name: str, base_path: str, **kwargs) -> str:
     cfg.data_name = dataset_name
     cfg.data_root_dir = base_path
     cfg.siren_clf_dir = save_dir
+    cfg.split_points = SPLIT_POINTS[dataset_name]
 
     # Override dset paths
     if 'dset' not in cfg:
         cfg['dset'] = {}
-    cfg['dset']['siren_path'] = siren_path
+    cfg['dset']['siren_path'] = inr_config.get_inr_path(base_path, dataset_name)
+    cfg['dset']['siren_prefix'] = inr_config.prefix
+    cfg['dset']['split_points'] = SPLIT_POINTS[dataset_name]
+    cfg['dset']['inr_type'] = inr_config.inr_type
+
 
     # Override other kwargs if provided
     if 'batch_size' in kwargs:
@@ -86,8 +82,7 @@ def train_nfn(dataset_name: str, base_path: str, **kwargs) -> str:
         cfg.opt.lr = kwargs['lr']
     if 'seed' in kwargs:
         cfg.seed = kwargs['seed']
-    # if extra_aug > 0:
-    #     cfg.extra_aug = extra_aug
+    cfg.extra_aug = extra_aug
 
     cfg.hidden_features = inr_config.width
     cfg.hidden_layers = inr_config.depth
@@ -127,20 +122,12 @@ def train_nft(dataset_name: str, base_path: str,
 
     # Extract INR config from kwargs
     inr_config = kwargs.get('inr_config', None)
-    siren_path = kwargs.get('siren_path', None)
+    path_config = kwargs.get('path_config', None)
+    siren_path = inr_config.get_inr_path(base_path, dataset_name)
 
     latent_dim = kwargs.get('latent_dim', 256)
-    # extra_aug = kwargs.get('extra_aug', 0)
+    extra_aug = 20 if dataset_name == 'cifar' else 10
 
-    # Use PathConfig for INR-config-aware paths
-    path_config = PathConfig(base_path=base_path)
-
-
-    # Determine siren path
-    # if siren_path is None:
-    #     siren_path = path_config.get_siren_dir(dataset=dataset_name, inr_config=inr_config)
-
-    # Determine save directories (INR-config-aware)
     base_model_dir = path_config.get_basemodel_dir(model="nft", 
                                                    dataset=dataset_name, 
                                                    inr_config=inr_config, 
@@ -170,7 +157,9 @@ def train_nft(dataset_name: str, base_path: str,
     if 'dset' not in cfg:
         cfg['dset'] = {}
     cfg['dset']['siren_path'] = siren_path
-    cfg['dset']['data_path'] = os.path.join(base_path, 'raw')
+    cfg['dset']['siren_prefix'] = inr_config.prefix
+    cfg['dset']['data_path'] = path_config.data_path
+    cfg['dset']['split_points'] = SPLIT_POINTS[dataset_name]
 
     # Override other kwargs
     if 'batch_size' in kwargs:
@@ -179,10 +168,10 @@ def train_nft(dataset_name: str, base_path: str,
         cfg.total_steps = kwargs['total_steps']
     if 'lr' in kwargs:
         cfg.lr = kwargs['lr']
-    # if 'extra_aug' in kwargs:
-    #     cfg.extra_aug = extra_aug
+    if 'extra_aug' in kwargs:
+        cfg.extra_aug = extra_aug
     if 'latent_dim' in kwargs:
-        cfg['pool_cls']['latent_dim'] = kwargs['latent_dim']
+        cfg['pool_cls']['latent_dim'] = latent_dim
 
     if train_encoder:
         # Create wandb manager
@@ -238,15 +227,10 @@ def train_scalegmn(dataset_name: str, base_path: str, **kwargs) -> str:
     from basemodels.utils.scalegmn.utils.helpers import update_common_args
     # Extract INR config from kwargs
     inr_config = kwargs.get('inr_config', None)
-    siren_path = kwargs.get('siren_path', None)
-
-    extra_aug = kwargs.get('extra_aug', 0)
-    # Use PathConfig for INR-config-aware paths
-    path_config = PathConfig(base_path=base_path)
-
-    # Determine siren path
-    if siren_path is None:
-        siren_path = path_config.get_siren_dir(dataset=dataset_name, inr_config=inr_config)
+    path_config = kwargs.get('path_config', None)
+    siren_path = inr_config.get_inr_path(base_path, dataset_name)
+    prefix = inr_config.prefix
+    extra_aug = 0
 
     # Determine save directory (INR-config-aware)
     save_dir = path_config.get_basemodel_dir(model="scalegmn", dataset=dataset_name, inr_config=inr_config)
@@ -256,10 +240,10 @@ def train_scalegmn(dataset_name: str, base_path: str, **kwargs) -> str:
     config_path = os.path.join(SRC_DIR, "basemodels", "configs", f"scalegmn_{dataset_name}.yaml")
     conf = load_config(config_path)
 
+    conf['prefix'] = prefix
     # Override with INR-config-aware paths
     conf['save_dir'] = save_dir
     conf['data']['dataset_path'] = siren_path
-    conf['data']['split_path'] = os.path.join(siren_path, 'splits.json')
     conf['data']['extra_aug'] = extra_aug
 
     # Update layer_layout if inr_config is provided
@@ -393,11 +377,11 @@ def _ensure_dws_splits_json(siren_path: str, dataset_name: str, prefix: str = "r
 
     # Find all SIREN/FFN weight files
     idx_pattern = r"net(\d+)\.pth"
-    label_pattern = r"_(\d)s"
+    label_pattern = r"/(\d)s/"
     idx_to_path, idx_to_label = {}, {}
 
 
-    for sp in glob.glob(f"{siren_path}/{prefix}_[0-9]s/*.pth"):
+    for sp in glob.glob(f"{siren_path}/{prefix}/[0-9]s/*.pth"):
         idx = int(re.search(idx_pattern, sp).group(1))
         idx_to_path[idx] = sp
         label = int(re.search(label_pattern, sp).group(1))
@@ -522,21 +506,9 @@ def train_dws(dataset_name: str, base_path: str,
 
     # Extract INR config for INR-config-aware paths
     inr_config = kwargs.get('inr_config', None)
-    siren_path = kwargs.get('siren_path', None)
+    siren_path = inr_config.get_inr_path(base_path, dataset_name)
+    path_config = kwargs.get('path_config', None)
 
-    # Use PathConfig for INR-config-aware paths
-    path_config = PathConfig(base_path=base_path)
-
-    # Get siren_path from INR config if not explicitly provided
-    if siren_path is None:
-        siren_path = path_config.get_siren_dir(dataset=dataset_name, inr_config=inr_config)
-
-    # Determine INR prefix based on inr_config
-    # inr_prefix = "randinit_smaller"
-    # if inr_config is not None and hasattr(inr_config, 'inr_type') and inr_config.inr_type == "ffn":
-    #     inr_prefix = "ffn"
-
-    # Ensure splits.json and statistics.pth exist for DWS (generate if missing)
     if siren_path is not None:
         _ensure_dws_splits_json(siren_path, dataset_name, prefix=inr_config.prefix)
         _ensure_dws_statistics(siren_path, prefix=inr_config.prefix)
