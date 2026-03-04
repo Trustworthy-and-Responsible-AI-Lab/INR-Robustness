@@ -6,8 +6,8 @@ description: "Train all models and attack with all methods"
 
 # Shared configuration
 defaults:
-  base_path: /nfs/stak/users/hongsa/INR-Robustness
-  output_dir: /nfs/stak/users/hongsa/INR-Robustness/src/exp_results
+  base_path: /workspace/INR-Robustness
+  output_dir: /workspace/INR-Robustness/src/exp_results
 
 # Default INR configuration
 inr_config:
@@ -21,9 +21,9 @@ models:
   - nft
 
 datasets:
-  # - mnist
+  - mnist
   # - fashion
-  - cifar
+  # - cifar
 
 inr_config:
   depth: 1
@@ -31,12 +31,16 @@ inr_config:
   scale: 30
   augment_count: 1
   training_steps: 5000
-  prefix: init_pool
+  prefix: fixed_init
 
 attacks:
   - attack_space: image
     attack_type: gaussian
     params: 
+      steps: 20
+      n_restarts: 1
+      batch_size: 256
+      norm: linf
       evaluate_classifier: True
 
 

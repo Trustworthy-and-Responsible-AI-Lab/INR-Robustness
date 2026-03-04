@@ -6,8 +6,8 @@ description: "Train all models and attack with all methods"
 
 # Shared configuration
 defaults:
-  base_path: /nfs/stak/users/hongsa/INR-Robustness
-  output_dir: /nfs/stak/users/hongsa/INR-Robustness/src/exp_results
+  base_path: /workspace/INR-Robustness
+  output_dir: /workspace/INR-Robustness/src/exp_results
 
 # Default INR configuration
 inr_config:
@@ -17,76 +17,84 @@ inr_config:
   augment_count: 1
   training_steps: 5000
   # prefix: shared_init
-  prefix: random_init
+  prefix: random_init_bz_no_isfirst
 
-# Experiment matrix: Cartesian product
-# Total: 5 models × 3 datasets × 6 attacks = 90 experiments
 models:
-  # - nft
-  # - nfn  # Temporarily disabled - checkpoint trained on different INR data
   - scalegmn
-  # - mwt
-  # - dws
 
 datasets:
   - mnist
-  - fashion
-  - cifar
+  # - cifar
+  # - fashion
+
 
 attacks:
   # Image-space attacks
-  - attack_space: image
-    attack_type: gaussian
-    params: 
-      evaluate_classifier: True
-      batch_size: 64
+  # - attack_space: image
+  #   attack_type: gaussian
+  #   params: 
+  #     steps: 20
+  #     n_restarts: 1
+  #     batch_size: 512
+  #     norm: linf
+  #     evaluate_classifier: True
     
 
   # - attack_space: image
   #   attack_type: transfer
-  #   params: {}
+  #   params: 
+  #     steps: 20
+  #     n_restarts: 1
+  #     batch_size: 512
+  #     norm: linf
+  #     evaluate_classifier: True
 
-  # - attack_space: image
-  #   attack_type: i2i-hypernet
-  #   params:
-  #     lr: 5.0e-05
-  #     kl_weight: 0.1
-  #     fw_weight: 100
-  #     epochs: 100
+
+  - attack_space: image
+    attack_type: i2i-hypernet
+    params:
+      lr: 5.0e-05
+      kl_weight: 0.1
+      fw_weight: 100
+      cls_weight: 1.0
+      epochs: 100
+      steps: 20
+      norm: linf
+      batch_size: 64
+      n_restarts: 1 
+      # evaluate_classifier: true
+      attack_against_surrogate: True
 
   # - attack_space: image
   #   attack_type: i2i-naive
   #   params:
   #     lr: 5.0e-05
-  #     lam_inr: 1.0 # instead of lam_emb
+  #     lam_inr: 1.0 
+  #     lam_cls: 0.1
+  #     lam_recon: 1.0
   #     epochs: 100
+  #     batch_size: 64
+  #     n_restarts: 1
+  #     steps: 20 
+  #     # evaluate_classifier: True
+  #     attack_against_surrogate: True
+
 
   # - attack_space: image
   #   attack_type: i2i-fd
   #   params:
-  #     lr: 5.0e-05
+  #     lr: 5.0e-04
   #     lam_inr: 100.0 # instead of lam_emb
   #     lam_der: 0.1
   #     lam_cls: 0.1
+  #     lam_recon: 0.1
   #     alpha: 0.0001
   #     epochs: 100
+  #     batch_size: 64
+  #     n_restarts: 1 
+  #     steps: 20
+  #     attack_against_surrogate: true
 
-  # - attack_space: image
-  #   attack_type: i2e-naive
-  #   params:
-  #     lr: 5.0e-05
-  #     lam_emb: 1.0
-  #     epochs: 100
-
-  # - attack_space: image
-  #   attack_type: i2e-fd
-  #   params:
-  #     lr: 5.0e-05
-  #     lam_emb: 1.0
-  #     lam_der: 0.001
-  #     lam_cls: 0.1
-  #     alpha: 0.0001
-  #     epochs: 100
 
 
 # Execution settings

@@ -6,15 +6,15 @@ description: "Train all models and attack with all methods"
 
 # Shared configuration
 defaults:
-  base_path: /nfs/stak/users/hongsa/INR-Robustness
-  output_dir: /nfs/stak/users/hongsa/INR-Robustness/src/exp_results
+  base_path: /workspace/INR-Robustness
+  output_dir: /workspace/INR-Robustness/src/exp_results
 
 models:
   - nfn  # Temporarily disabled - checkpoint trained on different INR data
 
 datasets:
-  # - mnist
-  - fashion
+  - mnist
+  # - fashion
   # - cifar
 
 # Default INR configuration
@@ -24,38 +24,56 @@ inr_config:
   scale: 30
   augment_count: 1
   training_steps: 5000
-  prefix: init_pool
+  prefix: fixed_init
 
 
 attacks:
   # Image-space attacks
-  - attack_space: image
-    attack_type: gaussian
-    params: 
-      batch_size: 512
-      # evaluate_classifier: True
+  # - attack_space: image
+  #   attack_type: gaussian
+  #   params: 
+  #     steps: 20
+  #     n_restarts: 1
+  #     batch_size: 256
+  #     norm: linf
+  #     evaluate_classifier: True
     
 
   # - attack_space: image
   #   attack_type: transfer
   #   params: 
-  #     batch_size: 512
+  #     steps: 20
+  #     n_restarts: 1
+  #     batch_size: 256
+  #     norm: linf
+  #     # evaluate_classifier: True
 
-  # - attack_space: image
-  #   attack_type: i2i-hypernet
-  #   params:
-  #     lr: 5.0e-05
-  #     kl_weight: 0.1
-  #     fw_weight: 100
-  #     epochs: 100
+  - attack_space: image
+    attack_type: i2i-hypernet
+    params:
+      lr: 5.0e-05
+      kl_weight: 0.1
+      fw_weight: 100
+      cls_weight: 1.0
+      epochs: 100
+      steps: 20
+      norm: linf
+      batch_size: 256
+      n_restarts: 1 
+      attack_against_surrogate: True
 
   # - attack_space: image
   #   attack_type: i2i-naive
   #   params:
-  #     lr: 5.0e-04
-  #     lam_inr: 1.0 # instead of lam_emb
+  #     lr: 5.0e-05
+  #     lam_inr: 1.0 
+  #     lam_cls: 0.1
+  #     lam_recon: 1.0
   #     epochs: 100
-  #     batch_size: 512
+  #     batch_size: 256
+  #     n_restarts: 1
+  #     steps: 20 
+  #     attack_against_surrogate: True
 
 
   # - attack_space: image
@@ -65,8 +83,13 @@ attacks:
   #     lam_inr: 100.0 # instead of lam_emb
   #     lam_der: 0.1
   #     lam_cls: 0.1
+  #     lam_recon: 0.1
   #     alpha: 0.0001
   #     epochs: 100
+  #     batch_size: 256
+  #     n_restarts: 1 
+  #     steps: 20
+  #     attack_against_surrogate: True
 
 
 # Execution settings
