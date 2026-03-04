@@ -14,8 +14,8 @@ from torch import nn
 from functools import partial
 from datetime import timedelta
 from typing import Optional, Union, Dict
-from torch.utils.data import DataLoader
 from einops.layers.torch import Reduce, Rearrange
+from torch.utils.data import DataLoader, ConcatDataset
 
 from basemodels.utils.nfn.nfn.layers import *
 from basemodels.utils.nfn.siren_utils import *
@@ -394,9 +394,21 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
 
     extra_aug = _get_cfg_value(cfg, 'extra_aug', 0)
     # trainset = SirenAndOriginalDataset(**dset_cfg, split="train")
+    trainset = SirenAndOriginalDataset(**dset_cfg, split="train")
     valset = SirenAndOriginalDataset(**dset_cfg, split="val")
-    trainset = SirenAndOriginalDataset(**dset_cfg, split="train", extra_aug=extra_aug)
-    print(f"Dataset sizes: train={len(trainset)}, val={len(valset)}.")
+
+    if extra_aug > 0:
+        aug_dsets = []
+        for i in range(1, extra_aug):
+            aug_dsets.append(SirenAndOriginalDataset(
+                siren_path=dset_cfg['siren_path'],
+                siren_prefix=f"{dset_cfg['siren_prefix']}_{i}",
+                split_points=dset_cfg['split_points'],
+                split="train",
+                inr_type=dset_cfg['inr_type'],
+            ))
+
+        trainset = ConcatDataset([trainset] + aug_dsets)
 
     # sampler = None
     # aligned_sampling = _get_cfg_value(cfg, 'aligned_sampling', False)
@@ -410,6 +422,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     # trainloader = DataLoader(trainset, batch_size=bs, shuffle=shuffle, num_workers=4, drop_last=True, sampler=train_sampler)
     trainloader = DataLoader(trainset, batch_size=bs, shuffle=True, num_workers=4, drop_last=True)
     valloader = DataLoader(valset, batch_size=bs, shuffle=False, num_workers=4, drop_last=True)
+    print(f"Dataset sizes: train={len(trainset)}, val={len(valset)}, batch_size={bs}.")
 
     sample_batch = next(iter(trainloader)) # params, init_params, img, siren_label
     spec = network_spec_from_wsfeat(WeightSpaceFeatures(*sample_batch[0]).to("cpu"), set_all_dims=True)
@@ -523,11 +536,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
             wts_and_bs, init_wts_and_bs, img, _ = next(train_iter)
 
         params = WeightSpaceFeatures(*wts_and_bs).to(device)
-        if not true_target:
-            # Pass encoder_B for FFN (will be None for SIREN)
-            # enc_B = encoder_B.to(device) if encoder_B[0] != -1 else None
-            img = orig_batch_siren(params_to_func_params(params, encoder_B=None))
-        img = img.to(device)
+        img = orig_batch_siren(params_to_func_params(params, encoder_B=None))
 
         if step == start_step and debug_compile:
             target_model = nfnet_fast

@@ -10,6 +10,9 @@ from torch import nn
 from torch.utils import data
 from datetime import datetime
 from typing import Optional
+from torch.utils.data import DataLoader, ConcatDataset
+
+
 
 from basemodels.utils.nfn.train_utils import get_linear_warmup_with_cos_decay
 from utils.wandb_manager import WandbManager
@@ -71,13 +74,25 @@ def make_embeddings(inr2array_cfg):
         from basemodels.utils.nfn.nfn.common import network_spec_from_wsfeat, WeightSpaceFeatures
         from basemodels.utils.nfn.data_utils import SirenAndOriginalDataset
         from basemodels.inr2array import AutoEncoder, PerceiverPooling
-        from torch.utils.data import DataLoader
         from functools import partial
 
         # load data
         print('\n\n\n', inr2array_cfg['dset']['siren_path'], inr2array_cfg['dset']['data_path'])
         dset = SirenAndOriginalDataset(inr2array_cfg['dset']['siren_path'], inr2array_cfg['dset']['siren_prefix'], inr2array_cfg['dset']['data_path'])
+        if inr2array_cfg['extra_aug'] > 0:
+            aug_dsets = []
+            for i in range(1, inr2array_cfg['extra_aug']):
+                aug_dsets.append(SirenAndOriginalDataset(
+                    siren_path=inr2array_cfg['dset']['siren_path'],
+                    siren_prefix=f"{inr2array_cfg['dset']['siren_prefix']}_{i}",
+                    split_points=inr2array_cfg['dset']['split_points'],
+                    split="train",
+                    inr_type=inr2array_cfg['dset']['inr_type'],
+                ))
+
+        dset = ConcatDataset([dset] + aug_dsets)
         loader = DataLoader(dset, batch_size=inr2array_cfg['bs'], shuffle=False, num_workers=8, drop_last=False)
+        print(f"Dataset sizes: train={len(dset)}, batch_size={inr2array_cfg['bs']}.")
 
         # load weight features
         spec = network_spec_from_wsfeat(WeightSpaceFeatures(*next(iter(loader))[0]).to("cpu"), set_all_dims=True)
@@ -143,6 +158,7 @@ def make_dataset(embeddings, labels, split_points, bs):
     trainloader = data.DataLoader(trainset, batch_size=bs, shuffle=True, drop_last=True)
     valloader = data.DataLoader(valset, batch_size=bs, shuffle=False, drop_last=True)
     testloader = data.DataLoader(testset, batch_size=bs, shuffle=False, drop_last=True)
+    print(f"Dataset sizes: train={len(trainset)}, val={len(valset)}, test={len(testset)}, batch_size={bs}.")
     return trainloader, valloader, testloader
 
 
@@ -263,7 +279,6 @@ def main(cfg: dict, wandb_manager: Optional[WandbManager] = None):
         
     embeddings, labels, split_points = make_embeddings(cfg['inr2array'])
     trainloader, valloader, testloader = make_dataset(embeddings, labels, split_points, cfg['inr2array']['bs'])
-    latent_dim = 256
     if "pool_cls" in cfg['inr2array'] and "latent_dim" in cfg['inr2array']['pool_cls']:
         latent_dim = cfg['inr2array']['pool_cls']['latent_dim']
     clf = TransformerClassifier(latent_dim=latent_dim).cuda()

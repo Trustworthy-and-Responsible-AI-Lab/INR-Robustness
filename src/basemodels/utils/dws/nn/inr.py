@@ -2,7 +2,6 @@ import math
 from typing import Optional
 
 import torch
-import torch.nn.functional as F
 from rff.layers import GaussianEncoding, PositionalEncoding
 from torch import nn
 
@@ -34,27 +33,22 @@ class Siren(nn.Module):
         self.dim_out = dim_out
         self.is_first = is_first
 
-        weight = torch.zeros(dim_out, dim_in)
-        bias = torch.zeros(dim_out) if use_bias else None
-        self.init_(weight, bias, c=c, w0=w0)
-
-        self.weight = nn.Parameter(weight)
-        self.bias = nn.Parameter(bias) if use_bias else None
+        self.linear = nn.Linear(dim_in, dim_out, bias=use_bias)
+        self.init_weights(c, w0)
         self.activation = Sine(w0) if activation is None else activation
 
-    def init_(self, weight: torch.Tensor, bias: torch.Tensor, c: float, w0: float):
-        dim = self.dim_in
+    def init_weights(self, c: float, w0: float):
+        with torch.no_grad():
+            dim = self.dim_in
 
-        w_std = (1 / dim) if self.is_first else (math.sqrt(c / dim) / w0)
-        weight.uniform_(-w_std, w_std)
+            w_std = (1 / dim) if self.is_first else (math.sqrt(c / dim) / w0)
+            self.linear.weight.uniform_(-w_std, w_std)
 
-        if bias is not None:
-            # bias.uniform_(-w_std, w_std)
-            bias.zero_()
+            if self.linear.bias is not None:
+                self.linear.bias.zero_()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        out = F.linear(x, self.weight, self.bias)
-        out = self.activation(out)
+        out = self.activation(self.linear(x))
         return out
 
 
@@ -88,7 +82,7 @@ class INR(nn.Module):
         for i in range(n_layers - 2):
             self.layers.append(Siren(hidden_dim, hidden_dim))
         self.layers.append(nn.Linear(hidden_dim, out_channels))
-        self.seq = nn.Sequential(*self.layers)
+        self.net = nn.Sequential(*self.layers)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.seq(x) + 0.5
+        return self.net(x) + 0.5

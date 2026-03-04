@@ -14,6 +14,7 @@ from torchvision.datasets import MNIST, CIFAR10, FashionMNIST
 import pandas as pd
 import PIL.Image as Image
 from .nfn.common import state_dict_to_tensors
+from inr.make_inr_optimized_new import flat_to_params_dict
 
 
 def cycle(loader):
@@ -130,18 +131,17 @@ class SirenDataset(Dataset):
         siren_prefix="init_pool",
         split="all",
         split_points: typing.Tuple[int, int] = None,
-        data_path=None,
         inr_type: str = "siren",
-        extra_aug=0,
     ):
         idx_pattern = r"net(\d+)\.pth"
-        label_pattern = r"_(\d)s"
+        label_pattern = r"/(\d)s/"
         self.idx_to_path = {}
         self.idx_to_label = {}
         self.inr_type = inr_type
         self.idx_to_original_idx = {}  
+        self.param_shape = torch.load(os.path.join(siren_path, "param_shapes.pth"), map_location="cpu", weights_only=False)
 
-        for p in glob.glob(os.path.join(siren_path, f"{siren_prefix}_[0-9]s/*.pth")):
+        for p in glob.glob(os.path.join(siren_path, f"{siren_prefix}/[0-9]s/*.pth")):
             idx = int(re.search(idx_pattern, p).group(1))
             self.idx_to_path[idx] = p
             label = int(re.search(label_pattern, p).group(1))
@@ -154,23 +154,12 @@ class SirenDataset(Dataset):
             self.idcs = list(range(len(self.idx_to_path)))
         else:
             val_point, test_point = split_points
+            all_idcs = sorted(self.idx_to_path.keys())
             self.idcs = {
-                "train": list(range(val_point)),
-                "val": list(range(val_point, test_point)),
-                "test": list(range(test_point, len(self.idx_to_path))),
+                "train": [i for i in all_idcs if i < val_point],
+                "val": [i for i in all_idcs if val_point <= i < test_point],
+                "test": [i for i in all_idcs if i >= test_point],
             }[split]
-
-        if extra_aug > 0 and split == "train":
-            for aug_i in range(extra_aug):
-                for p in glob.glob(os.path.join(siren_path, f"{siren_prefix}_aug{aug_i}_[0-9]s/*.pth")):
-                    idx = int(re.search(idx_pattern, p).group(1))
-                    if idx < val_point:
-                        new_idx = idx + self.original_size * (aug_i + 1)
-                        self.idx_to_path[new_idx] = p
-                        label = int(re.search(label_pattern, p).group(1))
-                        self.idx_to_label[new_idx] = label
-                        self.idx_to_original_idx[new_idx] = idx  # 원본 idx 저장
-                        self.idcs.append(new_idx)
 
     def __getitem__(self, idx):
         data_idx = self.idcs[idx]
@@ -179,8 +168,12 @@ class SirenDataset(Dataset):
             sd = torch.load(f, weights_only=False, map_location="cpu")
         if 'label' in sd.keys():
             del sd['label']
-        weights, biases = state_dict_to_tensors(sd['params'])
-        init_weights, init_biases = state_dict_to_tensors(sd['init'])
+
+        params, init = sd['params'], sd['init']
+        params = flat_to_params_dict(params, self.param_shape)
+        init = flat_to_params_dict(init, self.param_shape)
+        weights, biases = state_dict_to_tensors(params)
+        init_weights, init_biases = state_dict_to_tensors(init)
         label = self.idx_to_label[data_idx]
 
         return (weights, biases), (init_weights, init_biases), label
@@ -206,17 +199,15 @@ class SirenAndOriginalDataset(Dataset):
         split="all",
         data_tfm=DEF_TFM,
         split_points=None,
-        data_type=None,
         inr_type: str = "siren",
-        extra_aug=0,  # 추가
 
     ):
         self.siren_dset = SirenDataset(siren_path, 
                                   split=split, 
                                   siren_prefix=siren_prefix, 
                                   inr_type=inr_type,
-                                split_points=split_points,
-                                  extra_aug=extra_aug)
+                                  split_points=split_points,
+                                  )
 
 
         if "mnist" in siren_path:
@@ -237,18 +228,6 @@ class SirenAndOriginalDataset(Dataset):
             CIFAR_train = CIFAR10(data_path, transform=data_tfm, train=True, download=True)
             CIFAR_test = CIFAR10(data_path, transform=data_tfm, train=False, download=True)
             self.dset = ConcatDataset([CIFAR_train, CIFAR_test])
-            
-        # if split == "all":
-        #     idcs = list(range(len(siren_dset)))
-        # else:
-        #     val_point, test_point = split_points
-        #     idcs = {
-        #         "train": list(range(val_point)),
-        #         "val": list(range(val_point, test_point)),
-        #         "test": list(range(test_point, len(siren_dset))),
-        #     }[split]
-        # self.siren_dset = Subset(siren_dset, idcs)
-        # self.dset = Subset(dset, idcs)
 
     def __len__(self):
         return len(self.siren_dset)
@@ -257,7 +236,6 @@ class SirenAndOriginalDataset(Dataset):
         params, init_params, siren_label = self.siren_dset[idx]
         original_idx = self.siren_dset.get_original_idx(idx)  # 원본 이미지 idx
         img, data_label = self.dset[original_idx]
-        # img, data_label = self.dset[idx]
         assert siren_label == data_label
         return params, init_params, img, siren_label
 

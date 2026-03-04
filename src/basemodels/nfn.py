@@ -15,10 +15,11 @@ from functools import partial
 from typing import Optional, Union, Dict
 from torch.utils import data
 from datetime import timedelta
+from torch.utils.data import ConcatDataset
 
 from attacks.utils import BatchedINRBuilder
 from basemodels.utils.nfn.train_utils import set_seed
-from basemodels.utils.nfn.data_utils import SirenDataset
+from basemodels.utils.nfn.data_utils import SirenDataset, AlignedSampler
 from basemodels.utils.nfn.nfn.common import network_spec_from_wsfeat, WeightSpaceFeatures
 from basemodels.utils.nfn.data_utils import compute_mean_std, cycle
 from basemodels.utils.nfn.models import InvariantNFN
@@ -135,46 +136,39 @@ def main(cfg: Union[Dict, DictConfig],
 
     # Create datasets directly (no hydra.utils.instantiate)
     dset_cfg = cfg.dset if hasattr(cfg, 'dset') else cfg.get('dset', {})
-    siren_path = dset_cfg.get('siren_path') or dset_cfg.get('data_path')
-    siren_prefix = dset_cfg.get('prefix', 'init_pool')
-    split_points = dset_cfg.get('split_points', [45000, 50000])
-    inr_type = dset_cfg.get('inr_type', 'siren')
+    # siren_path = dset_cfg.get('siren_path') or dset_cfg.get('data_path')
+    # siren_prefix = dset_cfg.get('prefix', 'init_pool')
+    # split_points = dset_cfg.get('split_points', [45000, 50000])
+    # inr_type = dset_cfg.get('inr_type', 'siren')
 
-    extra_aug = _get_cfg_value(cfg, 'extra_aug', 0)
     trainset = SirenDataset(
-        siren_path=siren_path,
-        siren_prefix=siren_prefix,
-        split_points=split_points,
+        **dset_cfg,
         split="train",
-        inr_type=inr_type,
-        extra_aug=extra_aug
     )
 
     valset = SirenDataset(
-        siren_path=siren_path,
-        siren_prefix=siren_prefix,
-        split_points=split_points,
+        **dset_cfg,
         split="val",
-        inr_type=inr_type,
     )
+    extra_aug = _get_cfg_value(cfg, 'extra_aug', 0)
 
-    print(f"Train set and val set with {len(trainset)} and {len(valset)} examples.")
-    # if extra_aug > 0:
-    #     aug_dsets = []
-    #     for i in range(extra_aug):
-    #         aug_dsets.append(SirenDataset(
-    #             siren_path=siren_path,
-    #             siren_prefix=siren_prefix + f"_aug{i}",
-    #             split_points=split_points,
-    #             split="train",
-    #             inr_type=inr_type,
-    #         ))
-    #     trainset = data.ConcatDataset([trainset] + aug_dsets)
-    #     print(f"Augmented training set with {len(trainset)} examples.")
+    if extra_aug > 0:
+        aug_dsets = []
+        for i in range(1, extra_aug):
+            aug_dsets.append(SirenDataset(
+                siren_path=dset_cfg.get('siren_path'),
+                siren_prefix=f"{dset_cfg.get('siren_prefix')}_{i}",
+                split_points=dset_cfg.get('split_points'),
+                inr_type=dset_cfg.get('inr_type'),
+                split="train",
+            ))
+
+        trainset = ConcatDataset([trainset] + aug_dsets)
 
     batch_size = _get_cfg_value(cfg, 'batch_size', 32)
-    trainloader = data.DataLoader(trainset, batch_size=batch_size, shuffle=True, num_workers=8, drop_last=True)
+    trainloader = data.DataLoader(trainset, batch_size=batch_size, shuffle=True, num_workers=8, drop_last=True) # , sampler=sampler)
     valloader = data.DataLoader(valset, batch_size=batch_size, num_workers=8, drop_last=True)
+    print(f"Dataset sizes: train={len(trainset)}, val={len(valset)}, batch_size={batch_size}.")
 
     sample = next(iter(trainloader))
     spec = network_spec_from_wsfeat(WeightSpaceFeatures(*sample[0]).to("cpu"), set_all_dims=True)
@@ -314,13 +308,13 @@ def main(cfg: Union[Dict, DictConfig],
         loss, pred = train_step(nfnet, opt, params, label)
         if sched is not None:
             sched.step()
-        print(f"train_loss={loss.item():.3f},val_acc={val_acc:.3f},eta={timer.get_eta(step)}", end="\r", flush=True)
-        if step % 100 == 0:
+        if step % 1000 == 0:
             metrics = {"train/loss": loss.item()}
             metrics["train/acc"] = (torch.argmax(pred.detach(), -1).cpu().numpy() == label.numpy()).mean().item()
             if sched is not None:
                 metrics["train/lr"] = sched.get_last_lr()[0]
             wandb_manager.log(metrics, step=step)
+            print(f"train_loss={loss.item():.3f},val_acc={val_acc:.3f},eta={timer.get_eta(step)}", end="\r", flush=True)
     # outer_pbar.close()
 
     # Load best and evaluate on test
@@ -330,11 +324,8 @@ def main(cfg: Union[Dict, DictConfig],
 
     nfnet.load_state_dict(torch.load(os.path.join(cfg.siren_clf_dir, "best.pt"), weights_only=False))
     testset = SirenDataset(
-        siren_path=siren_path,
-        siren_prefix=siren_prefix,
-        split_points=split_points,
+        **dset_cfg,
         split="test",
-        inr_type=inr_type,
     )
     print(f"Test set with {len(testset)} examples.")
     testloader = data.DataLoader(testset, batch_size=batch_size, num_workers=8)

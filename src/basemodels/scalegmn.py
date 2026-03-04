@@ -66,7 +66,7 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
     train_set = dataset(conf['data'],
                         split='train',
                         # debug=conf["debug"],
-                        prefix="random_init",
+                        prefix=conf['prefix'],
                         direction=conf['scalegmn_args']['direction'],
                         equiv_on_hidden=equiv_on_hidden,
                         get_first_layer_mask=get_first_layer_mask)
@@ -77,20 +77,20 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
                     #   debug=conf["debug"],
                       # node_pos_embed=conf['scalegmn_args']['graph_constructor']['node_pos_embed'],
                       # edge_pos_embed=conf['scalegmn_args']['graph_constructor']['edge_pos_embed'],
-                    prefix="random_init",
+                      prefix=conf['prefix'],
                       direction=conf['scalegmn_args']['direction'],
                       equiv_on_hidden=equiv_on_hidden,
                       get_first_layer_mask=get_first_layer_mask)
 
     test_set = dataset(conf['data'],
-                        split='test',
-                        # debug=conf["debug"],
-                      # node_pos_embed=conf['scalegmn_args']['graph_constructor']['node_pos_embed'],
-                      # edge_pos_embed=conf['scalegmn_args']['graph_constructor']['edge_pos_embed'],
-                    prefix="random_init",
-                      direction=conf['scalegmn_args']['direction'],
-                        equiv_on_hidden=equiv_on_hidden,
-                        get_first_layer_mask=get_first_layer_mask)
+                       split='test',
+                       # debug=conf["debug"],
+                       # node_pos_embed=conf['scalegmn_args']['graph_constructor']['node_pos_embed'],
+                       # edge_pos_embed=conf['scalegmn_args']['graph_constructor']['edge_pos_embed'],
+                       prefix=conf['prefix'],
+                       direction=conf['scalegmn_args']['direction'],
+                       equiv_on_hidden=equiv_on_hidden,
+                       get_first_layer_mask=get_first_layer_mask)
 
     print(f'Len train set: {len(train_set)}')
     print(f'Len val set: {len(val_set)}')

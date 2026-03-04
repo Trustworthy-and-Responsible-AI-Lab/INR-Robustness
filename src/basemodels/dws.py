@@ -172,28 +172,25 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
         augmentation=augmentation,
         permutation=permutation,
         statistics_path=statistics_path,
-        inr_type=inr_type,
     )
     val_set = INRDataset(
         path=splits_json_path,
         split="val",
         normalize=normalize,
         statistics_path=statistics_path,
-        inr_type=inr_type,
     )
     test_set = INRDataset(
         path=splits_json_path,
         split="test",
         normalize=normalize,
         statistics_path=statistics_path,
-        inr_type=inr_type,
     )
 
-    if n_samples is not None:
-        _, train_indices = train_test_split(
-            range(len(train_set)), test_size=n_samples
-        )
-        train_set = torch.utils.data.Subset(train_set, train_indices)
+    # if n_samples is not None:
+    #     _, train_indices = train_test_split(
+    #         range(len(train_set)), test_size=n_samples
+    #     )
+    #     train_set = torch.utils.data.Subset(train_set, train_indices)
 
     train_loader = torch.utils.data.DataLoader(
         dataset=train_set,
@@ -215,10 +212,11 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
         pin_memory=True,
     )
 
-    logging.info(
+    print(
         f"train size {len(train_set)}, "
         f"val size {len(val_set)}, "
-        f"test size {len(test_set)}"
+        f"test size {len(test_set)}, "
+        f"batch size {batch_size}"
     )
 
     point = train_set.__getitem__(0)
@@ -330,7 +328,7 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
                 "test/best_acc": best_test_results["avg_acc"],
                 "epoch": epoch,
             })
-            print(f"epoch {epoch} | train_loss: {train_loss_dict["avg_loss"]} train_acc: {train_loss_dict["avg_acc"]}, val_loss: {val_loss} val_acc {val_acc}, test_loss: {test_loss} test_acc: {test_acc}")
+            print(f"epoch {epoch} | train_loss: {train_loss_dict['avg_loss']} train_acc: {train_loss_dict['avg_acc']}, val_loss: {val_loss} val_acc {val_acc}, test_loss: {test_loss} test_acc: {test_acc}")
 
 if __name__ == "__main__":
     parser = ArgumentParser(

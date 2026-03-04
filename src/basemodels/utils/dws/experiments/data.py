@@ -10,7 +10,7 @@ from torch.utils.data import Subset
 
 from basemodels.utils.dws.experiments.utils import make_coordinates
 from basemodels.utils.dws.nn.inr import INR
-
+from inr.make_inr_optimized_new import flat_to_params_dict
 
 class Batch(NamedTuple):
     weights: Tuple
@@ -82,16 +82,11 @@ class INRDataset(torch.utils.data.Dataset):
         pos_scale=0.0,
         quantile_dropout=0.0,
         class_mapping=None,
-        inr_type="siren",
-        split_points=None,
-        ffn_skip_first_layer=True,  # Skip first FFN layer to reduce memory (512-dim -> 32-dim)
     ):
         self.split = split
         self.augmentation = augmentation
         self.permutation = permutation
         self.normalize = normalize
-        self.inr_type = inr_type
-        self.ffn_skip_first_layer = ffn_skip_first_layer
 
         self.translation_scale = translation_scale
         self.rotation_degree = rotation_degree
@@ -101,6 +96,7 @@ class INRDataset(torch.utils.data.Dataset):
         self.pos_scale = pos_scale
         self.quantile_dropout = quantile_dropout
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        self.param_shape = torch.load(os.path.join(os.path.dirname(path), "param_shapes.pth"), map_location="cpu", weights_only=False)
 
         # Both SIREN and FFN use splits.json format
         self.dataset = json.load(open(path, "r"))[split]
@@ -108,10 +104,7 @@ class INRDataset(torch.utils.data.Dataset):
             self.dataset["label"] = [class_mapping[l] for l in self.dataset["label"]]
 
         if self.normalize:
-            if statistics_path and os.path.isfile(statistics_path):
-                self.stats = torch.load(statistics_path, map_location=self.device)
-            else:
-                self.normalize = False  # Disable normalization if no stats file
+            self.stats = torch.load(statistics_path, map_location=self.device)
 
     def __len__(self):
         return len(self.dataset["label"])
@@ -232,11 +225,10 @@ class INRDataset(torch.utils.data.Dataset):
         path = self.dataset["path"][item]
         state_dict = torch.load(path, map_location='cpu', weights_only=False)
 
-        # For FFN, optionally skip the first layer which has a very large weight matrix
-        # due to Fourier feature expansion (512-dim instead of 2-dim input).
-        # This makes FFN compatible with DWS which scales poorly with large weight matrices.
-        # Detach tensors to avoid requires_grad issues during collation
         params, init = state_dict['params'], state_dict['init']
+        params = flat_to_params_dict(params, self.param_shape)
+        init = flat_to_params_dict(init, self.param_shape)
+        
         weights = tuple([v.detach().permute(1, 0) for w, v in params.items() if "weight" in w])
         biases = tuple([v.detach() for w, v in params.items() if "bias" in w])
         init_weights = tuple([v.detach().permute(1, 0) for w, v in init.items() if "weight" in w])
@@ -258,47 +250,47 @@ class INRDataset(torch.utils.data.Dataset):
         return Batch(weights=weights, biases=biases, label=label, init_weights=init_weights, init_biases=init_biases)
 
 
-class INRStateDataset(INRDataset):
-    def __init__(
-        self,
-        path,
-        split="train",
-        normalize=False,
-        augmentation=False,
-        permutation=False,
-        statistics_path="dataset/statistics.pth",
-        translation_scale=0.25,
-        rotation_degree=45,
-        noise_scale=1e-1,
-        drop_rate=1e-2,
-        resize_scale=0.2,
-        pos_scale=0.0,
-        class_mapping=None,
-    ):
-        super().__init__(
-            path,
-            split,
-            normalize,
-            augmentation,
-            permutation,
-            statistics_path,
-            translation_scale,
-            rotation_degree,
-            noise_scale,
-            drop_rate=drop_rate,
-            resize_scale=resize_scale,
-            class_mapping=class_mapping,
-            pos_scale=pos_scale,
-        )
+# class INRStateDataset(INRDataset):
+#     def __init__(
+#         self,
+#         path,
+#         split="train",
+#         normalize=False,
+#         augmentation=False,
+#         permutation=False,
+#         statistics_path="dataset/statistics.pth",
+#         translation_scale=0.25,
+#         rotation_degree=45,
+#         noise_scale=1e-1,
+#         drop_rate=1e-2,
+#         resize_scale=0.2,
+#         pos_scale=0.0,
+#         class_mapping=None,
+#     ):
+#         super().__init__(
+#             path,
+#             split,
+#             normalize,
+#             augmentation,
+#             permutation,
+#             statistics_path,
+#             translation_scale,
+#             rotation_degree,
+#             noise_scale,
+#             drop_rate=drop_rate,
+#             resize_scale=resize_scale,
+#             class_mapping=class_mapping,
+#             pos_scale=pos_scale,
+#         )
 
-    def __getitem__(self, item):
-        path = self.dataset["path"][item]
-        state_dict = torch.load(path, map_location=lambda storage, loc: storage, weights_only=False)
-        label = int(self.dataset["label"][item])
-        layer_names = list(state_dict.keys())
-        # Detach tensors to avoid requires_grad issues during collation
-        layer_params = [v.detach() for v in state_dict.values()]
-        return layer_names, layer_params, label, path
+#     def __getitem__(self, item):
+#         path = self.dataset["path"][item]
+#         state_dict = torch.load(path, map_location=lambda storage, loc: storage, weights_only=False)
+#         label = int(self.dataset["label"][item])
+#         layer_names = list(state_dict.keys())
+#         # Detach tensors to avoid requires_grad issues during collation
+#         layer_params = [v.detach() for v in state_dict.values()]
+#         return layer_names, layer_params, label, path
 
 
 class INRImageDataset(INRDataset):
