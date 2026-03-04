@@ -68,14 +68,13 @@ def run_evaluate_classifiers(
     final_clean_acc = clean_correct / max(total, 1)
 
     return {
-        "clean_acc": final_clean_acc,
-        "adv_acc": -1,
-        "total": total
+        "cls_acc": final_clean_acc,
     }
 
 def run_pgd(
         dataset_name,
         device='cuda', 
+        save_intermediate_results=False,
         **kwargs):
     # Load victim
     victim = kwargs["victim_wrapped"]
@@ -110,7 +109,120 @@ def run_pgd(
     clean_correct, adv_correct, total = 0, 0, 0
 
     print(f"PGD attack initialized with eps={eps}, alpha={gamma}, steps={steps}, norm={norm}, n_restarts={n_restarts}")
+    if save_intermediate_results:
+        total_adv_samples = []
+    for i, (inrs, init_params, imgs, labels) in tqdm(enumerate(testloader)):
+        with torch.no_grad():
+            imgs = imgs.to(device, non_blocking=True)
+            labels = labels.to(device, non_blocking=True)
 
+        # Multi-restart PGD: run n_restarts times, keep per-sample worst case
+        best_adv_imgs = imgs.clone()
+        best_loss = torch.full((imgs.shape[0],), -float('inf'), device=device)
+
+        for _ in range(n_restarts):
+            with torch.enable_grad():
+                adv_imgs_r = attack(imgs, labels)
+            with torch.no_grad():
+                per_sample_loss = nn.CrossEntropyLoss(reduction='none')(
+                    surrogate(adv_imgs_r), labels
+                )
+            update_mask = per_sample_loss > best_loss
+            best_adv_imgs = torch.where(update_mask.view(-1, 1, 1, 1), adv_imgs_r, best_adv_imgs)
+            best_loss = torch.where(update_mask, per_sample_loss, best_loss)
+
+        adv_imgs = best_adv_imgs
+        with torch.no_grad():
+            report, stats, arrays = assert_within_eps(imgs, adv_imgs, target_eps, norm=norm)
+            print("projection check:", report)
+
+            # Clean accuracy
+            wts_and_bs, _ = builder.build_wts_and_bs_from_img(imgs, WeightSpaceFeatures(*init_params))
+            wsfeat = WeightSpaceFeatures(*wts_and_bs).to(device)
+            clean_pred = victim(wsfeat).argmax(dim=1)
+            clean_correct += (clean_pred == labels).sum().item()
+
+            # Adversarial accuracy
+            wts_and_bs_adv, _ = builder.build_wts_and_bs_from_img(adv_imgs, WeightSpaceFeatures(*init_params))
+            adv_wsfeat = WeightSpaceFeatures(*wts_and_bs_adv).to(device)
+            adv_pred = victim(adv_wsfeat).argmax(dim=1)
+            adv_correct += (adv_pred == labels).sum().item()
+
+            total += labels.numel()
+        if save_intermediate_results:
+            total_adv_samples.append({"clean_img": imgs.cpu(), "adv_img": adv_imgs.cpu(), "clean_wsfeat": wts_and_bs, "adv_wsfeat": wts_and_bs_adv, "label": labels.cpu()})
+
+        # Visualization every 10 batches
+        if i % 10 == 1:
+            builder.visualize_reconstruction(wts_and_bs=wsfeat, wts_and_bs_adv=adv_wsfeat, x=imgs, x_adv=adv_imgs, eps=target_eps, steps=steps, norm=norm, plot_dir=kwargs['exp_plot_path'], object="Perturbed", title=f"attack_{i}")
+        print(
+            f"BATCH {i} | Clean acc: {clean_correct / max(total, 1):.4f} | "
+            f"Adv acc: {adv_correct / max(total, 1):.4f} ({adv_correct})"
+        )
+    if save_intermediate_results:
+        torch.save(total_adv_samples, os.path.join(kwargs['path_config'].base_path, "attack_intermediate_results.pt"))
+
+    final_clean_acc = clean_correct / max(total, 1)
+    final_adv_acc = adv_correct / max(total, 1)
+
+    return {
+        "clean_acc": final_clean_acc,
+        "adv_acc": final_adv_acc,
+        "total": total
+    }
+
+
+def run_pgd_against_surrogate(
+        dataset_name,
+        device='cuda', 
+        save_intermediate_results=False,
+        **kwargs):
+    
+    if save_intermediate_results:
+        from attacks.hypernet.hypernet_attack import convert_to_state_dicts
+        from basemodels.utils.nfn.nfn.common import state_dict_to_tensors
+        from torch.utils.data import default_collate
+
+        def get_hypernet_prediction(img):
+            inr, _ = surrogate.surrogate.get_hypo_net_weights({'img_sparse': img})
+            hypo_params_state_dicts = convert_to_state_dicts(inr)
+            wts_and_bs = [state_dict_to_tensors(sd) for sd in hypo_params_state_dicts]
+            wts_and_bs = default_collate(wts_and_bs)
+            return wts_and_bs
+
+    # Load victim
+    victim = kwargs["victim_wrapped"]
+    victim.eval()
+
+    # Load testset loader
+    _, _, testloader = kwargs['dataloader']
+
+    # Load surrogate
+    surrogate = kwargs['surrogate'] 
+    surrogate.eval()
+
+    # Set PGD
+    eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
+    steps = kwargs.get("steps", 100)
+    norm = kwargs.get("norm", "linf")
+    n_restarts = kwargs.get("n_restarts", 5)
+
+    eps_scaled = eps * 2  # for [-1, 1] range
+    target_eps = get_target_eps(norm, eps_scaled, dataset_name)
+    gamma = 2 * target_eps / steps
+
+    attack = PGD_MAP[norm](model=surrogate,
+                eps=target_eps,
+                alpha=gamma,
+                steps=steps,
+                img_scale=[-1, 1]
+                )
+
+    clean_correct, adv_correct, total = 0, 0, 0
+
+    print(f"PGD attack initialized with eps={eps}, alpha={gamma}, steps={steps}, norm={norm}, n_restarts={n_restarts}")
+    if save_intermediate_results:
+        res = []
     for i, (inrs, init_params, imgs, labels) in tqdm(enumerate(testloader)):
         with torch.no_grad():
             imgs = imgs.to(device, non_blocking=True)
@@ -138,35 +250,27 @@ def run_pgd(
             print("projection check:", report)
 
             # Clean accuracy
-            wts_and_bs, _ = builder.build_wts_and_bs_from_img(imgs, WeightSpaceFeatures(*init_params))
-            wsfeat = WeightSpaceFeatures(*wts_and_bs).to(device)
-            clean_pred = victim(wsfeat).argmax(dim=1)
+            clean_pred = surrogate(imgs).argmax(dim=1)
             clean_correct += (clean_pred == labels).sum().item()
 
             # Adversarial accuracy
-            wts_and_bs_adv, _ = builder.build_wts_and_bs_from_img(adv_imgs, WeightSpaceFeatures(*init_params))
-            adv_wsfeat = WeightSpaceFeatures(*wts_and_bs_adv).to(device)
-            adv_pred = victim(adv_wsfeat).argmax(dim=1)
+            adv_pred = surrogate(adv_imgs).argmax(dim=1)
             adv_correct += (adv_pred == labels).sum().item()
 
             total += labels.numel()
 
-        # Visualization every 10 batches
-        if i % 10 == 1:
-            builder.visualize_reconstruction(wsfeat, adv_wsfeat, imgs, adv_imgs, target_eps, steps, norm, kwargs['exp_plot_path'], object="Perturbed", title=f"attack_{i}")
-
         print(
             f"BATCH {i} | Clean acc: {clean_correct / max(total, 1):.4f} | "
-            f"Adv acc: {adv_correct / max(total, 1):.4f} ({adv_correct})"
+            f"Adv acc against surrogate: {adv_correct / max(total, 1):.4f} ({adv_correct})"
         )
-
+        if save_intermediate_results:
+            res.append({"clean_img": imgs.cpu(), "adv_img": adv_imgs.cpu(), "label": labels.cpu()})
     final_clean_acc = clean_correct / max(total, 1)
     final_adv_acc = adv_correct / max(total, 1)
-
+    print(f"Final Clean Acc: {final_clean_acc:.4f}, Final Adv Acc against surrogate: {final_adv_acc:.4f}")
     return {
-        "clean_acc": final_clean_acc,
-        "adv_acc": final_adv_acc,
-        "total": total
+        "surrogate_clean_acc": final_clean_acc,
+        "surrogate_adv_acc": final_adv_acc,
     }
 
 
@@ -185,7 +289,7 @@ def run_image_gaussian_attack(ctx, **kwargs: Any) -> Dict[str, Any]:
                                  embedding_path=embedding_path)
 
     victim = load_victim_model(
-        victim_model=ctx.victim_model, dataset_name=ctx.dataset_name, inr_config=ctx.inr_config,
+        victim_model=ctx.victim_model, dataset_name=ctx.dataset_name, 
         device=ctx.device, testloader=testloader, return_wrapped=True, **kwargs,
     )
 
@@ -245,20 +349,19 @@ def run_image_gaussian_attack(ctx, **kwargs: Any) -> Dict[str, Any]:
         print(f"Batch {i}: Clean Acc {(clean_correct/total)*100:.2f}%, Adv Acc {(adv_correct/total)*100:.2f}%")
 
         if i % 10 == 0:
-            builder.visualize_reconstruction(wsfeat, 
-                                            wsfeat_adv, 
-                                            img, 
-                                            img_adv, 
+            builder.visualize_reconstruction(wts_and_bs=wsfeat, 
+                                            wts_and_bs_adv=wsfeat_adv, 
+                                            x=img, 
+                                            x_adv=img_adv, 
                                             eps=eps_l2,
                                             steps=1,
                                             norm="l2",
                                             plot_dir=ctx.exp_plot_path, 
-                                            title=f"batch_{i}")
+                                            title=f"attack_{i}")
 
     return {
         "clean_acc": clean_correct / max(total, 1),
         "adv_acc": adv_correct / max(total, 1),
-        "total": total,
     }
 
 
@@ -332,12 +435,11 @@ def run_image_transfer_attack(ctx, **kwargs: Any) -> Dict[str, Any]:
                                             steps=steps,
                                             norm=norm,
                                             plot_dir=ctx.exp_plot_path, 
-                                            title=f"batch_{i}")
+                                            title=f"attack_{i}")
 
     return {
         "clean_acc": clean_correct / max(total, 1),
         "adv_acc": adv_correct / max(total, 1),
-        "total": total,
     }
 
 
