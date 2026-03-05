@@ -13,9 +13,9 @@ models:
   - nfn  # Temporarily disabled - checkpoint trained on different INR data
 
 datasets:
-  - mnist
-  # - fashion
-  # - cifar
+  # - mnist
+  - fashion
+  - cifar
 
 # Default INR configuration
 inr_config:
@@ -29,14 +29,14 @@ inr_config:
 
 attacks:
   # Image-space attacks
-  # - attack_space: image
-  #   attack_type: gaussian
-  #   params: 
-  #     steps: 20
-  #     n_restarts: 1
-  #     batch_size: 256
-  #     norm: linf
-  #     evaluate_classifier: True
+  - attack_space: image
+    attack_type: gaussian
+    params: 
+      steps: 20
+      n_restarts: 1
+      batch_size: 256
+      norm: linf
+      evaluate_classifier: True
     
 
   # - attack_space: image
@@ -48,19 +48,19 @@ attacks:
   #     norm: linf
   #     # evaluate_classifier: True
 
-  - attack_space: image
-    attack_type: i2i-hypernet
-    params:
-      lr: 5.0e-05
-      kl_weight: 0.1
-      fw_weight: 100
-      cls_weight: 1.0
-      epochs: 100
-      steps: 20
-      norm: linf
-      batch_size: 256
-      n_restarts: 1 
-      attack_against_surrogate: True
+  # - attack_space: image
+  #   attack_type: i2i-hypernet
+  #   params:
+  #     lr: 5.0e-05
+  #     kl_weight: 0.1
+  #     fw_weight: 100
+  #     cls_weight: 1.0
+  #     epochs: 100
+  #     steps: 20
+  #     norm: linf
+  #     batch_size: 256
+  #     n_restarts: 1 
+  #     attack_against_surrogate: True
 
   # - attack_space: image
   #   attack_type: i2i-naive

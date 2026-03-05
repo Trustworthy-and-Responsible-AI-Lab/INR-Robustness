@@ -21,9 +21,9 @@ models:
   - nft
 
 datasets:
-  - mnist
+  # - mnist
   # - fashion
-  # - cifar
+  - cifar
 
 inr_config:
   depth: 1
@@ -39,7 +39,7 @@ attacks:
     params: 
       steps: 20
       n_restarts: 1
-      batch_size: 256
+      batch_size: 128
       norm: linf
       evaluate_classifier: True
 

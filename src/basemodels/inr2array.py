@@ -193,17 +193,15 @@ class AutoEncoder(nn.Module):
             Rearrange("b l -> b l ()"),
             UnflattenWeights(network_spec),
         )
-        # Get inr_type from config (default to 'siren' for backward compatibility)
-        inr_type = model_cfg.get('inr_type', 'siren')
         inr_config = model_cfg.get('siren_config', None) or model_cfg.get('inr_config', None)
 
         if spatial:
             assert len(self.latent_shape) == 2
             # Spatial rendering only supports SIREN for now
-            self.batch_siren, init_params = get_spatial_batch_inr(dset_data_type, inr_type=inr_type, inr_config=inr_config)
+            self.batch_siren, init_params = get_spatial_batch_inr(dset_data_type, inr_config=inr_config)
         else:
             # Use unified get_batch_inr for both SIREN and FFN
-            self.batch_siren, init_params = get_batch_inr(dset_data_type, inr_type=inr_type, inr_config=inr_config)
+            self.batch_siren, init_params = get_batch_inr(dset_data_type, inr_config=inr_config)
         self.init_params = None
         if additive:
             self.init_params = nn.ParameterList([nn.Parameter(p) for p in init_params])
@@ -369,15 +367,15 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     # Initialize wandb run
     if wandb_manager.enabled and wandb_manager.current_run is None:
         run_name = wandb_manager.generate_run_name(
-            dataset=cfg.data_name,
+            dataset=cfg.dataset_name,
             model="nft",
             training_type="inr2array",
         )
         wandb_manager.init_run(
             name=run_name,
-            group=f"inr2array_{cfg.data_name}",
+            group=f"inr2array_{cfg.dataset_name}",
             tags=wandb_manager.generate_tags(
-                dataset=cfg.data_name,
+                dataset=cfg.dataset_name,
                 model="nft",
                 training_type="inr2array",
             ),
@@ -401,11 +399,11 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
         aug_dsets = []
         for i in range(1, extra_aug):
             aug_dsets.append(SirenAndOriginalDataset(
+                data_path=dset_cfg['data_path'],
                 siren_path=dset_cfg['siren_path'],
                 siren_prefix=f"{dset_cfg['siren_prefix']}_{i}",
                 split_points=dset_cfg['split_points'],
                 split="train",
-                inr_type=dset_cfg['inr_type'],
             ))
 
         trainset = ConcatDataset([trainset] + aug_dsets)
@@ -437,7 +435,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     # Create pool_cls with config
     pool_cls = partial(PerceiverPooling, **pool_cfg)
 
-    base_model = AutoEncoder(model_cfg, spec, valset.data_type, pool_cls=pool_cls).to(device)
+    base_model = AutoEncoder(model_cfg, spec, cfg.dataset_name, pool_cls=pool_cls).to(device)
 
     # Multi-GPU support with DataParallel
     use_multi_gpu = _get_cfg_value(cfg, 'multi_gpu', False)
@@ -463,9 +461,8 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
         wandb_manager.watch(nfnet_fast, log="gradients", log_freq=1000)
 
     # Use unified get_batch_inr for both SIREN and FFN
-    inr_type = dset_cfg.get('inr_type', 'siren') if isinstance(dset_cfg, dict) else _get_cfg_value(dset_cfg, 'inr_type', 'siren')
     inr_config = model_cfg.get('siren_config', None) or model_cfg.get('inr_config', None) if isinstance(model_cfg, dict) else _get_cfg_value(model_cfg, 'siren_config', None) or _get_cfg_value(model_cfg, 'inr_config', None)
-    orig_batch_siren = get_batch_inr(valset.data_type, inr_type=inr_type, inr_config=inr_config)[0]
+    orig_batch_siren = get_batch_inr(cfg.dataset_name, inr_config=inr_config)[0]
 
     print(model_for_eval)
     print(f"Total params in NFN: {sum(p.numel() for p in model_for_eval.parameters()) / 1000000}M.")

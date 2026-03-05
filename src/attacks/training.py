@@ -168,10 +168,9 @@ def train_nft(dataset_name: str, base_path: str,
         cfg.total_steps = kwargs['total_steps']
     if 'lr' in kwargs:
         cfg.lr = kwargs['lr']
-    if 'extra_aug' in kwargs:
-        cfg.extra_aug = extra_aug
     if 'latent_dim' in kwargs:
         cfg['pool_cls']['latent_dim'] = latent_dim
+    cfg.extra_aug = extra_aug
 
     if train_encoder:
         # Create wandb manager

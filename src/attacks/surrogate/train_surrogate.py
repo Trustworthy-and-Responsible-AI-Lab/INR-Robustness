@@ -164,14 +164,17 @@ class SurrogateTrainer:
             loss_der = (d_hat - delta_emb).pow(2).mean()
 
             # OOD robustness: also match Jacobian at noise-augmented inputs.
-            if self.aug_eps > 0.0:
-                aug_noise = torch.empty_like(imgs).uniform_(-self.aug_eps, self.aug_eps)
-                imgs_aug = (imgs + aug_noise).clamp(-1.0, 1.0)
-                flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
-                with fwAD.dual_level():
-                    dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x)
-                    _, d_hat_aug = fwAD.unpack_dual(self.surrogate(dual_aug))
-                loss_der = (loss_der + (d_hat_aug - delta_emb).pow(2).mean()) * 0.5
+            if self.aug_eps > 0.0 and self.n_aug > 0:
+                aug_loss = 0.0
+                for _ in range(self.n_aug):
+                    aug_noise = torch.empty_like(imgs).uniform_(-self.aug_eps, self.aug_eps)
+                    imgs_aug = (imgs + aug_noise).clamp(-1.0, 1.0)
+                    flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                    with fwAD.dual_level():
+                        dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x)
+                        _, d_hat_aug = fwAD.unpack_dual(self.surrogate(dual_aug))
+                    aug_loss += (d_hat_aug - delta_emb).pow(2).mean()
+                loss_der = (loss_der + aug_loss / self.n_aug) * 0.5
 
             loss = loss + self.lam_der * loss_der
 
@@ -257,14 +260,17 @@ class SurrogateTrainer:
 
             # OOD robustness: also match Jacobian at noise-augmented inputs so that
             # J_S(x+noise) ≈ J_fit, keeping gradient accurate at adversarial images.
-            if self.aug_eps > 0.0:
-                aug_noise = torch.empty_like(imgs).uniform_(-self.aug_eps, self.aug_eps)
-                imgs_aug = (imgs + aug_noise).clamp(-1.0, 1.0)
-                flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
-                with fwAD.dual_level():
-                    dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x)
-                    _, d_hat_aug = fwAD.unpack_dual(self.surrogate(dual_aug))
-                loss_der = (loss_der + (d_hat_aug - delta_inr).pow(2).mean()) * 0.5
+            if self.aug_eps > 0.0 and self.n_aug > 0:
+                aug_loss = 0.0
+                for _ in range(self.n_aug):
+                    aug_noise = torch.empty_like(imgs).uniform_(-self.aug_eps, self.aug_eps)
+                    imgs_aug = (imgs + aug_noise).clamp(-1.0, 1.0)
+                    flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                    with fwAD.dual_level():
+                        dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x)
+                        _, d_hat_aug = fwAD.unpack_dual(self.surrogate(dual_aug))
+                    aug_loss += (d_hat_aug - delta_inr).pow(2).mean()
+                loss_der = (loss_der + aug_loss / self.n_aug) * 0.5
 
             loss = loss + self.lam_der * loss_der
 

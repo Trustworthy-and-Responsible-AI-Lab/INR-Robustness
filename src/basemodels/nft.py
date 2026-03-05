@@ -83,11 +83,12 @@ def make_embeddings(inr2array_cfg):
             aug_dsets = []
             for i in range(1, inr2array_cfg['extra_aug']):
                 aug_dsets.append(SirenAndOriginalDataset(
+
                     siren_path=inr2array_cfg['dset']['siren_path'],
                     siren_prefix=f"{inr2array_cfg['dset']['siren_prefix']}_{i}",
+                    data_path=inr2array_cfg['dset']['data_path'],
                     split_points=inr2array_cfg['dset']['split_points'],
                     split="train",
-                    inr_type=inr2array_cfg['dset']['inr_type'],
                 ))
 
         dset = ConcatDataset([dset] + aug_dsets)
@@ -113,7 +114,7 @@ def make_embeddings(inr2array_cfg):
         if model_cfg.get('spatial', False) and pool_cfg.get('reduce', False):
             pool_cfg['reduce'] = False
         pool_cls = partial(PerceiverPooling, **pool_cfg) if pool_cfg else None
-        nfnet = AutoEncoder(model_cfg, spec, dset_data_type=inr2array_cfg['dset']['data_type'], pool_cls=pool_cls).to("cuda")
+        nfnet = AutoEncoder(model_cfg, spec, dset_data_type=inr2array_cfg['dataset_name'], pool_cls=pool_cls).to("cuda")
         nfnet.load_state_dict(torch.load(os.path.join(inr2array_cfg['inr2array_model_dir'], "best.pt"), weights_only=False))
 
         nfnet.eval()

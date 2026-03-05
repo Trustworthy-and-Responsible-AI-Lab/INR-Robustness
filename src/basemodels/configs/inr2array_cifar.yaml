@@ -29,10 +29,9 @@ inr2array_model_dir: /mnt/data0/jayoung/INR-Robustness/basemodels/nft/${data_nam
 # Dataset config
 dset:
   siren_path: null  # Will be set by run_attacks.py
-  siren_prefix: init_pool
+  siren_prefix: fixed_init
   data_path: null   # Will be set by run_attacks.py
   split_points: [45000, 50000]
-  data_type: cifar
 
 # Perceiver pooling config
 # Note: reduce must be false when model.spatial is true
