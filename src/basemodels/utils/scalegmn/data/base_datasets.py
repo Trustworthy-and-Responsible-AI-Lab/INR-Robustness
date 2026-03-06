@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from typing import NamedTuple, Tuple, Union
 
 from .data_utils import to_pyg_batch, get_node_types, get_edge_types, nn_to_edge_index
-from inr.make_inr_optimized_new import flat_to_params_dict
+from inr.make_inr_init import flat_to_params_dict
 
 
 class Batch(NamedTuple):

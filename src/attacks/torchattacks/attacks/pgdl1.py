@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 
 from ..attack import Attack
+from attacks.utils import assert_within_eps
 
 
 class PGDL1(Attack):
@@ -28,7 +29,7 @@ class PGDL1(Attack):
 
     def __init__(
         self,
-        model,
+        model=None,
         eps=10.0,
         alpha=2.0,
         steps=10,
@@ -103,10 +104,14 @@ class PGDL1(Attack):
         # Use reshape instead of view_as for non-contiguous tensors
         return result.reshape(original_shape)
 
-    def forward(self, images, labels):
+    def forward(self, images, labels, model=None):
         r"""
         Overridden.
         """
+
+        if model is not None: # lazy set model
+            self.set_model(model)
+            self.set_device(self.device)
 
         images = images.clone().detach().to(self.device)
         labels = labels.clone().detach().to(self.device)
@@ -165,5 +170,11 @@ class PGDL1(Attack):
             delta = self._project_l1_ball(delta, self.eps)
 
             adv_images = torch.clamp(images + delta, min=self.img_scale[0], max=self.img_scale[1]).detach()
-
+            
+        self.check_projection(images, adv_images)
         return adv_images
+
+
+    def check_projection(self, imgs, adv_imgs):
+        report, stats, arrays = assert_within_eps(imgs, adv_imgs, self.eps, norm='l1')
+        print("projection check:", report)

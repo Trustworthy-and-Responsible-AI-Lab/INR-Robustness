@@ -24,11 +24,6 @@ from attacks.torchattacks.attacks.pgdembedding import PGDEmbedding, compute_embe
 from attacks.scalegmn_utils import ScaleGMNINRWrapper, wsfeat_to_pyg_batch, get_scalegmn_batch_params
 from attacks.model_loading import load_victim_model, NFTINRWrapper, DWSINRWrapper, INR2VecWrapper, load_testloader
 
-PGD_MAP = {"linf": PGD,
-            "l2": PGDL2,
-            "l1": PGDL1,
-            "inr": PGDWSFeat,
-            "embedding": PGDEmbedding,}
 
 def get_target_eps(norm, eps, dataset_name):
     sidelen = 32 if dataset_name == "cifar" else 28
@@ -42,6 +37,32 @@ def get_target_eps(norm, eps, dataset_name):
         target_eps = eps
 
     return target_eps
+
+def get_attacker(surrogate, dataset_name, kwargs):
+    PGD_MAP = {"linf": PGD,
+                "l2": PGDL2,
+                "l1": PGDL1,
+                "inr": PGDWSFeat,
+                "embedding": PGDEmbedding,}
+    # Set PGD
+    eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
+    steps = kwargs.get("steps", 100)
+    norm = kwargs.get("norm", "linf")
+    n_restarts = kwargs.get("n_restarts", 5)
+
+    eps_scaled = eps * 2  # for [-1, 1] range
+    target_eps = get_target_eps(norm, eps_scaled, dataset_name)
+    gamma = 2 * target_eps / steps
+
+    attack = PGD_MAP[norm](model=surrogate,
+                eps=target_eps,
+                alpha=gamma,
+                steps=steps,
+                img_scale=[-1, 1]
+                )
+    
+    print(f"PGD attack initialized with eps={eps}, alpha={gamma}, steps={steps}, norm={norm}, n_restarts={n_restarts}")
+    return attack
 
 def run_evaluate_classifiers(
         device='cuda', 
@@ -87,28 +108,13 @@ def run_pgd(
     surrogate = kwargs['surrogate'] 
     surrogate.eval()
 
-    # Set PGD
-    eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
-    steps = kwargs.get("steps", 100)
-    norm = kwargs.get("norm", "linf")
     n_restarts = kwargs.get("n_restarts", 5)
-
-    eps_scaled = eps * 2  # for [-1, 1] range
-    target_eps = get_target_eps(norm, eps_scaled, dataset_name)
-    gamma = 2 * target_eps / steps
-
-    attack = PGD_MAP[norm](model=surrogate,
-                eps=target_eps,
-                alpha=gamma,
-                steps=steps,
-                img_scale=[-1, 1]
-                )
+    attack = get_attacker(surrogate, dataset_name, kwargs)
 
     # Set builder
     builder = kwargs['builder']
     clean_correct, adv_correct, total = 0, 0, 0
 
-    print(f"PGD attack initialized with eps={eps}, alpha={gamma}, steps={steps}, norm={norm}, n_restarts={n_restarts}")
     if save_intermediate_results:
         total_adv_samples = []
     for i, (inrs, init_params, imgs, labels) in tqdm(enumerate(testloader)):
@@ -133,9 +139,6 @@ def run_pgd(
 
         adv_imgs = best_adv_imgs
         with torch.no_grad():
-            report, stats, arrays = assert_within_eps(imgs, adv_imgs, target_eps, norm=norm)
-            print("projection check:", report)
-
             # Clean accuracy
             wts_and_bs, _ = builder.build_wts_and_bs_from_img(imgs, WeightSpaceFeatures(*init_params))
             wsfeat = WeightSpaceFeatures(*wts_and_bs).to(device)
@@ -154,7 +157,7 @@ def run_pgd(
 
         # Visualization every 10 batches
         if i % 10 == 1:
-            builder.visualize_reconstruction(wts_and_bs=wsfeat, wts_and_bs_adv=adv_wsfeat, x=imgs, x_adv=adv_imgs, eps=target_eps, steps=steps, norm=norm, plot_dir=kwargs['exp_plot_path'], object="Perturbed", title=f"attack_{i}")
+            builder.visualize_reconstruction(wts_and_bs=wsfeat, wts_and_bs_adv=adv_wsfeat, x=imgs, x_adv=adv_imgs, eps=attack.eps, steps=attack.steps, norm=attack.norm, plot_dir=kwargs['exp_plot_path'], object="Perturbed", title=f"attack_{i}")
         print(
             f"BATCH {i} | Clean acc: {clean_correct / max(total, 1):.4f} | "
             f"Adv acc: {adv_correct / max(total, 1):.4f} ({adv_correct})"
@@ -201,26 +204,25 @@ def run_pgd_against_surrogate(
     surrogate = kwargs['surrogate'] 
     surrogate.eval()
 
-    # Set PGD
-    eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
-    steps = kwargs.get("steps", 100)
-    norm = kwargs.get("norm", "linf")
+    # # Set PGD
+    # eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
+    # steps = kwargs.get("steps", 100)
+    # norm = kwargs.get("norm", "linf")
     n_restarts = kwargs.get("n_restarts", 5)
 
-    eps_scaled = eps * 2  # for [-1, 1] range
-    target_eps = get_target_eps(norm, eps_scaled, dataset_name)
-    gamma = 2 * target_eps / steps
+    # eps_scaled = eps * 2  # for [-1, 1] range
+    # target_eps = get_target_eps(norm, eps_scaled, dataset_name)
+    # gamma = 2 * target_eps / steps
 
-    attack = PGD_MAP[norm](model=surrogate,
-                eps=target_eps,
-                alpha=gamma,
-                steps=steps,
-                img_scale=[-1, 1]
-                )
-
+    # attack = PGD_MAP[norm](model=surrogate,
+    #             eps=target_eps,
+    #             alpha=gamma,
+    #             steps=steps,
+    #             img_scale=[-1, 1]
+    #             )
+    attack = get_attacker(surrogate, dataset_name, kwargs)
     clean_correct, adv_correct, total = 0, 0, 0
 
-    print(f"PGD attack initialized with eps={eps}, alpha={gamma}, steps={steps}, norm={norm}, n_restarts={n_restarts}")
     if save_intermediate_results:
         res = []
     for i, (inrs, init_params, imgs, labels) in tqdm(enumerate(testloader)):
@@ -246,9 +248,6 @@ def run_pgd_against_surrogate(
         adv_imgs = best_adv_imgs
 
         with torch.no_grad():
-            report, stats, arrays = assert_within_eps(imgs, adv_imgs, target_eps, norm=norm)
-            print("projection check:", report)
-
             # Clean accuracy
             clean_pred = surrogate(imgs).argmax(dim=1)
             clean_correct += (clean_pred == labels).sum().item()
@@ -386,20 +385,20 @@ def run_image_transfer_attack(ctx, **kwargs: Any) -> Dict[str, Any]:
     transfernet.load_state_dict(tn_ckpt)
     transfernet.eval()
 
-    eps = kwargs.get("eps", DEFAULT_EPS[ctx.dataset_name] * 2)
-    norm = kwargs.get("norm", "linf")
-    steps = kwargs.get("steps", 20)
+    # eps = kwargs.get("eps", DEFAULT_EPS[ctx.dataset_name] * 2)
+    # norm = kwargs.get("norm", "linf")
+    # steps = kwargs.get("steps", 20)
 
-    target_eps = get_target_eps(norm=norm, eps=eps, dataset_name=ctx.dataset_name)
+    # target_eps = get_target_eps(norm=norm, eps=eps, dataset_name=ctx.dataset_name)
 
 
-    attack = PGD_MAP[norm](model=transfernet, 
-                eps=target_eps, 
-                alpha=2 * target_eps / steps,
-                steps=steps,
-                img_scale=[-1, 1]
-                )
-    
+    # attack = PGD_MAP[norm](model=transfernet, 
+    #             eps=target_eps, 
+    #             alpha=2 * target_eps / steps,
+    #             steps=steps,
+    #             img_scale=[-1, 1]
+    #             )
+    attack = get_attacker(transfernet, ctx.dataset_name, kwargs)
     clean_correct, adv_correct, total = 0, 0, 0
 
     for i, batch in enumerate(testloader):
@@ -410,8 +409,8 @@ def run_image_transfer_attack(ctx, **kwargs: Any) -> Dict[str, Any]:
         #TODO: handle inr and embedding space attacks
         with torch.enable_grad():
             img_adv = attack(img, label)
-            report, stats, arrays = assert_within_eps(img, img_adv, target_eps, norm=norm)
-            print("projection check:", report)
+            # report, stats, arrays = assert_within_eps(img, img_adv, target_eps, norm=norm)
+            # print("projection check:", report)
 
         wts_and_bs, state_dicts = builder.build_wts_and_bs_from_img(img, WeightSpaceFeatures(*init_params))
         wsfeat = WeightSpaceFeatures(*wts_and_bs).to(ctx.device)
@@ -431,9 +430,9 @@ def run_image_transfer_attack(ctx, **kwargs: Any) -> Dict[str, Any]:
                                             WeightSpaceFeatures(*wts_and_bs_adv), 
                                             img, 
                                             img_adv, 
-                                            eps=target_eps,
-                                            steps=steps,
-                                            norm=norm,
+                                            eps=attack.eps,
+                                            steps=attack.steps,
+                                            norm=attack.norm,
                                             plot_dir=ctx.exp_plot_path, 
                                             title=f"attack_{i}")
 

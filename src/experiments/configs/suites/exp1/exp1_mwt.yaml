@@ -2,8 +2,8 @@ suite_name: exp1
 description: "Train all models and attack with all methods"
 
 defaults:
-  base_path: /nfs/stak/users/hongsa/INR-Robustness
-  output_dir: /nfs/stak/users/hongsa/INR-Robustness/src/exp_results
+  base_path: /mnt/data0/jayoung/INR-Robustness
+  output_dir: /home/user/jayoung/INR-Robustness/src/exp_results
 
 inr_config:
   depth: 1

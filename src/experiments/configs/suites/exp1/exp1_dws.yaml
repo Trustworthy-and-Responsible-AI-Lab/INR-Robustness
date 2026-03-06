@@ -6,8 +6,8 @@ description: "Train all models and attack with all methods"
 
 # Shared configuration
 defaults:
-  base_path: /workspace/INR-Robustness
-  output_dir: /workspace/INR-Robustness/src/exp_results
+  base_path: /mnt/data0/jayoung/INR-Robustness
+  output_dir: /home/user/jayoung/INR-Robustness/src/exp_results
 
 # Experiment matrix: Cartesian product
 # Total: 5 models × 3 datasets × 6 attacks = 90 experiments
@@ -15,8 +15,8 @@ models:
   - dws
 
 datasets:
-  - mnist
-  # - fashion
+  # - mnist
+  - fashion
   # - cifar
 
 # Default INR config
@@ -31,14 +31,14 @@ inr_config:
 
 attacks:
   # Image-space attacks
-  # - attack_space: image
-  #   attack_type: gaussian
-  #   params: 
-  #     steps: 20
-  #     n_restarts: 1
-  #     batch_size: 512
-  #     norm: linf
-  #     evaluate_classifier: True
+  - attack_space: image
+    attack_type: gaussian
+    params: 
+      steps: 20
+      n_restarts: 1
+      batch_size: 512
+      norm: linf
+      evaluate_classifier: True
     
 
   # - attack_space: image
@@ -51,20 +51,20 @@ attacks:
   #     evaluate_classifier: True
 
 
-  - attack_space: image
-    attack_type: i2i-hypernet
-    params:
-      lr: 5.0e-05
-      kl_weight: 0.1
-      fw_weight: 100
-      cls_weight: 1.0
-      epochs: 100
-      steps: 20
-      norm: linf
-      batch_size: 512
-      n_restarts: 1 
-      # evaluate_classifier: true
-      attack_against_surrogate: true
+  # - attack_space: image
+  #   attack_type: i2i-hypernet
+  #   params:
+  #     lr: 5.0e-05
+  #     kl_weight: 0.1
+  #     fw_weight: 100
+  #     cls_weight: 1.0
+  #     epochs: 100
+  #     steps: 20
+  #     norm: linf
+  #     batch_size: 512
+  #     n_restarts: 1 
+  #     # evaluate_classifier: true
+  #     attack_against_surrogate: true
 
   # - attack_space: image
   #   attack_type: i2i-naive

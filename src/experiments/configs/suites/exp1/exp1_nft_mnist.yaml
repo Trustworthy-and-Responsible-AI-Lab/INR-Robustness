@@ -6,8 +6,8 @@ description: "Train all models and attack with all methods"
 
 # Shared configuration
 defaults:
-  base_path: /workspace/INR-Robustness
-  output_dir: /workspace/INR-Robustness/src/exp_results
+  base_path: /mnt/data0/jayoung/INR-Robustness
+  output_dir: /home/user/jayoung/INR-Robustness/src/exp_results
 
 # Default INR configuration
 inr_config:

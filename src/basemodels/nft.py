@@ -135,7 +135,7 @@ def make_embeddings(inr2array_cfg):
         torch.save({
             "embeddings": embeddings,
             "labels": labels,
-            "split_points": inr2array_cfg['dset']['split_points']
+            "split_points": [inr2array_cfg['dset']['split_points'][0] * inr2array_cfg['extra_aug'], inr2array_cfg['dset']['split_points'][1] * inr2array_cfg['extra_aug'] + 5000]
         }, os.path.join(inr2array_cfg['embedding_dir'], "embeddings.pt"))
         split_points = inr2array_cfg['dset']['split_points']
         print("Embeddings saved to", os.path.join(inr2array_cfg['embedding_dir'], "embeddings.pt"))

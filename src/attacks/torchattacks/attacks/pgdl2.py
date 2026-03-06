@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 
 from ..attack import Attack
+from attacks.utils import assert_within_eps
 
 
 class PGDL2(Attack):
@@ -31,7 +32,7 @@ class PGDL2(Attack):
 
     def __init__(
         self,
-        model,
+        model=None,
         eps=1.0,
         alpha=0.2,
         steps=10,
@@ -48,7 +49,7 @@ class PGDL2(Attack):
         self.eps_for_division = eps_for_division
         self.supported_mode = ["default", "targeted"]
 
-    def forward(self, images, labels):
+    def forward(self, images, labels, model=None):
         r"""
         Overridden.
         """
@@ -101,5 +102,10 @@ class PGDL2(Attack):
             delta = delta * factor.view(-1, 1, 1, 1)
 
             adv_images = torch.clamp(images + delta, min=self.img_scale[0], max=self.img_scale[1]).detach()
-
+        self.check_projection(images, adv_images)
         return adv_images
+    
+
+    def check_projection(self, imgs, adv_imgs):
+        report, stats, arrays = assert_within_eps(imgs, adv_imgs, self.eps, norm='l2')
+        print("projection check:", report)

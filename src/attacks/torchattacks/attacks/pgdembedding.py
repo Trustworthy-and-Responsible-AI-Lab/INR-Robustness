@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 
 from ..attack import Attack
+from attacks.utils import assert_within_eps
 
 
 class PGDEmbedding(Attack):
@@ -44,7 +45,7 @@ class PGDEmbedding(Attack):
 
     def __init__(
         self,
-        model,
+        model=None,
         eps_std=0.1,
         alpha_std=None,
         steps=20,
@@ -84,10 +85,14 @@ class PGDEmbedding(Attack):
             raise ValueError("emb_std not set. Call set_emb_std() or pass emb_std to __init__.")
         return self.alpha_std * self._emb_std
 
-    def forward(self, embeddings, labels):
+    def forward(self, embeddings, labels, model=None):
         r"""
         Overridden.
         """
+        if model is not None: # lazy set model
+            self.set_model(model)
+            self.set_device(self.device)
+
         embeddings = embeddings.clone().detach().to(self.device)
         labels = labels.clone().detach().to(self.device)
 
@@ -134,9 +139,15 @@ class PGDEmbedding(Attack):
             adv_embeddings = embeddings + delta
             # No clamping to [0,1] - embeddings are unbounded
 
+        pass # need to check! 
+        self.check_projection(embeddings, adv_embeddings)
         return adv_embeddings
 
+    def check_projection(self, imgs, adv_imgs):
+        report, stats, arrays = assert_within_eps(imgs, adv_imgs, self.eps, norm='linf')
+        print("projection check:", report)
 
+    
 # Utility function to compute embedding statistics
 def compute_embedding_stats(dataloader, encoder=None, device='cuda'):
     """

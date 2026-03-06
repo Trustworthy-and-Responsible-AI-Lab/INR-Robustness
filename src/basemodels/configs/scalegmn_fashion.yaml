@@ -3,7 +3,7 @@ data:
   dataset: fashion_inr
   dataset_path: /mnt/data0/jayoung/INR-Robustness/siren-from-me/siren_fashion_wts/
   split_path: /mnt/data0/jayoung/INR-Robustness/siren-from-me/siren_fashion_wts/splits.json
-  split_points: [50000, 60000]
+  split_points: [55000, 60000]
   image_size: [28,28]
   node_pos_embed: &node_pos_embed True
   edge_pos_embed: &edge_pos_embed True

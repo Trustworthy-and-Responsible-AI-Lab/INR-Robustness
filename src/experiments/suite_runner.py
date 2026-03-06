@@ -116,6 +116,7 @@ class ExperimentSuite:
         # Setup paths: CLI override takes precedence over YAML defaults
         defaults = self.config.get("defaults", {})
         self.base_path = base_path_override if base_path_override is not None else defaults.get("base_path", ".")
+        print(defaults, base_path_override)
 
         # Initialize centralized path configuration
         self.path_config = PathConfig(base_path=self.base_path)
@@ -617,10 +618,10 @@ def main():
         output_dir = f"{args.config_base_path}/exp_results/exp{args.exp}"
 
     # Derive project root from config_base_path (src/ → parent dir)
-    base_path_override = os.path.dirname(args.config_base_path)
+    # base_path_override = os.path.dirname(args.config_base_path)
 
-    suite = ExperimentSuite(config_path, output_dir, wandb_enabled=args.wandb,
-                            base_path_override=base_path_override)
+    suite = ExperimentSuite(config_path, output_dir, wandb_enabled=args.wandb,)
+                            # base_path_override=base_path_override)
     suite.run_suite()
 
 

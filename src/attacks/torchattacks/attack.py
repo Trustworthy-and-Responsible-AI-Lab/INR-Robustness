@@ -25,7 +25,7 @@ class Attack(object):
         To change this, please see `set_model_training_mode`.
     """
 
-    def __init__(self, name, model):
+    def __init__(self, name, model=None):
         r"""
         Initializes internal attack state.
 
@@ -36,8 +36,9 @@ class Attack(object):
 
         self.attack = name
         self._attacks = OrderedDict()
-
-        self.set_model(model)
+        
+        if model is not None:
+            self.set_model(model)
         try:
             self.device = next(model.parameters()).device
         except Exception:

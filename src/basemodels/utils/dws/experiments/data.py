@@ -10,7 +10,7 @@ from torch.utils.data import Subset
 
 from basemodels.utils.dws.experiments.utils import make_coordinates
 from basemodels.utils.dws.nn.inr import INR
-from inr.make_inr_optimized_new import flat_to_params_dict
+from inr.make_inr_init import flat_to_params_dict
 
 class Batch(NamedTuple):
     weights: Tuple

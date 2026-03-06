@@ -41,7 +41,8 @@ class SurrogateTrainer:
                  wandb_manager=None,
                  log_image_interval=100,
                  type='FD',
-                 aug_eps=0.0,
+                 pgd_aug=0,
+                 n_aug=0,
                  **kwargs,):
         
         self.dataset_name = dataset_name
@@ -64,7 +65,18 @@ class SurrogateTrainer:
         self.if_FD = type == 'FD'
         self.if_i2i = kwargs['attack_type'].startswith("i2i")
         self.exp_plot_path = kwargs['exp_plot_path']
-        self.aug_eps = aug_eps  # image-space noise augmentation for OOD robustness
+        self.n_aug = n_aug
+        if self.n_aug > 0:
+            from attacks.run_attacks import DEFAULT_EPS
+            self.aug_eps = DEFAULT_EPS[self.dataset_name]  # image-space noise augmentation for OOD robustness
+            print(f"Using image augmentation with eps={self.aug_eps} and n_aug={self.n_aug} for OOD robustness")
+
+        self.pgd_aug = pgd_aug
+        if self.pgd_aug:
+            from attacks.attack_methods import get_attacker
+            print(f"Using PGD augmentation with eps={self.aug_eps} and n_aug={self.n_aug} for OOD robustness")
+            self.attack = get_attacker(surrogate=None, kwargs=kwargs, dataset_name=self.dataset_name)
+            self.surr_attacker = SurrogateAttacker(if_i2i=self.if_i2i, victim=self.victim, weight_shapes=self.weight_shapes, bias_shapes=self.bias_shapes)
 
         self.log_image_interval = log_image_interval if self.if_i2i else 0
 
@@ -167,8 +179,12 @@ class SurrogateTrainer:
             if self.aug_eps > 0.0 and self.n_aug > 0:
                 aug_loss = 0.0
                 for _ in range(self.n_aug):
-                    aug_noise = torch.empty_like(imgs).uniform_(-self.aug_eps, self.aug_eps)
-                    imgs_aug = (imgs + aug_noise).clamp(-1.0, 1.0)
+                    if self.pgd_aug:
+                        self.surr_attacker.surrogate = self.surrogate
+                        imgs_aug = self.attack(imgs, labels, model=self.surr_attacker)
+                    else:
+                        aug_noise = torch.empty_like(imgs).uniform_(-self.aug_eps, self.aug_eps)
+                        imgs_aug = (imgs + aug_noise).clamp(-1.0, 1.0)
                     flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
                     with fwAD.dual_level():
                         dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x)
@@ -263,8 +279,12 @@ class SurrogateTrainer:
             if self.aug_eps > 0.0 and self.n_aug > 0:
                 aug_loss = 0.0
                 for _ in range(self.n_aug):
-                    aug_noise = torch.empty_like(imgs).uniform_(-self.aug_eps, self.aug_eps)
-                    imgs_aug = (imgs + aug_noise).clamp(-1.0, 1.0)
+                    if self.pgd_aug:
+                        self.surr_attacker.surrogate = self.surrogate
+                        imgs_aug = self.attack(imgs, labels, model=self.surr_attacker)
+                    else:
+                        aug_noise = torch.empty_like(imgs).uniform_(-self.aug_eps, self.aug_eps)
+                        imgs_aug = (imgs + aug_noise).clamp(-1.0, 1.0)
                     flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
                     with fwAD.dual_level():
                         dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x)

@@ -9,7 +9,7 @@ class PGDWSFeat(Attack):
 
     def __init__(
         self,
-        model,
+        model=None,
         eps: float = 0.01,
         alpha: float = 0.005,
         steps: int = 10,
@@ -111,11 +111,15 @@ class PGDWSFeat(Attack):
         return (x_orig + delta).detach()
 
 
-    def forward(self, wsfeat, labels):
+    def forward(self, wsfeat, labels, model=None):
         """
         wsfeat: WeightSpaceFeatures 타입 (구조화된 INR weight)
         labels: (N,)
         """
+        if model is not None: # lazy set model
+            self.set_model(model)
+            self.set_device(self.device)
+
         labels = labels.clone().detach().to(self.device)
 
         net_spec = network_spec_from_wsfeat(wsfeat, set_all_dims=True)
@@ -200,7 +204,11 @@ class PGDWSFeat(Attack):
             state_dicts = params_to_func_params(adv_wsfeat)
             I_adv = self.renderer(state_dicts)
 
-        report, stats, arrays = assert_within_eps(I_orig, I_adv, self.eps_img, norm='linf')
-        print("projection check:", report)
+        self.check_projection(I_orig, I_adv)
         adv_wsfeat = unflattener(adv_flat)
         return adv_wsfeat
+    
+
+    def check_projection(self, imgs, adv_imgs):
+        report, stats, arrays = assert_within_eps(imgs, adv_imgs, self.eps_img, norm='linf')
+        print("projection check:", report)
