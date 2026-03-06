@@ -83,7 +83,6 @@ def make_embeddings(inr2array_cfg):
             aug_dsets = []
             for i in range(1, inr2array_cfg['extra_aug']):
                 aug_dsets.append(SirenAndOriginalDataset(
-
                     siren_path=inr2array_cfg['dset']['siren_path'],
                     siren_prefix=f"{inr2array_cfg['dset']['siren_prefix']}_{i}",
                     data_path=inr2array_cfg['dset']['data_path'],
