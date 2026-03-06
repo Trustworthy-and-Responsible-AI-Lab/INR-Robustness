@@ -41,7 +41,7 @@ def unflatten_to_wsfeat(flat, weight_shapes, bias_shapes, device='cuda') -> Weig
 
 
 class SurrogateAttacker(torch.nn.Module):
-    def __init__(self, if_i2i, victim, surrogate=None, weight_shapes=None, bias_shapes=None):
+    def __init__(self, if_i2i, victim, surrogate, weight_shapes=None, bias_shapes=None):
         super(SurrogateAttacker, self).__init__()
         self.surrogate = surrogate
         self.victim = victim

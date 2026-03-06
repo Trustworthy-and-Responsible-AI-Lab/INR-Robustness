@@ -91,7 +91,7 @@ class PGDEmbedding(Attack):
         """
         if model is not None: # lazy set model
             self.set_model(model)
-            self.set_device(self.device)
+            self.set_device(next(model.parameters()).device)
 
         embeddings = embeddings.clone().detach().to(self.device)
         labels = labels.clone().detach().to(self.device)
