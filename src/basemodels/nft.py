@@ -78,7 +78,7 @@ def make_embeddings(inr2array_cfg):
 
         # load data
         print('\n\n\n', inr2array_cfg['dset']['siren_path'], inr2array_cfg['dset']['data_path'])
-        dset = SirenAndOriginalDataset(inr2array_cfg['dset']['siren_path'], inr2array_cfg['dset']['siren_prefix'], inr2array_cfg['dset']['data_path'])
+        traindset = SirenAndOriginalDataset(**inr2array_cfg['dset'], split='train')
         if inr2array_cfg['extra_aug'] > 0:
             aug_dsets = []
             for i in range(1, inr2array_cfg['extra_aug']):
@@ -90,9 +90,12 @@ def make_embeddings(inr2array_cfg):
                     split="train",
                 ))
 
-        dset = ConcatDataset([dset] + aug_dsets)
+        valdset = SirenAndOriginalDataset(**inr2array_cfg['dset'], split='val')
+        testdset = SirenAndOriginalDataset(**inr2array_cfg['dset'], split='test')
+
+        dset = ConcatDataset([traindset] + aug_dsets + [valdset] + [testdset])
         loader = DataLoader(dset, batch_size=inr2array_cfg['bs'], shuffle=False, num_workers=8, drop_last=False)
-        print(f"Dataset sizes: train={len(dset)}, batch_size={inr2array_cfg['bs']}.")
+        print(f"Dataset sizes: total={len(dset)}, batch_size={inr2array_cfg['bs']}.")
 
         # load weight features
         spec = network_spec_from_wsfeat(WeightSpaceFeatures(*next(iter(loader))[0]).to("cpu"), set_all_dims=True)
@@ -131,14 +134,15 @@ def make_embeddings(inr2array_cfg):
                 labels.append(label)
         embeddings = torch.cat(embeddings)
         labels = torch.cat(labels)
+        split_points = [inr2array_cfg['dset']['split_points'][0] * inr2array_cfg['extra_aug'], inr2array_cfg['dset']['split_points'][0]*inr2array_cfg['extra_aug'] + 5000]
         torch.save({
             "embeddings": embeddings,
             "labels": labels,
-            "split_points": [inr2array_cfg['dset']['split_points'][0] * inr2array_cfg['extra_aug'], inr2array_cfg['dset']['split_points'][1] * inr2array_cfg['extra_aug'] + 5000]
+            "split_points": split_points
         }, os.path.join(inr2array_cfg['embedding_dir'], "embeddings.pt"))
-        split_points = inr2array_cfg['dset']['split_points']
+
+        print(f"Split points: {split_points}")
         print("Embeddings saved to", os.path.join(inr2array_cfg['embedding_dir'], "embeddings.pt"))
-        
     else:
         print("Embeddings already exists, not doing anything.")
         out_data = torch.load(os.path.join(inr2array_cfg['embedding_dir'], "embeddings.pt"))
@@ -203,12 +207,13 @@ def train_and_evaluate(
     mixup_alpha=0,
 ):
     loss_fn = nn.CrossEntropyLoss()
-    best_val_acc = 0
     best_ckpt_path = os.path.join(out_dir, "best.pt")
     if os.path.exists(best_ckpt_path):
         print("Checkpoint exists. Evaluating...")
     else:
         global_step = 0
+        total_train_acc, total_train_loss = 0, 0
+        total_val_acc, best_val_acc = 0, 0
         timer = SimpleTimer(n_epochs)
         for epoch_idx in range(n_epochs):
             for x, y in trainloader:
@@ -220,7 +225,6 @@ def train_and_evaluate(
                 loss.backward()
                 opt.step()
                 if sched is not None: sched.step()
-                print(f"Epoch {epoch_idx} | ETA: {timer.get_eta(epoch_idx)} | loss: {loss.item():.3f}")
                 global_step += 1
                 if global_step % 50 == 0:
                     train_acc_a = (logits.detach().argmax(dim=-1).cpu().numpy() == y_a.detach().cpu().numpy()).mean().item()
@@ -228,14 +232,17 @@ def train_and_evaluate(
                     train_acc = lam * train_acc_a + (1 - lam) * train_acc_b
                     if wandb.run:
                         wandb.log({"train/loss": loss.detach().item(), "train/acc": train_acc}, step=global_step)
+                total_train_loss += loss.item()
+                total_train_acc += train_acc
             # calculate val accuracy
             val_acc = evaluate(valloader, clf)
+            total_val_acc += val_acc
             if val_acc > best_val_acc:
                 best_val_acc = val_acc
                 torch.save({"clf":clf.state_dict(), "global_step":global_step}, best_ckpt_path)
-            print(f"epoch {epoch_idx} val acc: {val_acc:.3f}")
-            if wandb.run:
-                wandb.log({"val/acc": val_acc, "val/best_acc": best_val_acc}, step=global_step)
+        print(f"Epoch {epoch_idx} | ETA: {timer.get_eta(epoch_idx)} | train loss: {total_train_loss/len(trainloader):.3f} | train acc: {total_train_acc/len(trainloader):.3f} | val acc: {total_val_acc/len(valloader):.3f} | best val acc: {best_val_acc:.3f}")
+        if wandb.run:
+            wandb.log({"val/acc": val_acc, "val/best_acc": best_val_acc}, step=global_step)
         # outer_pbar.close()
     final_train_acc = evaluate(trainloader, clf)
     # load best.pt
