@@ -49,7 +49,7 @@ SPLIT_POINTS = {"mnist": [55000, 60000], "fashion": [55000, 60000], "cifar": [45
 class Attacks:
 
     # Supported configurations
-    SUPPORTED_MODELS = ["nft", "nfn", "scalegmn", "mwt", "dws", "inr2vec"]
+    SUPPORTED_MODELS = ["nft", "nfn", "scalegmn", "mwt", "dws", "inr2vec", "mlp"]
     SUPPORTED_ATTACK_TYPES = ["gaussian", "transfer", "e2e", "i2i", "i2i-hypernet", "i2e-fd", "i2e-naive", "i2i-fd", "i2i-naive"]
     SUPPORTED_ATTACK_SPACES = ["image", "inr", "embedding"]
     SUPPORTED_DATASETS = ["mnist", "fashion", "cifar"]
@@ -806,6 +806,7 @@ class Attacks:
             "mwt": train_mwt,
             "dws": train_dws,
             "inr2vec": train_inr2vec,
+            "mlp": train_mlp,
         }
 
         try:

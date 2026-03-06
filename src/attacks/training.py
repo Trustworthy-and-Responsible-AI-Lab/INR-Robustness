@@ -725,3 +725,39 @@ def train_inr2vec(dataset_name: str, base_path: str,
         results["classifier"] = os.path.join(classifier_dir, "best.pt")
 
     return results
+
+def train_mlp(dataset_name: str, base_path: str, **kwargs) -> str:
+    from basemodels.mlp import main as train_mlp_main
+    # Load config from basemodels/configs/mlp.yaml
+    config_path = os.path.join(SRC_DIR, "basemodels", "configs", "mlp.yaml")
+    cfg = load_config(config_path)
+
+    # Extract INR config from kwargs
+    inr_config = kwargs.get('inr_config', None)
+    path_config = kwargs.get('path_config', None)
+
+    # Determine save directory (INR-config-aware)
+    save_dir = path_config.get_basemodel_dir(model="mlp", dataset=dataset_name, inr_config=inr_config)
+    os.makedirs(save_dir, exist_ok=True)
+    cfg.save_dir = save_dir
+
+    cfg['dset'] = {}
+    cfg['dset']['siren_path'] = inr_config.get_inr_path(base_path, dataset_name)
+    cfg['dset']['siren_prefix'] = inr_config.prefix
+    cfg['dset']['split_points'] = SPLIT_POINTS[dataset_name]
+
+    # Override other kwargs if provided
+    if 'batch_size' in kwargs:
+        cfg.batch_size = kwargs['batch_size']
+    if 'epochs' in kwargs:
+        cfg.epochs = kwargs['epochs']
+    if 'lr' in kwargs:
+        cfg.lr = kwargs['lr']
+
+    # Create wandb manager
+    wandb_manager = WandbManager(enabled=kwargs.get('use_wandb', False))
+
+    # Run training
+    train_mlp_main(cfg, wandb_manager)
+
+    return os.path.join(save_dir, "best.pt")

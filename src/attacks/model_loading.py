@@ -303,6 +303,37 @@ def load_victim_model(
         model_dict = {"nfnet": nfnet}
         return VictimWrapper("nfn", model_dict, device=device) if return_wrapped else model_dict
 
+    if victim_model == "mlp":
+        from basemodels.mlp import MLPClassifier
+        from attacks.surrogate.utils import get_inr_param_count_from_shapes
+
+        config_path = os.path.join(path_config.base_path, "src", "basemodels", "configs", "mlp.yaml")
+        cfg = load_config(config_path)
+        first_batch = next(iter(testloader))
+        sample_wsfeat = WeightSpaceFeatures(*first_batch[0]).to("cpu")
+        weight_shapes = [tuple(w.shape[1:]) for w in sample_wsfeat.weights]
+        bias_shapes = [tuple(b.shape[1:]) for b in sample_wsfeat.biases]
+        total_params = get_inr_param_count_from_shapes(weight_shapes, bias_shapes)
+
+        classifier = MLPClassifier(
+            input_dim=total_params,
+            num_classes=10,
+            hidden_dim=cfg.get('hidden_dim', 1000),
+            num_layers=cfg.get('num_layers', 3)
+        ).to(device)
+
+        mlp_ckpt = ckpt_path['basemodel']
+        if load_state and os.path.exists(mlp_ckpt):
+            state = torch.load(mlp_ckpt, weights_only=False)
+            state_dict = {k.replace("_orig_mod.", ""): v for k, v in state.items()}
+            classifier.load_state_dict(state_dict)
+            classifier.eval()
+        else:
+            classifier.train()
+
+        model_dict = {"classifier": classifier}
+        return VictimWrapper("mlp", model_dict, device=device) if return_wrapped else model_dict
+
     if victim_model == "scalegmn":
         from basemodels.utils.scalegmn.scalegmn.models import ScaleGMN
         from basemodels.utils.scalegmn.utils.helpers import update_common_args

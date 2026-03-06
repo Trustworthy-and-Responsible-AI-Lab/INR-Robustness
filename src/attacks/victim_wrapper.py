@@ -52,6 +52,8 @@ class VictimWrapper(nn.Module):
             self.clf = model_dict["classifier"]  # FC classifier for embedding -> logits
             self.hidden_dim = model_dict.get("hidden_dim", 256)  # Embedding dimension
             self.mlp_hidden_dim = model_dict.get("mlp_hidden_dim", 32)  # INR width for matrix conversion
+        elif model_type == "mlp":
+            self.mlp = model_dict["classifier"]
         else:
             raise ValueError(f"Unsupported model_type: {model_type}")
 
@@ -75,6 +77,11 @@ class VictimWrapper(nn.Module):
         elif self.model_type == "nfn":
             # NFN: INR -> logits directly
             logits = self.nfnet(wsfeat)
+            return logits
+        
+        elif self.model_type == "mlp":
+            # MLP: INR -> logits directly
+            logits = self.mlp(wsfeat)
             return logits
 
         elif self.model_type == "dws":
@@ -129,6 +136,8 @@ class VictimWrapper(nn.Module):
         elif self.model_type == "inr2vec":
             self.encoder.eval()
             self.clf.eval()
+        elif self.model_type == "mlp":
+            self.mlp.eval()
         return self
 
     def train(self, mode: bool = True):
