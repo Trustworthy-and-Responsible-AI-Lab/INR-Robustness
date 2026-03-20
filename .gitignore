@@ -9,6 +9,7 @@ scripts/
 exp_results/
 siren/
 assets/
+src/experiments/configs/suites/
 
 *.log
 *.csv
@@ -17,4 +18,4 @@ assets/
 *.png
 *.pt
 *.pth
-*.yaml
+# *.yaml
