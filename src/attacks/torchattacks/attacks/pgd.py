@@ -29,7 +29,6 @@ class PGD(Attack):
         >>> adv_images = attack(images, labels)
 
     """
-
     def __init__(self, 
                  model=None,
                  eps=8 / 255, 
@@ -81,16 +80,15 @@ class PGD(Attack):
                 cost = loss(outputs, labels)
 
             # Update adversarial images
-            grad = torch.autograd.grad(
-                cost, adv_images, retain_graph=False, create_graph=False
-            )[0]
+            grad = torch.autograd.grad(cost, adv_images, retain_graph=False, create_graph=False)[0]
 
             adv_images = adv_images.detach() + self.alpha * grad.sign()
             delta = torch.clamp(adv_images - images, min=-self.eps, max=self.eps)
             adv_images = torch.clamp(images + delta, min=self.img_scale[0], max=self.img_scale[1]).detach()
+            
         self.check_projection(images, adv_images)
         return adv_images
 
     def check_projection(self, imgs, adv_imgs):
         report, stats, arrays = assert_within_eps(imgs, adv_imgs, self.eps, norm='linf')
-        print("projection check:", report)
+        # print("projection check:", report)

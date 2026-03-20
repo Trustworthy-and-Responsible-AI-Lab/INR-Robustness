@@ -12,7 +12,7 @@ from utils.path_config import PathConfig
 from utils.config_utils import load_config
 from utils.wandb_manager import WandbManager
 
-SPLIT_POINTS = {"cifar": [45000, 50000], "mnist": [55000, 60000], "fashion": [55000, 60000]}  # Train/Val split at 55k for MNIST and FashionMNIST
+SPLIT_POINTS = {"cifar": [45000, 50000], "mnist": [55000, 60000], "fashion": [55000, 60000], "shapenet": None}  # Train/Val split at 55k for MNIST and FashionMNIST
 # ============================================================
 # Source directory path (for accessing config files that are part of source code)
 SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -48,10 +48,9 @@ def train_nfn(dataset_name: str, base_path: str, **kwargs) -> str:
     # Extract INR config from kwargs
     inr_config = kwargs.get('inr_config', None)
     path_config = kwargs.get('path_config', None)
-    extra_aug = 20 if dataset_name == 'cifar' else 10
 
     # Determine save directory (INR-config-aware)
-    save_dir = path_config.get_basemodel_dir(model="nfn", dataset=dataset_name, inr_config=inr_config)
+    save_dir = path_config.get_basemodel_dir(model=kwargs.get("victim_model", "nfn"), dataset=dataset_name, inr_config=inr_config)
     os.makedirs(save_dir, exist_ok=True)
 
     # Load config from basemodels/configs/nfn.yaml
@@ -70,7 +69,6 @@ def train_nfn(dataset_name: str, base_path: str, **kwargs) -> str:
     cfg['dset']['siren_path'] = inr_config.get_inr_path(base_path, dataset_name)
     cfg['dset']['siren_prefix'] = inr_config.prefix
     cfg['dset']['split_points'] = SPLIT_POINTS[dataset_name]
-    cfg['dset']['inr_type'] = inr_config.inr_type
 
 
     # Override other kwargs if provided
@@ -82,7 +80,11 @@ def train_nfn(dataset_name: str, base_path: str, **kwargs) -> str:
         cfg.opt.lr = kwargs['lr']
     if 'seed' in kwargs:
         cfg.seed = kwargs['seed']
-    cfg.extra_aug = extra_aug
+
+    if inr_config.extra_aug:
+        cfg.n_extra_aug = 20 if dataset_name == 'cifar' else 10
+    else:
+        cfg.n_extra_aug = 0 
 
     cfg.hidden_features = inr_config.width
     cfg.hidden_layers = inr_config.depth
@@ -126,9 +128,8 @@ def train_nft(dataset_name: str, base_path: str,
     siren_path = inr_config.get_inr_path(base_path, dataset_name)
 
     latent_dim = kwargs.get('latent_dim', 256)
-    extra_aug = 20 if dataset_name == 'cifar' else 10
 
-    base_model_dir = path_config.get_basemodel_dir(model="nft", 
+    base_model_dir = path_config.get_basemodel_dir(model=kwargs.get("victim_model", "nft"), 
                                                    dataset=dataset_name, 
                                                    inr_config=inr_config, 
                                                    latent_dim=latent_dim
@@ -170,8 +171,13 @@ def train_nft(dataset_name: str, base_path: str,
         cfg.lr = kwargs['lr']
     if 'latent_dim' in kwargs:
         cfg['pool_cls']['latent_dim'] = latent_dim
-    cfg.extra_aug = extra_aug
 
+    cfg.extra_aug = inr_config.extra_aug
+    if inr_config.extra_aug:
+        cfg.n_extra_aug = 20 if dataset_name == 'cifar' else 10
+    else: 
+        cfg.n_extra_aug = 0 
+        
     if train_encoder:
         # Create wandb manager
         wandb_manager = WandbManager(enabled=kwargs.get('use_wandb', False))
@@ -229,10 +235,9 @@ def train_scalegmn(dataset_name: str, base_path: str, **kwargs) -> str:
     path_config = kwargs.get('path_config', None)
     siren_path = inr_config.get_inr_path(base_path, dataset_name)
     prefix = inr_config.prefix
-    extra_aug = 0
 
     # Determine save directory (INR-config-aware)
-    save_dir = path_config.get_basemodel_dir(model="scalegmn", dataset=dataset_name, inr_config=inr_config)
+    save_dir = path_config.get_basemodel_dir(model=kwargs.get("victim_model", "scalegmn"), dataset=dataset_name, inr_config=inr_config)
     os.makedirs(save_dir, exist_ok=True)
 
     # Load dataset-specific config from basemodels/configs/
@@ -243,7 +248,6 @@ def train_scalegmn(dataset_name: str, base_path: str, **kwargs) -> str:
     # Override with INR-config-aware paths
     conf['save_dir'] = save_dir
     conf['data']['dataset_path'] = siren_path
-    conf['data']['extra_aug'] = extra_aug
 
     # Update layer_layout if inr_config is provided
     if inr_config is not None:
@@ -251,6 +255,12 @@ def train_scalegmn(dataset_name: str, base_path: str, **kwargs) -> str:
         # For SIREN: [2, width, width, ..., 1] with depth hidden layers
         layer_layout = [2] + [inr_config.width] * (inr_config.depth + 1) + [1 if dataset_name != 'cifar' else 3]
         conf['data']['layer_layout'] = layer_layout
+
+    conf['extra_aug'] = inr_config.extra_aug
+    if inr_config.extra_aug:
+        conf['n_extra_aug'] = 20 if dataset_name == 'cifar' else 10
+    else: 
+        conf['n_extra_aug'] = 0 
 
     # Override other kwargs
     if 'num_epochs' in kwargs:
@@ -351,44 +361,36 @@ def train_mwt(dataset_name: str, base_path: str,
     return os.path.join(save_dir, "best.pt")
 
 
-def _ensure_dws_splits_json(siren_path: str, dataset_name: str, prefix: str = "randinit_smaller"):
+def _ensure_dws_splits_json(siren_path: str, dataset_name: str, inr_config: any):
     """
     Ensure splits.json exists for DWS training. Generate if not present.
 
     Args:
         siren_path: Path to SIREN/FFN weights directory
         dataset_name: 'mnist', 'fashion', or 'cifar'
-        extra_augs: Number of extra augmentations
         prefix: INR prefix ('randinit_smaller' for SIREN, 'ffn' for FFN)
     """
     import json
     import re
-
-    # if extra_augs > 0:
-    #     splits_file = os.path.join(siren_path, f"splits_extra_aug_{extra_augs}.json")
-    # else:
-    splits_file = os.path.join(siren_path, f"{prefix}_splits.json")
+    name = inr_config.prefix + "_aug" * inr_config.extra_aug
+    splits_file = os.path.join(siren_path, f"{name}_splits.json")
 
     if os.path.exists(splits_file):
         return  # Already exists
 
-    print(f"Generating {prefix}_splits.json for {siren_path}...")
+    print(f"Generating {name}_splits.json for {siren_path}...")
 
     # Find all SIREN/FFN weight files
     idx_pattern = r"net(\d+)\.pth"
     label_pattern = r"/(\d)s/"
     idx_to_path, idx_to_label = {}, {}
 
-
-    for sp in glob.glob(f"{siren_path}/{prefix}/[0-9]s/*.pth"):
+    for sp in glob.glob(f"{siren_path}/{inr_config.prefix}/[0-9]s/*.pth"):
         idx = int(re.search(idx_pattern, sp).group(1))
         idx_to_path[idx] = sp
         label = int(re.search(label_pattern, sp).group(1))
         idx_to_label[idx] = label
 
-    # Split points aligned with torchvision train/test boundary:
-    #   CIFAR:          50k train | 10k test  → val = last 5k of torchvision train, test = torchvision test
-    #   MNIST/Fashion:  60k train | 10k test  → val = last 5k of torchvision train, test = torchvision test
     val_point = 45000 if dataset_name == "cifar" else 55000
     test_point = 50000 if dataset_name == "cifar" else 60000
 
@@ -397,16 +399,6 @@ def _ensure_dws_splits_json(siren_path: str, dataset_name: str, prefix: str = "r
         "val": list(range(val_point, test_point)),
         "test": list(range(test_point, len(idx_to_path))),
     }
-
-    # if extra_augs > 0:
-    #     current_max_idx = max(idx_to_path.keys()) # 69999 for mnist and fashion, 59999 for cifar
-    #     for aug_idx in range(extra_augs):
-    #         for sp in glob.glob(f"{siren_path}/{prefix}_aug{aug_idx}_[0-9]s/*.pth"):
-    #             curr_idx = int(re.search(idx_pattern, sp).group(1)) + current_max_idx * (aug_idx+1)
-    #             idx_to_path[curr_idx] = sp
-    #             label = int(re.search(label_pattern, sp).group(1))
-    #             idx_to_label[curr_idx] = label
-    #     idx['train'].extend(list(range(current_max_idx, current_max_idx + val_point * extra_augs)))
 
     data_split={"train": {"path": [], "label": []}, "val": {"path": [], "label": []}, "test": {"path": [], "label": []}}
     data_split['train']['path'] = [idx_to_path[i] for i in idx['train']]
@@ -417,15 +409,28 @@ def _ensure_dws_splits_json(siren_path: str, dataset_name: str, prefix: str = "r
     data_split['val']['label'] = [idx_to_label[i] for i in idx['val']]
     data_split['test']['label'] = [idx_to_label[i] for i in idx['test']]
 
+    if inr_config.extra_aug: 
+        n_extra_aug = 20 if dataset_name == "cifar" else 10 
+        for i in range(1, n_extra_aug):
+            extra_idx_to_path, extra_idx_to_label = {}, {}
+            for sp in glob.glob(f"{siren_path}/{inr_config.prefix}_{i}/[0-9]s/*.pth"):
+                idx = int(re.search(idx_pattern, sp).group(1))
+                extra_idx_to_path[idx] = sp
+                label = int(re.search(label_pattern, sp).group(1))
+                extra_idx_to_label[idx] = label
+                
+            data_split['train']['path'].extend([extra_idx_to_path[i] for i in idx['train']])
+            data_split['train']['label'].extend([extra_idx_to_label[i] for i in idx['train']])
+
     # Save splits.json
     with open(splits_file, "w") as f:
         json.dump(data_split, f, indent=2)
 
-    print(f"Generated {prefix}_splits.json with {len(data_split['train']['path'])} train, "
+    print(f"Generated {name}_splits.json with {len(data_split['train']['path'])} train, "
           f"{len(data_split['val']['path'])} val, {len(data_split['test']['path'])} test samples")
 
 
-def _ensure_dws_statistics(siren_path: str, prefix: str = "random_init"):
+def _ensure_dws_statistics(siren_path: str, inr_config: any):
     """
     Ensure statistics.pth exists for DWS training. Generate if not present.
 
@@ -434,18 +439,15 @@ def _ensure_dws_statistics(siren_path: str, prefix: str = "random_init"):
         prefix: INR prefix ('randinit_smaller' for SIREN, 'ffn' for FFN)
     """
     import json
-
-    # if extra_augs > 0:
-    #     statistics_file = os.path.join(siren_path, f"statistics_extra_aug_{extra_augs}.pth")
-    # else:
-    statistics_file = os.path.join(siren_path, f"{prefix}_statistics.pth")
+    name = inr_config.prefix + "_aug" * inr_config.extra_aug
+    statistics_file = os.path.join(siren_path, f"{name}_statistics.pth")
 
     if os.path.exists(statistics_file):
         return  # Already exists
 
-    splits_file = os.path.join(siren_path, f"{prefix}_splits.json")
+    splits_file = os.path.join(siren_path, f"{name}_splits.json")
     if not os.path.exists(splits_file):
-        raise FileNotFoundError(f"{prefix}_splits.json not found at {siren_path}. Run _ensure_dws_splits_json first.")
+        raise FileNotFoundError(f"{name}_splits.json not found at {siren_path}. Run _ensure_dws_splits_json first.")
 
     print(f"Generating statistics for {siren_path}...")
 
@@ -481,7 +483,7 @@ def _ensure_dws_statistics(siren_path: str, prefix: str = "random_init"):
 
     # Save statistics.pth
     torch.save(statistics, statistics_file)
-    print(f"Generated {prefix}_statistics.pth with {len(sample_paths)} samples, {len(weights_mean)} layers")
+    print(f"Generated {name}_statistics.pth with {len(sample_paths)} samples, {len(weights_mean)} layers")
 
 
 def train_dws(dataset_name: str, base_path: str,
@@ -509,16 +511,22 @@ def train_dws(dataset_name: str, base_path: str,
     path_config = kwargs.get('path_config', None)
 
     if siren_path is not None:
-        _ensure_dws_splits_json(siren_path, dataset_name, prefix=inr_config.prefix)
-        _ensure_dws_statistics(siren_path, prefix=inr_config.prefix)
+        _ensure_dws_splits_json(siren_path, dataset_name, inr_config=inr_config)
+        _ensure_dws_statistics(siren_path, inr_config=inr_config)
 
     # Get INR-config-aware save directory
-    save_dir = path_config.get_basemodel_dir(model="dws", dataset=dataset_name, inr_config=inr_config)
+    save_dir = path_config.get_basemodel_dir(model=kwargs.get("victim_model", "dws"), dataset=dataset_name, inr_config=inr_config)
     os.makedirs(save_dir, exist_ok=True)
 
     # Load config from basemodels/configs/dws.yaml
     config_path = os.path.join(SRC_DIR, "basemodels", "configs", "dws.yaml")
     conf = load_config(config_path)
+    
+    conf['extra_aug'] = inr_config.extra_aug
+    if inr_config.extra_aug:
+        conf['n_extra_aug'] = 20 if dataset_name == 'cifar' else 10
+    else: 
+        conf['n_extra_aug'] = 0
 
     # Override with provided parameters
     conf['dataset_name'] = dataset_name
@@ -528,7 +536,6 @@ def train_dws(dataset_name: str, base_path: str,
     conf['save_path'] = save_dir
     conf['siren_path'] = siren_path
     conf['prefix'] = inr_config.prefix
-    # conf['extra_aug'] = kwargs.get('extra_aug', 0)
 
     # Override with kwargs (convert key formats)
     kwarg_mapping = {
@@ -593,25 +600,28 @@ def train_inr2vec(dataset_name: str, base_path: str,
     Returns:
         Dict with paths to best checkpoints
     """
-    from basemodels.inr2vec.image_classification.train_inr2vec import Inr2vecTrainer
-    from basemodels.inr2vec.image_classification.export_embeddings import export_embeddings
-    from basemodels.inr2vec.image_classification.train_classifier import ImageEmbeddingClassifier
+    if dataset_name == 'shapenet':
+        from basemodels.inr2vec.pcd_retrieval_and_classification.train_inr2vec import Inr2vecTrainer
+        from basemodels.inr2vec.pcd_retrieval_and_classification.export_embeddings import export_embeddings
+        from basemodels.inr2vec.pcd_retrieval_and_classification.train_classifier import EmbeddingClassifier
+        config_path = os.path.join(SRC_DIR, "basemodels", "inr2vec", "pcd_retrieval_and_classification", "cfg")
+    else:
+        from basemodels.inr2vec.image_classification.train_inr2vec import Inr2vecTrainer
+        from basemodels.inr2vec.image_classification.export_embeddings import export_embeddings
+        from basemodels.inr2vec.image_classification.train_classifier import EmbeddingClassifier
+        config_path = os.path.join(SRC_DIR, "basemodels", "inr2vec", "image_classification", "cfg")
 
     # Extract INR config from kwargs
     inr_config = kwargs.get('inr_config', None)
-    siren_path = kwargs.get('siren_path', None)
+    siren_path = kwargs.get('siren_path', inr_config.get_inr_path(base_path, dataset_name))
     wandb_manager = kwargs.get('wandb_manager', None)
 
     # Use PathConfig for INR-config-aware paths
     path_config = PathConfig(base_path=base_path)
 
-    # Determine siren path
-    if siren_path is None:
-        siren_path = path_config.get_siren_dir(dataset=dataset_name, inr_config=inr_config)
-
     # Determine save directories (INR-config-aware)
     base_model_dir = path_config.get_basemodel_dir(
-        model="inr2vec", dataset=dataset_name, inr_config=inr_config
+        model=kwargs.get("victim_model", "inr2vec"), dataset=dataset_name, inr_config=inr_config
     )
     encoder_dir = os.path.join(base_model_dir, "encoder")
     classifier_dir = os.path.join(base_model_dir, "classifier")
@@ -623,39 +633,51 @@ def train_inr2vec(dataset_name: str, base_path: str,
     results = {}
 
     # Get INR architecture params
-    if inr_config is not None:
-        mlp_hidden_dim = inr_config.width
-    else:
-        mlp_hidden_dim = 32
+    # if inr_config is not None:
+    #     mlp_hidden_dim = inr_config.width
+    # else:
+    #     mlp_hidden_dim = 32
 
     # Stage 1: Train Encoder-Decoder
     if train_encoder:
         # Prepare config for inr2vec trainer
-        encoder_config = {
-            "dataset_name": dataset_name,
-            "siren_path": siren_path,
-            "siren_prefix": "shared_init",
-            "split_points": SPLIT_POINTS.get(dataset_name),
-            "data_path": os.path.join(base_path, "raw"),
-            "mlp_hidden_dim": mlp_hidden_dim,
-            "num_points_fitting": kwargs.get("num_points_fitting", None),  # None = use all pixels
-            "train_bs": kwargs.get("batch_size", 64),
-            "val_bs": kwargs.get("batch_size", 64),
-            "encoder": {
-                "hidden_dims": kwargs.get("encoder_hidden_dims", [128, 256, 512]),
-                "embedding_dim": kwargs.get("latent_dim", 256),
-            },
-            "decoder": {
-                "hidden_dim": kwargs.get("decoder_hidden_dim", 256),
-                "num_hidden_layers_before_skip": kwargs.get("decoder_layers_before", 3),
-                "num_hidden_layers_after_skip": kwargs.get("decoder_layers_after", 3),
-            },
-            "lr": kwargs.get("lr", 1e-4),
-            "wd": kwargs.get("wd", 1e-5),
-            "num_epochs": kwargs.get("num_epochs", 100),
-            "log_interval": kwargs.get("log_interval", 50),
-            "out_dir": encoder_dir,
-        }
+        # encoder_config = {
+        #     "dataset_name": dataset_name,
+        #     "siren_path": siren_path,
+        #     "siren_prefix": inr_config.prefix,
+        #     "split_points": SPLIT_POINTS.get(dataset_name),
+        #     "data_path": path_config.data_path,
+        #     "mlp_hidden_dim": mlp_hidden_dim,
+        #     "train_bs": kwargs.get("batch_size", 64),
+        #     "val_bs": kwargs.get("batch_size", 64),
+        #     "encoder": {
+        #         "hidden_dims": kwargs.get("encoder_hidden_dims", [128, 256, 512]),
+        #         "embedding_dim": kwargs.get("latent_dim", 256),
+        #     },
+        #     "decoder": {
+        #         "hidden_dim": kwargs.get("decoder_hidden_dim", 256),
+        #         "num_hidden_layers_before_skip": kwargs.get("decoder_layers_before", 3),
+        #         "num_hidden_layers_after_skip": kwargs.get("decoder_layers_after", 3),
+        #     },
+        #     "lr": kwargs.get("lr", 1e-4),
+        #     "wd": kwargs.get("wd", 1e-5),
+        #     "num_epochs": kwargs.get("num_epochs", 100),
+        #     "log_interval": kwargs.get("log_interval", 50),
+        #     "out_dir": encoder_dir,
+        # }
+        encoder_config = load_config(os.path.join(config_path, "inr2vec.yaml"))
+        encoder_config["siren_path"] = siren_path
+        encoder_config['mlp']['hidden_dim'] = inr_config.width
+        encoder_config['mlp']['num_hidden_layers'] = inr_config.depth
+        encoder_config['extra_aug'] = inr_config.extra_aug
+        encoder_config['encoder']['embedding_dim'] = kwargs.get("latent_dim", 256)
+        encoder_config['lr'] = kwargs.get("lr", encoder_config['lr'])
+        encoder_config['out_dir'] = encoder_dir
+
+        if inr_config.extra_aug:
+            encoder_config['n_extra_aug'] = 20 if dataset_name == 'cifar' else 10
+        else: 
+            encoder_config['n_extra_aug'] = 0 
 
         # Create and run trainer with wandb support
         trainer = Inr2vecTrainer(encoder_config, wandb_manager=wandb_manager)
@@ -664,62 +686,34 @@ def train_inr2vec(dataset_name: str, base_path: str,
         results["encoder"] = os.path.join(encoder_dir, "best.pt")
 
         # Export embeddings after encoder training
-        export_config = {
-            "ckpt_path": results["encoder"],
-            "siren_path": siren_path,
-            "siren_prefix": "shared_init",
-            "data_path": os.path.join(base_path, "raw"),
-            "mlp_hidden_dim": mlp_hidden_dim,
-            "batch_size": kwargs.get("batch_size", 64),
-            "out_path": os.path.join(embeddings_dir, "embeddings.pt"),
-            "save_h5": False,
-        }
+        export_config = load_config(os.path.join(config_path, "export_embeddings.yaml"))
+        export_config['ckpt_path'] = results["encoder"]
+        export_config['out_path'] = embeddings_dir
+        export_config['extra_aug'] = inr_config.extra_aug
+
+        if inr_config.extra_aug:
+            export_config['n_extra_aug'] = 20 if dataset_name == 'cifar' else 10
+        else: 
+            export_config['n_extra_aug'] = 0 
+
         export_embeddings(export_config)
         results["embeddings"] = export_config["out_path"]
 
     # Stage 2: Train Classifier
     if train_classifier:
         embeddings_path = results.get("embeddings", os.path.join(embeddings_dir, "embeddings.pt"))
+        classifier_config = load_config(os.path.join(config_path, "classifier.yaml"))
+        classifier_config["embeddings_path"] = embeddings_path
+        classifier_config["out_dir"] = classifier_dir
 
-        # If embeddings don't exist, try to export them from existing encoder
-        if not os.path.exists(embeddings_path):
-            encoder_ckpt_path = os.path.join(encoder_dir, "best.pt")
-            if os.path.exists(encoder_ckpt_path):
-                print(f"Embeddings not found at {embeddings_path}. Exporting from encoder checkpoint...")
-                export_config = {
-                    "ckpt_path": encoder_ckpt_path,
-                    "siren_path": siren_path,
-                    "siren_prefix": "shared_init",
-                    "data_path": os.path.join(base_path, "raw"),
-                    "mlp_hidden_dim": mlp_hidden_dim,
-                    "batch_size": kwargs.get("batch_size", 64),
-                    "out_path": embeddings_path,
-                    "save_h5": False,
-                }
-                export_embeddings(export_config)
-                results["embeddings"] = embeddings_path
-                print(f"Embeddings exported to {embeddings_path}")
-            else:
-                raise FileNotFoundError(
-                    f"Embeddings not found at {embeddings_path} and encoder checkpoint not found at {encoder_ckpt_path}. "
-                    "Run with train_encoder=True first."
-                )
-
-        classifier_config = {
-            "embeddings_path": embeddings_path,
-            "layers_dim": kwargs.get("classifier_layers", [256, 256, 128]),
-            "num_classes": 10,
-            "train_bs": kwargs.get("classifier_batch_size", 128),
-            "val_bs": kwargs.get("classifier_batch_size", 128),
-            "lr": kwargs.get("classifier_lr", 1e-3),
-            "wd": kwargs.get("classifier_wd", 1e-4),
-            "num_epochs": kwargs.get("classifier_epochs", 100),
-            "use_interpolation": kwargs.get("use_interpolation", True),
-            "out_dir": classifier_dir,
-        }
+        classifier_config['extra_aug'] = inr_config.extra_aug
+        if inr_config.extra_aug:
+            classifier_config['n_extra_aug'] = 20 if dataset_name == 'cifar' else 10
+        else: 
+            classifier_config['n_extra_aug'] = 0 
 
         # Create and run classifier trainer with wandb support
-        clf_trainer = ImageEmbeddingClassifier(classifier_config, wandb_manager=wandb_manager)
+        clf_trainer = EmbeddingClassifier(classifier_config, wandb_manager=wandb_manager)
         clf_trainer.train()
 
         results["classifier"] = os.path.join(classifier_dir, "best.pt")
@@ -735,9 +729,9 @@ def train_mlp(dataset_name: str, base_path: str, **kwargs) -> str:
     # Extract INR config from kwargs
     inr_config = kwargs.get('inr_config', None)
     path_config = kwargs.get('path_config', None)
-
+    
     # Determine save directory (INR-config-aware)
-    save_dir = path_config.get_basemodel_dir(model="mlp", dataset=dataset_name, inr_config=inr_config)
+    save_dir = path_config.get_basemodel_dir(model=kwargs.get('victim_model'), dataset=dataset_name, inr_config=inr_config)
     os.makedirs(save_dir, exist_ok=True)
     cfg.save_dir = save_dir
 
@@ -753,6 +747,12 @@ def train_mlp(dataset_name: str, base_path: str, **kwargs) -> str:
         cfg.epochs = kwargs['epochs']
     if 'lr' in kwargs:
         cfg.lr = kwargs['lr']
+
+    if inr_config.extra_aug:
+        cfg.extra_aug = inr_config.extra_aug
+        cfg.n_extra_aug = 20 if dataset_name == 'cifar' else 10
+    else:
+        cfg.n_extra_aug = 0 
 
     # Create wandb manager
     wandb_manager = WandbManager(enabled=kwargs.get('use_wandb', False))

@@ -39,9 +39,8 @@ class Attack(object):
         
         if model is not None:
             self.set_model(model)
-        try:
             self.device = next(model.parameters()).device
-        except Exception:
+        else:
             self.device = None
             print("Failed to set device automatically, please try set_device() manual.")
 
@@ -54,8 +53,8 @@ class Attack(object):
         # Controls when normalization is used.
         self.normalization_used = None
         self._normalization_applied = None
-        if self.model.__class__.__name__ == "RobModel":
-            self._set_rmodel_normalization_used(model)
+        # if self.model.__class__.__name__ == "RobModel":
+        #     self._set_rmodel_normalization_used(model)
 
         # Controls model mode during attack.
         self._model_training = False

@@ -11,7 +11,7 @@ statistics_path: "dataset/statistics.pth"
 split_path: "dataset/mnist_splits.json"
 data_path: ""
 base_path: "/mnt/data0/jayoung/INR-Robustness"
-extra_aug: 0
+extra_aug: False
 
 # Model
 model_type: "dwsnet"

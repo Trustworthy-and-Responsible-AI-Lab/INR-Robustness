@@ -10,12 +10,12 @@ from pathlib import Path
 from typing import Any, Dict, Tuple, Optional
 from torch import Tensor
 from torch.optim import AdamW
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, ConcatDataset
 
 from basemodels.inr2vec.models.encoder import Encoder
 from basemodels.inr2vec.models.idecoder import ImplicitDecoder
 from basemodels.utils.nfn.siren_utils import get_mgrid, IMG_shapes
-from basemodels.utils.nfn.data_utils import SirenAndOriginalDataset
+from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset
 from utils.wandb_manager import WandbManager
 
 logging.disable(logging.INFO)
@@ -91,7 +91,7 @@ class ImageInrDataset(Dataset):
     ) -> None:
         super().__init__()
 
-        self.base_dataset = SirenAndOriginalDataset(
+        self.base_dataset = get_SirenAdnOriginalDataset(
             siren_path=siren_path,
             siren_prefix=siren_prefix,
             data_path=data_path,
@@ -129,26 +129,30 @@ class Inr2vecTrainer:
         self.config = config
         self.wandb_manager = wandb_manager
 
-        # Dataset configuration
         siren_path = config["siren_path"]
-        siren_prefix = config.get("prefix", "shared_init")
+        siren_prefix = config.get("siren_prefix", "shared_init")
         data_path = config["data_path"]
+
         split_points_map = {"mnist": [55000, 60000], "fashion": [55000, 60000], "cifar": [45000, 50000]}
         split_points = split_points_map.get(config['dataset_name'], [55000, 60000])
 
-        # MLP configuration
-        mlp_hdim = config.get("mlp_hidden_dim", 32)
-        # Use all pixels by default for 2D images (unlike 3D which subsamples from millions of points)
-        self.num_points_fitting = config.get("num_points_fitting", None)
-        # INR type (siren or ffn)
-        inr_type = config.get("inr_type", "siren")
+        mlp_hdim = config["mlp"]["hidden_dim"]
 
         # Create datasets
         train_dset = ImageInrDataset(
             siren_path, siren_prefix, data_path,
             split="train", split_points=split_points, hidden_dim=mlp_hdim,
-            inr_type=inr_type,
         )
+        if config.get("extra_aug", False):
+            aug = []
+            for i in range(1, config.get("n_extra_aug", 0)):
+                aug.append(ImageInrDataset(
+                    siren_path, f"{siren_prefix}_{i}", data_path,
+                    split="train", split_points=split_points, hidden_dim=mlp_hdim,
+                )
+            )
+            
+            train_dset = ConcatDataset([train_dset] + aug)
         train_bs = config.get("train_bs", 64)
         self.train_loader = DataLoader(
             train_dset, batch_size=train_bs, num_workers=4, shuffle=True
@@ -157,11 +161,11 @@ class Inr2vecTrainer:
         val_dset = ImageInrDataset(
             siren_path, siren_prefix, data_path,
             split="val", split_points=split_points, hidden_dim=mlp_hdim,
-            inr_type=inr_type,
         )
         val_bs = config.get("val_bs", 64)
         self.val_loader = DataLoader(val_dset, batch_size=val_bs, num_workers=4)
-
+        print(f"Dataset sizes: train={len(train_dset)}, val={len(val_dset)}, batch_size={train_bs}, siren_prefix: {siren_prefix}, extra_aug: {config.get('extra_aug', False)}, n_extra_aug: {config.get('n_extra_aug', False)}")
+        
         self.data_type = train_dset.data_type
         self.img_channels = IMG_shapes[self.data_type][2]
 
@@ -183,7 +187,7 @@ class Inr2vecTrainer:
         decoder_cfg = config.get("decoder", {})
         decoder = ImplicitDecoder(
             encoder_cfg.get("embedding_dim", 256),
-            in_dim=2,  # 2D coordinates
+            in_dim=decoder_cfg.get("input_dim", 2),  # 2D coordinates
             hidden_dim=decoder_cfg.get("hidden_dim", 256),
             num_hidden_layes_before_skip=decoder_cfg.get("num_hidden_layers_before_skip", 3),
             num_hidden_layes_after_skip=decoder_cfg.get("num_hidden_layers_after_skip", 3),
@@ -205,8 +209,7 @@ class Inr2vecTrainer:
         self.best_loss = float("inf")
 
         # Checkpoint paths
-        self.out_dir = Path(config.get("out_dir", "outputs/image_inr2vec"))
-        self.ckpts_path = self.out_dir # / "ckpts"
+        self.ckpts_path = Path(config.get("out_dir", "outputs/image_inr2vec"))
         self.ckpts_path.mkdir(parents=True, exist_ok=True)
 
         # Restore from checkpoint if exists
@@ -247,13 +250,8 @@ class Inr2vecTrainer:
                 batch_size = coords.shape[0]
                 num_points = coords.shape[1]
 
-                if self.num_points_fitting is not None and self.num_points_fitting < num_points:
-                    indices = torch.randperm(num_points)[:self.num_points_fitting]
-                    selected_coords = coords[:, indices, :]
-                    selected_labels = img_labels[:, indices, :]
-                else:
-                    selected_coords = coords
-                    selected_labels = img_labels
+                selected_coords = coords
+                selected_labels = img_labels
 
                 # Forward pass
                 embeddings = self.encoder(matrices)
@@ -334,7 +332,7 @@ class Inr2vecTrainer:
 
         # Limit to num_samples
         matrices = matrices[:num_samples].cuda().float()
-        init_matrices = init_matrices[:num_samples].cuda().float()  
+        # init_matrices = init_matrices[:num_samples].cuda().float()  
         coords = coords[:num_samples].cuda().float()
         img_labels = img_labels[:num_samples].cuda().float()
         class_labels = class_labels[:num_samples]
@@ -472,8 +470,7 @@ def main(config: Dict[str, Any] = None) -> None:
             "siren_prefix": "randinit_test",
             "data_path": "/path/to/image/data",
             "split_points": [55000, 60000],
-            "mlp_hidden_dim": 32,
-            "num_points_fitting": 256,
+            # "mlp_hidden_dim": 32,
             "train_bs": 64,
             "val_bs": 64,
             "encoder": {

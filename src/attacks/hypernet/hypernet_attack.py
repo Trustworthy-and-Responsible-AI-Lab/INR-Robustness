@@ -119,8 +119,8 @@ def main(surrogate=None,
     split_points = {"mnist": [55000, 60000], "fashion": [55000, 60000], "cifar": [45000, 50000]}
     dataset_split_points = split_points.get(dataset_name, [55000, 60000])
 
-    from basemodels.utils.nfn.data_utils import SirenAndOriginalDataset
-    testset = SirenAndOriginalDataset(
+    from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset
+    testset = get_SirenAdnOriginalDataset(
         siren_path=siren_path,
         siren_prefix="randinit_smaller",
         data_path=data_path,

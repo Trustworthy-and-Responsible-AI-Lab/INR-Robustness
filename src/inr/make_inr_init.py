@@ -1,5 +1,6 @@
 import os
 import sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import argparse
 import random
 
@@ -266,7 +267,8 @@ def main(args):
 
     init_mode = args.init_mode
     print(f"[init_mode] {init_mode}, [bias_zero_init] {args.bias_zero_init}")
-
+    init_mode = init_mode + "_bz" * args.bias_zero_init + ("_no_isfirst" if not args.is_first else "")
+    print(init_mode)
     DEF_TFM = transforms.Compose([
         transforms.ToTensor(),
         transforms.Normalize(torch.Tensor([0.5]), torch.Tensor([0.5]))
@@ -289,7 +291,7 @@ def main(args):
     if not args.is_first:
         arch_dir += "_no_isfirst"
     siren_save_path = f"{args.siren_path}/{arch_dir}/{args.dataset_name}"
-    plot_path = f"plots/{arch_dir}/{args.dataset_name}"
+    plot_path = f"plots/{arch_dir}/{args.dataset_name}/{init_mode}"
     os.makedirs(plot_path, exist_ok=True)
 
     # --- Init save directory ---
@@ -326,9 +328,10 @@ def main(args):
     # =============================================
     # FIXED_INIT mode
     # =============================================
-    if init_mode == "fixed_init":
+    if init_mode.startswith("fixed_init"):
         num_inits = NUM_FIXED_INITS[args.dataset_name]
         print(f"[fixed_init] {num_inits} inits x {len(dataset)} samples = {num_inits * len(dataset)} total INRs")
+        # prefix = "fixed_init" + "_bz" * args.bias_zero_init + ("_no_isfirst" if not args.is_first else "")
 
         # --- Create and save init pool ---
         init_pool = []
@@ -345,12 +348,12 @@ def main(args):
         # --- Create output directories ---
         for init_id in range(num_inits):
             for label in range(10):
-                dir_name = f"fixed_init_{init_id}" if init_id != 0 else "fixed_init"
+                dir_name = f"{init_mode}_{init_id}" if init_id != 0 else init_mode
                 dir_path = f"{siren_save_path}/{dir_name}/{label}s"
                 os.makedirs(dir_path, exist_ok=True)
 
         def return_path(init_id, label, global_idx):
-            dir_name = f"fixed_init_{init_id}" if init_id != 0 else "fixed_init"
+            dir_name = f"{init_mode}_{init_id}" if init_id != 0 else init_mode
             return f"{siren_save_path}/{dir_name}/{label}s/net{global_idx}.pth"
 
         # --- For each init, train on entire dataset ---
@@ -405,16 +408,16 @@ def main(args):
     # =============================================
     # RANDOM_INIT mode
     # =============================================
-    elif init_mode == "random_init":
+    elif init_mode.startswith("random_init"):
         print(f"[random_init] 1 copy, independent random init per sample (bias=0)")
-        prefix = "random_init" + "_bz" * args.bias_zero_init + ("_no_isfirst" if not args.is_first else "")
+        # prefix = "random_init" + "_bz" * args.bias_zero_init + ("_no_isfirst" if not args.is_first else "")
 
         for label in range(10):
-            dir_path = f"{siren_save_path}/{prefix}/{label}s"
+            dir_path = f"{siren_save_path}/{init_mode}/{label}s"
             os.makedirs(dir_path, exist_ok=True)
 
         def return_path(label, global_idx):
-            return f"{siren_save_path}/{prefix}/{label}s/net{global_idx}.pth"
+            return f"{siren_save_path}/{init_mode}/{label}s/net{global_idx}.pth"
 
         total_loss = 0
         for b_idx, (targets_b, label) in tqdm(enumerate(dataloader), total=len(dataloader),
@@ -479,8 +482,8 @@ if __name__ == "__main__":
     parser.add_argument("--total_steps", type=int, default=5000)
     parser.add_argument("--lr", type=float, default=5e-4)
 
-    parser.add_argument("--data_path", type=str, default="/workspace/INR-Robustness/assets/raw")
-    parser.add_argument("--siren_path", type=str, default="/workspace/INR-Robustness/assets/sirens")
+    parser.add_argument("--data_path", type=str, default="/mnt/data0/jayoung/INR-Robustness/assets/raw")
+    parser.add_argument("--siren_path", type=str, default="/mnt/data0/jayoung/INR-Robustness/assets/sirens/test")
 
     parser.add_argument("--hidden_features", type=int, default=32)
     parser.add_argument("--hidden_layers", type=int, default=1)
@@ -488,9 +491,9 @@ if __name__ == "__main__":
     parser.add_argument("--hidden_omega_0", type=float, default=30.0)
 
     # --- Model options ---
-    parser.add_argument("--bias_zero_init", type=str2bool, default=False, # True for random_init, False for fixed_init
+    parser.add_argument("--bias_zero_init", type=str2bool, default=False, # True for DWS (random_init), False for others
                         help="Zero-initialize all bias parameters")
-    parser.add_argument("--is_first", type=str2bool, default=True, # True for fixed_init, False for random_init
+    parser.add_argument("--is_first", type=str2bool, default=True, # False for DWS (random_init), True for others
                         help="Whether to use is_first=True in the first layer of the SIREN")
 
     # --- Init mode ---
@@ -499,7 +502,6 @@ if __name__ == "__main__":
                         help="fixed_init = N fixed inits x full dataset, "
                              "random_init = independent random init per sample (bias=0)")
     parser.add_argument("--seed", type=int, default=42)
-
     parser.add_argument("--test", type=str2bool, default=False)
 
     args = parser.parse_args()

@@ -18,7 +18,7 @@ debug_compile: false
 debug: false
 lr: 0.0001
 weight_decay: 0.01
-extra_aug: 0
+extra_aug: False
 loss_type: l2
 wandb: false
 

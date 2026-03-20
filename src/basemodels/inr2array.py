@@ -359,6 +359,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
         wandb_manager = WandbManager(enabled=wandb_enabled)
 
     ckpt_path = os.path.join(cfg.inr2array_model_dir, "checkpoint.pt")
+    print(f"Model will be saved in {ckpt_path}.")
     wandb_id, prev_ckpt = None, None
     if os.path.exists(ckpt_path):
         prev_ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
@@ -390,15 +391,16 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     if isinstance(dset_cfg, DictConfig):
         dset_cfg = dset_cfg.to_dict()
 
-    extra_aug = _get_cfg_value(cfg, 'extra_aug', 0)
-    # trainset = SirenAndOriginalDataset(**dset_cfg, split="train")
-    trainset = SirenAndOriginalDataset(**dset_cfg, split="train")
-    valset = SirenAndOriginalDataset(**dset_cfg, split="val")
+    extra_aug = _get_cfg_value(cfg, 'extra_aug', True)
+    n_extra_aug = _get_cfg_value(cfg, 'n_extra_aug', 10)
+    # trainset = get_SirenAdnOriginalDataset(**dset_cfg, split="train")
+    trainset = get_SirenAdnOriginalDataset(**dset_cfg, split="train")
+    valset = get_SirenAdnOriginalDataset(**dset_cfg, split="val")
 
-    if extra_aug > 0:
+    if extra_aug:
         aug_dsets = []
-        for i in range(1, extra_aug):
-            aug_dsets.append(SirenAndOriginalDataset(
+        for i in range(1, n_extra_aug):
+            aug_dsets.append(get_SirenAdnOriginalDataset(
                 data_path=dset_cfg['data_path'],
                 siren_path=dset_cfg['siren_path'],
                 siren_prefix=f"{dset_cfg['siren_prefix']}_{i}",
@@ -408,14 +410,6 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
 
         trainset = ConcatDataset([trainset] + aug_dsets)
 
-    # sampler = None
-    # aligned_sampling = _get_cfg_value(cfg, 'aligned_sampling', False)
-    # if aligned_sampling:
-    #     assert extra_aug > 0, "Aligned sampling only makes sense with extra augmentations."
-    #     sampler = AlignedSampler(trainset, len(trainset) // (extra_aug + 1))
-
-    # train_sampler = sampler
-    # shuffle = sampler is None
     bs = _get_cfg_value(cfg, 'bs', 512)
     # trainloader = DataLoader(trainset, batch_size=bs, shuffle=shuffle, num_workers=4, drop_last=True, sampler=train_sampler)
     trainloader = DataLoader(trainset, batch_size=bs, shuffle=True, num_workers=4, drop_last=True)
@@ -631,11 +625,11 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     print("Starting testing")
 
     model_for_eval.load_state_dict(torch.load(os.path.join(cfg.inr2array_model_dir, "best.pt"), map_location=device, weights_only=False))
-    testset = SirenAndOriginalDataset(**dset_cfg, split="test")
+    testset = get_SirenAdnOriginalDataset(**dset_cfg, split="test")
     testloader = DataLoader(testset, batch_size=bs, shuffle=False, num_workers=4, drop_last=True)
     test_loss = evaluate(model_for_eval, testloader, orig_batch_siren, true_target, loss_type, device=device)
 
-    trainset_eval = SirenAndOriginalDataset(**dset_cfg, split="train")
+    trainset_eval = get_SirenAdnOriginalDataset(**dset_cfg, split="train")
     trainloader_eval = DataLoader(trainset_eval, batch_size=bs, shuffle=False, num_workers=4, drop_last=True)
     train_loss = evaluate(model_for_eval, trainloader_eval, orig_batch_siren, true_target, loss_type, device=device)
 

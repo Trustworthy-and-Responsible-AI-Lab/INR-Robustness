@@ -15,7 +15,7 @@ Usage:
         INRSpaceAT,
     )
 """
-
+from .src import *
 from .gaussian_noise import (
     GaussianNoiseDefense,
     GaussianDefendedClassifier,

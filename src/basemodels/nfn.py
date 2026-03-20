@@ -19,7 +19,7 @@ from torch.utils.data import ConcatDataset
 
 from attacks.utils import BatchedINRBuilder
 from basemodels.utils.nfn.train_utils import set_seed
-from basemodels.utils.nfn.data_utils import SirenDataset, AlignedSampler
+from basemodels.utils.nfn.data_utils import get_SirenDataset
 from basemodels.utils.nfn.nfn.common import network_spec_from_wsfeat, WeightSpaceFeatures
 from basemodels.utils.nfn.data_utils import compute_mean_std, cycle
 from basemodels.utils.nfn.models import InvariantNFN
@@ -70,12 +70,12 @@ def evaluate(nfnet, loader):
     return val_acc, np.mean(val_losses)
 
 
-def train_step(nfnet, opt, params, label):
-    opt.zero_grad(True)
+def train_step(nfnet, params, label):
+    # opt.zero_grad(True)
     pred = nfnet(params)
     loss = F.cross_entropy(pred, label.cuda())
-    loss.backward()
-    opt.step()
+    # loss.backward()
+    # opt.step()
     return loss, pred
 
 
@@ -109,7 +109,7 @@ def main(cfg: Union[Dict, DictConfig],
     prev_ckpt, wandb_id = None, None
     ckpt_path = os.path.join(cfg.siren_clf_dir, "checkpoint.pt")
     if os.path.exists(ckpt_path):
-        print("Resuming from checkpoint.")
+        print(f"Resuming from checkpoint: {ckpt_path}")
         prev_ckpt = torch.load(ckpt_path, weights_only=False)
         wandb_id = prev_ckpt.get("wandb_run_id")
 
@@ -141,33 +141,27 @@ def main(cfg: Union[Dict, DictConfig],
     # split_points = dset_cfg.get('split_points', [45000, 50000])
     # inr_type = dset_cfg.get('inr_type', 'siren')
 
-    trainset = SirenDataset(
-        **dset_cfg,
-        split="train",
-    )
+    trainset = get_SirenDataset(**dset_cfg, split="train", )
+    valset = get_SirenDataset(**dset_cfg, split="val", )
 
-    valset = SirenDataset(
-        **dset_cfg,
-        split="val",
-    )
-    extra_aug = _get_cfg_value(cfg, 'extra_aug', 0)
+    extra_aug = _get_cfg_value(cfg, 'extra_aug', True)
+    n_extra_aug = _get_cfg_value(cfg, 'n_extra_aug', 10)
 
-    if extra_aug > 0:
+    if extra_aug:
         aug_dsets = []
-        for i in range(1, extra_aug):
-            aug_dsets.append(SirenDataset(
+        for i in range(1, n_extra_aug):
+            aug_dsets.append(get_SirenDataset(
                 siren_path=dset_cfg.get('siren_path'),
                 siren_prefix=f"{dset_cfg.get('siren_prefix')}_{i}",
                 split_points=dset_cfg.get('split_points'),
-                inr_type=dset_cfg.get('inr_type'),
                 split="train",
             ))
 
         trainset = ConcatDataset([trainset] + aug_dsets)
 
     batch_size = _get_cfg_value(cfg, 'batch_size', 32)
-    trainloader = data.DataLoader(trainset, batch_size=batch_size, shuffle=True, num_workers=8, drop_last=True) # , sampler=sampler)
-    valloader = data.DataLoader(valset, batch_size=batch_size, num_workers=8, drop_last=True)
+    trainloader = data.DataLoader(trainset, batch_size=batch_size, shuffle=True, num_workers=8, drop_last=True)
+    valloader = data.DataLoader(valset, batch_size=min(batch_size, len(valset)), num_workers=8)
     print(f"Dataset sizes: train={len(trainset)}, val={len(valset)}, batch_size={batch_size}.")
 
     sample = next(iter(trainloader))
@@ -230,25 +224,27 @@ def main(cfg: Union[Dict, DictConfig],
     )
     print(f"Total params in NFN: {sum(p.numel() for p in nfnet.parameters()) / 1000000}M.")
 
-    inr_type = _get_cfg_value(cfg, 'inr_type', 'siren')
-    builder = BatchedINRBuilder(
-        sidelen=32 if cfg.data_name == "cifar" else 28,
-        hidden_features=cfg.hidden_features,
-        hidden_layers=cfg.hidden_layers,
-        c_out=3 if cfg.data_name == "cifar" else 1,
-        first_omega_0=cfg.first_omega_0,
-        hidden_omega_0=cfg.hidden_omega_0,
-        device="cuda",
-        inr_type=inr_type,
-    )
+    is_3d = cfg.data_name == 'shapenet'
+    if not is_3d:
+        builder = BatchedINRBuilder(
+            sidelen=32 if cfg.data_name == "cifar" else 28,
+            hidden_features=cfg.hidden_features,
+            hidden_layers=cfg.hidden_layers,
+            c_out=3 if cfg.data_name == "cifar" else 1,
+            first_omega_0=cfg.first_omega_0,
+            hidden_omega_0=cfg.hidden_omega_0,
+            device="cuda",
+        )
 
     if nfnet.normalize:
         nfnet.set_stats(compute_mean_std(trainloader, max_batches=(5_000 // batch_size) + 1))
     print(nfnet)
     nfnet.cuda()
 
+    accum_steps = 4 if is_3d else 1
+
     compile_model = _get_cfg_value(cfg, 'compile', True)
-    if compile_model:
+    if compile_model and not is_3d:
         nfnet = torch.compile(nfnet)
 
     # Create optimizer directly
@@ -257,7 +253,7 @@ def main(cfg: Union[Dict, DictConfig],
     opt = torch.optim.Adam(nfnet.parameters(), lr=lr)
 
     sched = None
-    warmup_steps = _get_cfg_value(cfg, 'warmup_steps', 0)
+    warmup_steps = _get_cfg_value(cfg, 'warmup_steps', 0) // accum_steps
     if warmup_steps > 0:
         sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda i: min(1., i / warmup_steps))
 
@@ -281,15 +277,16 @@ def main(cfg: Union[Dict, DictConfig],
     timer = SimpleTimer(max_steps)
 
     val_acc = 0.0
-
+    opt.zero_grad()
     for step in range(max_steps):
         if step % 1000 == 0 or step == max_steps - 1:
             val_acc, val_loss = evaluate(nfnet, valloader)
             val_sample = next(iter(valloader))
-            imgs = builder.build_img_from_wts_and_bs(val_sample[0])
-            imgs = (imgs + 1) / 2
-            if wandb_manager.is_active:
-                wandb_manager.log({"val/imgs": [wandb.Image(img) for img in imgs.detach().cpu().numpy()]})
+            if not is_3d:
+                imgs = builder.build_img_from_wts_and_bs(val_sample[0])
+                imgs = (imgs + 1) / 2
+                if wandb_manager.is_active:
+                    wandb_manager.log({"val/imgs": [wandb.Image(img) for img in imgs.detach().cpu().numpy()]})
             wandb_manager.log({"val/acc": val_acc, "val/loss": val_loss}, step=step)
             if val_acc > best_val_acc:
                 best_val_acc = val_acc
@@ -305,9 +302,18 @@ def main(cfg: Union[Dict, DictConfig],
 
         wts_and_bs, _, label = next(train_iter)
         params = WeightSpaceFeatures(*wts_and_bs).to("cuda")
-        loss, pred = train_step(nfnet, opt, params, label)
-        if sched is not None:
-            sched.step()
+
+        loss, pred = train_step(nfnet, params, label)
+        loss = loss / accum_steps
+        loss.backward()
+
+        if (step + 1) % accum_steps == 0:
+            opt.step()
+            opt.zero_grad()
+
+            if sched is not None:
+                sched.step()
+
         if step % 1000 == 0:
             metrics = {"train/loss": loss.item()}
             metrics["train/acc"] = (torch.argmax(pred.detach(), -1).cpu().numpy() == label.numpy()).mean().item()
@@ -323,10 +329,7 @@ def main(cfg: Union[Dict, DictConfig],
     print(f"Training time elapsed: {elapsed}")
 
     nfnet.load_state_dict(torch.load(os.path.join(cfg.siren_clf_dir, "best.pt"), weights_only=False))
-    testset = SirenDataset(
-        **dset_cfg,
-        split="test",
-    )
+    testset = get_SirenDataset(**dset_cfg, split="test",)
     print(f"Test set with {len(testset)} examples.")
     testloader = data.DataLoader(testset, batch_size=batch_size, num_workers=8)
     test_acc, test_loss = evaluate(nfnet, testloader)

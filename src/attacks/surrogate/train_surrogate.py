@@ -5,7 +5,7 @@ import torch.autograd.forward_ad as fwAD
 from tqdm import tqdm
 from torch import nn
 from typing import Optional
-from torch.cuda.amp import autocast
+from torch.amp import autocast
 
 from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
 from .utils import get_inr_param_count_from_shapes, unflatten_to_wsfeat, SurrogateAttacker
@@ -41,7 +41,7 @@ class SurrogateTrainer:
                  wandb_manager=None,
                  log_image_interval=100,
                  type='FD',
-                 pgd_aug=0,
+                 pgd_aug=False,
                  n_aug=0,
                  **kwargs,):
         
@@ -69,16 +69,16 @@ class SurrogateTrainer:
         if self.n_aug > 0:
             from attacks.run_attacks import DEFAULT_EPS
             self.aug_eps = DEFAULT_EPS[self.dataset_name]  # image-space noise augmentation for OOD robustness
-            print(f"Using image augmentation with eps={self.aug_eps} and n_aug={self.n_aug} for OOD robustness")
+            print(f"Using image augmentation with eps={self.aug_eps} and n_aug={self.n_aug}")
 
         self.pgd_aug = pgd_aug
         self.init_surrogate()
         
         if self.pgd_aug:
             from attacks.attack_methods import get_attacker
-            print(f"Using PGD augmentation with eps={self.aug_eps} and n_aug={self.n_aug} for OOD robustness")
-            self.attack = get_attacker(surrogate=None, kwargs=kwargs, dataset_name=self.dataset_name)
+            print(f"[Surrogate Training] Using PGD augmentation with norm={kwargs.get('norm', 'linf')}")
             self.surr_attacker = SurrogateAttacker(if_i2i=self.if_i2i, surrogate=self.surrogate, victim=self.victim, weight_shapes=self.weight_shapes, bias_shapes=self.bias_shapes)
+            self.attack = get_attacker(self.surr_attacker, self.dataset_name, kwargs={"steps": kwargs.get("surr_train_steps", 5), "norm": kwargs.get("norm", "linf"), "attack_space": kwargs['attack_space']})
 
         self.log_image_interval = log_image_interval if self.if_i2i else 0
         self.step = self.step_i2i if self.if_i2i else self.step_i2e
@@ -125,7 +125,7 @@ class SurrogateTrainer:
         return weight + noise
 
 
-    def step_i2e(self, batch, celoss, device='cuda'):
+    def step_i2e(self, batch, celoss, device='cuda', eval=False):
         params, init_params, imgs, embs, labels = batch
 
         device = torch.device("cuda")
@@ -176,21 +176,23 @@ class SurrogateTrainer:
             loss_der = (d_hat - delta_emb).pow(2).mean()
 
             # OOD robustness: also match Jacobian at noise-augmented inputs.
-            if self.n_aug > 0 and self.aug_eps > 0.0:
-                if self.pgd_aug:
-                    imgs_aug = self.attack(imgs, labels, model=self.surr_attacker)
-                else:
-                    noise = torch.empty(self.n_aug, *imgs.shape, device=imgs.device).uniform_(-self.aug_eps, self.aug_eps)
-                    imgs_aug = (imgs.unsqueeze(0) + noise).clamp(-1.0, 1.0).flatten(0, 1)  # (n_aug*B, C, H, W)
+            if not eval:
+                if (self.n_aug > 0 and self.aug_eps > 0.0) or self.pgd_aug:
+                    if self.pgd_aug:
+                        imgs_aug = self.attack(imgs, labels)
+                        self.victim.eval()
+                    else:
+                        noise = torch.empty(self.n_aug, *imgs.shape, device=imgs.device).uniform_(-self.aug_eps, self.aug_eps)
+                        imgs_aug = (imgs.unsqueeze(0) + noise).clamp(-1.0, 1.0).flatten(0, 1)  # (n_aug*B, C, H, W)
 
-                n = 1 if self.pgd_aug else self.n_aug
-                flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(-1, flat_x.shape[-1])
+                    n = 1 if self.pgd_aug else self.n_aug
+                    flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(-1, flat_x.shape[-1])
 
-                with fwAD.dual_level():
-                    dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x.repeat(n, 1))
-                    _, d_hat_aug = fwAD.unpack_dual(self.surrogate(dual_aug))
-                aug_loss = (d_hat_aug - delta_emb.repeat(n, 1)).pow(2).mean()
-                loss_der = (loss_der + aug_loss) * 0.5
+                    with fwAD.dual_level():
+                        dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x.repeat(n, 1))
+                        _, d_hat_aug = fwAD.unpack_dual(self.surrogate(dual_aug))
+                    aug_loss = (d_hat_aug - delta_emb.repeat(n, 1)).pow(2).mean()
+                    loss_der = (loss_der + aug_loss) * 0.5
 
             loss = loss + self.lam_der * loss_der
 
@@ -203,7 +205,7 @@ class SurrogateTrainer:
         }
         return loss, metrics
     
-    def step_i2i(self, batch, celoss, device='cuda'):
+    def step_i2i(self, batch, celoss, device='cuda', eval=False):
         """
         One training/eval step for i2i-fd surrogate.
 
@@ -276,20 +278,22 @@ class SurrogateTrainer:
 
             # OOD robustness: also match Jacobian at noise-augmented inputs so that
             # J_S(x+noise) ≈ J_fit, keeping gradient accurate at adversarial images.
-            if self.n_aug > 0 and self.aug_eps > 0.0:
-                if self.pgd_aug:
-                    imgs_aug = self.attack(imgs, labels, model=self.surr_attacker)
-                else:
-                    noise = torch.empty(self.n_aug, *imgs.shape, device=imgs.device).uniform_(-self.aug_eps, self.aug_eps)
-                    imgs_aug = (imgs.unsqueeze(0) + noise).clamp(-1.0, 1.0).flatten(0, 1)
+            if not eval:
+                if (self.n_aug > 0 and self.aug_eps > 0.0) or self.pgd_aug:
+                    if self.pgd_aug:
+                        imgs_aug = self.attack(imgs, labels)
+                        self.victim.eval()
+                    else:
+                        noise = torch.empty(self.n_aug, *imgs.shape, device=imgs.device).uniform_(-self.aug_eps, self.aug_eps)
+                        imgs_aug = (imgs.unsqueeze(0) + noise).clamp(-1.0, 1.0).flatten(0, 1)
 
-                n = 1 if self.pgd_aug else self.n_aug
-                flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(-1, flat_x.shape[-1])
-                with fwAD.dual_level():
-                    dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x.repeat(n, 1))
-                    _, d_hat_aug = fwAD.unpack_dual(self.surrogate(dual_aug))
-                aug_loss = (d_hat_aug - delta_inr.repeat(n, 1)).pow(2).mean()
-                loss_der = (loss_der + aug_loss) * 0.5
+                    n = 1 if self.pgd_aug else self.n_aug
+                    flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(-1, flat_x.shape[-1])
+                    with fwAD.dual_level():
+                        dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x.repeat(n, 1))
+                        _, d_hat_aug = fwAD.unpack_dual(self.surrogate(dual_aug))
+                    aug_loss = (d_hat_aug - delta_inr.repeat(n, 1)).pow(2).mean()
+                    loss_der = (loss_der + aug_loss) * 0.5
 
             loss = loss + self.lam_der * loss_der
 
@@ -318,7 +322,7 @@ class SurrogateTrainer:
             epoch_loss = 0
             for b_idx, batch in enumerate(self.trainloader):
                 opt.zero_grad(set_to_none=True)
-                with autocast(enabled=False):
+                with autocast('cuda', enabled=False):
                     loss, metrics = self.step( batch=batch, celoss=celoss, )
                 loss.backward()
                 opt.step()
@@ -380,9 +384,9 @@ class SurrogateTrainer:
         celoss = nn.CrossEntropyLoss()
         total_res = {}
         with torch.no_grad():
-            for batch in tqdm(dataloader, desc="Evaluating"):
-                with autocast(enabled=False):
-                    _, metrics = self.step( batch=batch, celoss=celoss,)
+            for batch in dataloader:
+                with autocast('cuda', enabled=False):
+                    _, metrics = self.step( batch=batch, celoss=celoss, eval=True)
 
                 for k, v in metrics.items():
                     if k not in total_res:

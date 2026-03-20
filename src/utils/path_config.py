@@ -112,6 +112,7 @@ class PathConfig:
             cls_weight = attack_params.get("cls_weight", 1.0)
             param_parts = [str(lr), str(kl_weight), str(fw_weight), str(cls_weight)]
 
+        # surrogates 
         elif attack_type in ("i2i-fd", "i2e-fd"):
             lr = attack_params.get("lr", 5e-5)
             lam_emb = attack_params.get("lam_emb", 1.0)
@@ -120,17 +121,34 @@ class PathConfig:
             lam_cls = attack_params.get("lam_cls", 0.1)
             lam_recon = attack_params.get("lam_recon", 0.1)
             alpha = attack_params.get("alpha", 0.0001)
+            
+            # augmentation
             n_aug = attack_params.get("n_aug", 0)
+            pgd_aug = attack_params.get("pgd_aug", 0)
+            norm = attack_params.get("norm", "linf")
+            if pgd_aug:
+                surr_train_steps = attack_params.get("surr_train_steps", 5)
+                aug_type = f"pgd_{norm}_steps_{surr_train_steps}"
+            elif n_aug > 0:
+                aug_type = f"random_{n_aug}"
+            else:
+                aug_type = ""
             # aug_eps = attack_params.get("aug_eps", 0.0001)
-            param_parts = [str(lr), str(lam_emb) if attack_type == 'i2e-fd' else str(lam_inr), str(lam_der), str(lam_cls) if attack_type == 'i2i-fd' else "", str(lam_recon), str(alpha), str(n_aug)]
+            param_parts = [str(lr), 
+                           str(lam_emb) if attack_type == 'i2e-fd' else str(lam_inr), 
+                           str(lam_der), 
+                           str(lam_cls) if attack_type == 'i2i-fd' else "", 
+                           str(lam_recon), 
+                           str(alpha), 
+                           aug_type]
 
         elif attack_type in ("i2i-naive", "i2e-naive"):
             lr = attack_params.get("lr", 5e-5)
             lam_inr = attack_params.get("lam_inr", 100.0)
             lam_cls = attack_params.get("lam_cls", 0.1)
             lam_recon = attack_params.get("lam_recon", 0.1)
-            n_aug = attack_params.get("n_aug", 0)
-            param_parts = [str(lr)] if attack_type == "i2e-naive" else [str(lr), str(lam_inr), str(lam_cls), str(lam_recon), str(n_aug)]
+
+            param_parts = [str(lr)] if attack_type == "i2e-naive" else [str(lr), str(lam_inr), str(lam_cls), str(lam_recon)]
 
         # Get base checkpoint directory from PathConfig
         ckpt_dir = self.get_attack_checkpoint_dir(
@@ -176,7 +194,6 @@ class PathConfig:
         inr_config: Optional[Any] = None,
         latent_dim: Optional[int] = None,
         at_type: Optional[str] = None,
-        extra_aug: Optional[int] = None,
     ) -> str:
 
         base_dir = os.path.join(self.base_path, "assets", "basemodels", model, dataset)
@@ -208,11 +225,10 @@ class PathConfig:
         checkpoint_name: str = "best.pt",
         inr_config: Optional[Any] = None,
         latent_dim: Optional[int] = None,
-        # extra_aug: Optional[int] = None,
     ) -> str:
         basemodel_dir = self.get_basemodel_dir(model, dataset, inr_config, latent_dim)
 
-        if model in ["nft", "inr2vec"]:
+        if model.split("_")[0] in ["nft", "inr2vec"]:
             inr2array_dir = os.path.join(basemodel_dir, "encoder", checkpoint_name)
             classifier_dir = os.path.join(basemodel_dir, "classifier", checkpoint_name)
             return {"basemodel": inr2array_dir, "classifier": classifier_dir}
@@ -226,7 +242,7 @@ class PathConfig:
         inr_config: Optional[Any] = None,
         latent_dim: Optional[int] = None,
     ) -> str:
-        if model in ["nft", "inr2vec"]:
+        if model.split("_")[0] in ["nft", "inr2vec"]:
             return os.path.join(
                 self.get_basemodel_dir(model, dataset, inr_config, latent_dim), "embeddings", "embeddings.pt"
             )

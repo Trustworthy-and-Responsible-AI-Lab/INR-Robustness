@@ -26,7 +26,7 @@ class ResultsCollector:
     """
 
     # Standard CSV schema columns
-    CSV_COLUMNS = [
+    BASE_COLUMNS = [
         # Metadata
         "experiment_id",
         "suite_name",
@@ -44,17 +44,8 @@ class ResultsCollector:
         "inr_depth",
         "inr_width",
         "inr_scale",
-        "inr_augment_count",
+        "inr_extra_aug",
         "inr_training_steps",
-
-        # Attack-specific parameters (flexible)
-        "attack_param_1",
-        "attack_param_2",
-        "attack_param_3",
-        "attack_param_4",
-        "attack_param_5",
-        "attack_param_6",
-        "attack_param_7",
 
         # Core results
         "cls_acc",
@@ -88,8 +79,12 @@ class ResultsCollector:
         self.results_db_path = results_db_path
         self._lock = threading.Lock()
 
-        # Create database if it doesn't exist
-        if not os.path.exists(results_db_path):
+        if os.path.exists(results_db_path):
+            with open(results_db_path, 'r') as f:
+                reader = csv.reader(f)
+                self._columns = next(reader)
+        else:
+            self._columns = list(self.BASE_COLUMNS)
             self._create_database()
 
     def _create_database(self):
@@ -97,8 +92,19 @@ class ResultsCollector:
         os.makedirs(os.path.dirname(self.results_db_path), exist_ok=True)
 
         with open(self.results_db_path, 'w', newline='') as f:
-            writer = csv.DictWriter(f, fieldnames=self.CSV_COLUMNS)
+            writer = csv.DictWriter(f, fieldnames=self._columns)
             writer.writeheader()
+
+    def _ensure_columns(self, new_keys: List[str]):
+        added = [k for k in new_keys if k not in self._columns]
+        if not added:
+            return
+        self._columns.extend(added)
+        if os.path.exists(self.results_db_path):
+            df = pd.read_csv(self.results_db_path)
+            for col in added:
+                df[col] = ""
+            df.to_csv(self.results_db_path, index=False, columns=self._columns)
 
     def append_result(self, exp_config: Dict[str, Any],
                      attack_result: Dict[str, Any]):
@@ -126,7 +132,7 @@ class ResultsCollector:
                 - checkpoint_path (optional)
         """
         # Build row from configs and results
-        row = {col: "" for col in self.CSV_COLUMNS}
+        row = {col: "" for col in self._columns}
 
         # Metadata
         row["experiment_id"] = exp_config.get("experiment_id", "")
@@ -146,14 +152,12 @@ class ResultsCollector:
         row["inr_depth"] = inr_config.get("depth", "")
         row["inr_width"] = inr_config.get("width", "")
         row["inr_scale"] = inr_config.get("scale", "")
-        row["inr_augment_count"] = inr_config.get("augment_count", "")
+        row["inr_extra_aug"] = inr_config.get("extra_aug", "")
         row["inr_training_steps"] = inr_config.get("training_steps", "")
 
-        # Attack-specific parameters (map to param_1, param_2, etc.)
         attack_params = exp_config.get("attack_params", {})
-        for i, (key, value) in enumerate(attack_params.items(), start=1):
-            if i <= 7:  # We have 7 parameter columns
-                row[f"attack_param_{i}"] = value
+        for key, value in attack_params.items():
+            row[key] = value
 
         # Core results
         row["clean_acc"] = attack_result.get("clean_acc", "")
@@ -177,10 +181,10 @@ class ResultsCollector:
         row["error_msg"] = attack_result.get("error_msg", "")
         row["checkpoint_path"] = attack_result.get("checkpoint_path", "")
 
-        # Thread-safe append
         with self._lock:
+            self._ensure_columns(list(row.keys()))  # 이 줄 추가
             with open(self.results_db_path, 'a', newline='') as f:
-                writer = csv.DictWriter(f, fieldnames=self.CSV_COLUMNS)
+                writer = csv.DictWriter(f, fieldnames=self._columns)
                 writer.writerow(row)
 
     def get_results(self, filters: Optional[Dict[str, Any]] = None) -> pd.DataFrame:
@@ -194,7 +198,7 @@ class ResultsCollector:
             Filtered DataFrame
         """
         if not os.path.exists(self.results_db_path):
-            return pd.DataFrame(columns=self.CSV_COLUMNS)
+            return pd.DataFrame(columns=self._columns)
 
         df = pd.read_csv(self.results_db_path)
 

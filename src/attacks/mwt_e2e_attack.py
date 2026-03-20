@@ -6,7 +6,7 @@ from tqdm import tqdm
 from torch.utils.data import default_collate
 import argparse
 from torch.nn.parameter import Parameter
-from torch.amp import GradScaler, autocast
+from torch.amp import autocast
 # from attacks.gaussian_perturb.gaussian_attack import infer_eps_linf
 from .utils import load_data
 from basemodels.utils.mwt.meta_sgd import MetaSGD

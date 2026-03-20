@@ -6,15 +6,15 @@ description: "Compare image-space vs INR-space vs embedding-space attacks"
 
 # Shared configuration
 defaults:
-  base_path: /nfs/stak/users/hongsa/INR-Robustness
-  output_dir: /nfs/stak/users/hongsa/INR-Robustness/src/exp_results
+  base_path: /mnt/data0/jayoung/INR-Robustness
+  output_dir: /home/user/jayoung/INR-Robustness/src/exp_results
 
 # Models that support different attack spaces
 # NFT: supports all 3 spaces (image, INR, embedding)
 # NFN: supports image + INR
 models:
   - inr2vec
-  - nft
+  # - nft
 
 datasets:
   - mnist
@@ -26,17 +26,20 @@ inr_config:
   depth: 1
   width: 32
   scale: 30
-  augment_count: 1
+  extra_aug: False
   training_steps: 5000
+  prefix: fixed_init
+
 
 # Compare attacks across different spaces with matched epsilon budgets
 attacks:
-
   # INR-space PGD with image-constrained optimization
   - attack_space: embedding
     attack_type: i2e-naive
     params:
-      steps: 20
+      batch_size: 256
+      n_restarts: 1
+      steps: 20 
 
   # INR-space PGD with image-constrained optimization
   # - attack_space: inr

@@ -43,15 +43,13 @@ os.environ["WANDB_SILENT"] = "true"
 class EmbeddingDataset(Dataset):
     """Dataset for loading pre-extracted embeddings."""
 
-    def __init__(self, embeddings_path: str, split: str = "train", split_points: Tuple[int, int] = None) -> None:
+    def __init__(self, embeddings_path: str, split: str = "train") -> None:
         super().__init__()
 
         data = torch.load(embeddings_path, weights_only=False)
         all_embeddings = data["embeddings"]
         all_labels = data["labels"]
-
-        if split_points is None:
-            split_points = data.get("split_points", [55000, 60000])
+        split_points = data["split_points"]
 
         if split == "train":
             self.embeddings = all_embeddings[:split_points[0]]
@@ -73,28 +71,26 @@ class EmbeddingDataset(Dataset):
         return self.embeddings[index], self.labels[index].long()
 
 
-class ImageEmbeddingClassifier:
+class EmbeddingClassifier:
     def __init__(self, config: Dict[str, Any], wandb_manager: Optional[WandbManager] = None) -> None:
         self.config = config
         self.wandb_manager = wandb_manager
 
         embeddings_path = config["embeddings_path"]
-        split_points = tuple(config.get("split_points", [55000, 60000]))
 
         # Create datasets
-        train_dset = EmbeddingDataset(embeddings_path, "train", split_points)
-        train_bs = config.get("train_bs", 128)
-        self.train_loader = DataLoader(
-            train_dset, batch_size=train_bs, num_workers=4, shuffle=True
-        )
+        train_dset = EmbeddingDataset(embeddings_path, "train")
+        train_bs = config.get("train_bs", 256)
+        self.train_loader = DataLoader(train_dset, batch_size=train_bs, num_workers=4, shuffle=True)
 
-        val_dset = EmbeddingDataset(embeddings_path, "val", split_points)
-        val_bs = config.get("val_bs", 128)
+        val_dset = EmbeddingDataset(embeddings_path, "val")
+        val_bs = config.get("val_bs", 256)
         self.val_loader = DataLoader(val_dset, batch_size=val_bs, num_workers=4)
 
-        test_dset = EmbeddingDataset(embeddings_path, "test", split_points)
+        test_dset = EmbeddingDataset(embeddings_path, "test")
         self.test_loader = DataLoader(test_dset, batch_size=val_bs, num_workers=4)
-
+        print(f'Dataset size: train: {len(train_dset)}, val: {len(val_dset)}, test: {len(test_dset)}')
+        
         # Get embedding dimension from dataset
         sample_emb, _ = train_dset[0]
         embed_dim = sample_emb.shape[-1]
@@ -126,8 +122,7 @@ class ImageEmbeddingClassifier:
         self.best_model = None
 
         # Checkpoint paths
-        self.out_dir = Path(config.get("out_dir", "outputs/image_classifier"))
-        self.ckpts_path = self.out_dir 
+        self.ckpts_path = Path(config.get("out_dir", "outputs/image_classifier"))
         self.ckpts_path.mkdir(parents=True, exist_ok=True)
 
         # Restore from checkpoint if exists
@@ -346,7 +341,7 @@ def main(config: Dict[str, Any] = None) -> None:
             config=config,
         )
 
-    trainer = ImageEmbeddingClassifier(config)
+    trainer = EmbeddingClassifier(config)
     trainer.train()
 
 

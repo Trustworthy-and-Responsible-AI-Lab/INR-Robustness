@@ -65,9 +65,9 @@ class SurrogateAttacker(torch.nn.Module):
             )
             logits = self.victim(wsfeat)
         else:
-            embs_shape = (batch_size, 16, 256)
-            embs = hid.view(*embs_shape)
-            logits = self.victim.clf(embs)
+            if self.victim.model_type == "nft":
+                hid = hid.view(batch_size, 16, -1)
+            logits = self.victim.clf(hid)
         return logits
 
 

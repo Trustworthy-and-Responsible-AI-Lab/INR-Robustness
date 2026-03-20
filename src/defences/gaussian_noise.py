@@ -177,8 +177,8 @@ class GaussianDefendedClassifier(nn.Module):
         count1 = counts[top2[0]]
         count2 = counts[top2[1]]
 
-        from scipy.stats import binom_test
-        if binom_test(count1, count1 + count2, p=0.5) > alpha:
+        from scipy.stats import binomtest
+        if binomtest(count1, count1 + count2, p=0.5).pvalue > alpha:
             return self.ABSTAIN
         else:
             return top2[0]

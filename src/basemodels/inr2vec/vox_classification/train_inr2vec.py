@@ -12,8 +12,8 @@ import h5py
 import numpy as np
 import torch
 import wandb
+import yaml
 from einops import rearrange
-from hesiod import get_cfg_copy, get_out_dir, get_run_name, hcfg, hmain
 from pycarus.geometry.pcd import random_point_sampling, voxelize_pcd
 from pycarus.learning.models.siren import SIREN
 from pycarus.metrics.chamfer_distance import chamfer_t
@@ -32,116 +32,90 @@ os.environ["WANDB_SILENT"] = "true"
 
 
 class InrDataset(Dataset):
-    def __init__(
-        self,
-        inrs_root: Path,
-        split: str,
-        sample_sd: Dict[str, Any],
-        vox_res: int,
-    ) -> None:
+    def __init__(self, inrs_root, split, sample_sd, vox_res):
         super().__init__()
-
-        self.inrs_root = inrs_root / split
+        self.inrs_root = Path(inrs_root) / split
         self.mlps_paths = sorted(self.inrs_root.glob("*.h5"), key=lambda x: int(x.stem))
         self.sample_sd = sample_sd
         self.vox_res = vox_res
 
-    def __len__(self) -> int:
+    def __len__(self):
         return len(self.mlps_paths)
 
-    def __getitem__(self, index: int) -> Tuple[Tensor, Tensor, Tensor]:
+    def __getitem__(self, index):
         with h5py.File(self.mlps_paths[index], "r") as f:
             pcd = torch.from_numpy(np.array(f.get("pcd")))
             params = np.array(f.get("params"))
             params = torch.from_numpy(params).float()
             matrix = get_mlp_params_as_matrix(params, self.sample_sd)
-
         vgrid, centroids = voxelize_pcd(pcd, self.vox_res, -1, 1)
-
         return vgrid, centroids, matrix
 
 
 class Inr2vecTrainer:
-    def __init__(self) -> None:
-        inrs_root = Path(hcfg("inrs_root", str))
-        self.num_points_fitting = hcfg("num_points_fitting", int)
+    def __init__(self, cfg):
+        inrs_root = cfg["inrs_root"]
+        self.num_points_fitting = cfg["num_points_fitting"]
 
-        mlp_hdim = hcfg("mlp.hidden_dim", int)
-        num_hidden_layers = hcfg("mlp.num_hidden_layers", int)
+        mlp_hdim = cfg["mlp"]["hidden_dim"]
+        num_hidden_layers = cfg["mlp"]["num_hidden_layers"]
         mlp = SIREN(3, mlp_hdim, num_hidden_layers, 1)
         sample_sd = mlp.state_dict()
 
-        vox_res = hcfg("vox_res", int)
+        vox_res = cfg["vox_res"]
 
-        train_split = hcfg("train_split", str)
-        train_dset = InrDataset(inrs_root, train_split, sample_sd, vox_res)
-        train_bs = hcfg("train_bs", int)
-        self.train_loader = DataLoader(train_dset, batch_size=train_bs, num_workers=8, shuffle=True)
+        train_dset = InrDataset(inrs_root, cfg["train_split"], sample_sd, vox_res)
+        self.train_loader = DataLoader(train_dset, batch_size=cfg["train_bs"], num_workers=8, shuffle=True)
 
-        val_split = hcfg("val_split", str)
-        val_dset = InrDataset(inrs_root, val_split, sample_sd, vox_res)
-        val_bs = hcfg("val_bs", int)
-        self.val_loader = DataLoader(val_dset, batch_size=val_bs, num_workers=8)
-        self.val_loader_shuffled = DataLoader(
-            val_dset,
-            batch_size=val_bs,
-            num_workers=8,
-            shuffle=True,
-        )
+        val_dset = InrDataset(inrs_root, cfg["val_split"], sample_sd, vox_res)
+        self.val_loader = DataLoader(val_dset, batch_size=cfg["val_bs"], num_workers=8)
+        self.val_loader_shuffled = DataLoader(val_dset, batch_size=cfg["val_bs"], num_workers=8, shuffle=True)
 
-        encoder_cfg = hcfg("encoder", Dict[str, Any])
-        encoder = Encoder(
-            mlp_hdim,
-            encoder_cfg["hidden_dims"],
-            encoder_cfg["embedding_dim"],
-        )
-        self.encoder = encoder.cuda()
+        enc_cfg = cfg["encoder"]
+        self.encoder = Encoder(mlp_hdim, enc_cfg["hidden_dims"], enc_cfg["embedding_dim"]).cuda()
 
-        decoder_cfg = hcfg("decoder", Dict[str, Any])
-        decoder = ImplicitDecoder(
-            encoder_cfg["embedding_dim"],
-            decoder_cfg["input_dim"],
-            decoder_cfg["hidden_dim"],
-            decoder_cfg["num_hidden_layers_before_skip"],
-            decoder_cfg["num_hidden_layers_after_skip"],
-            decoder_cfg["out_dim"],
-        )
-        self.decoder = decoder.cuda()
+        dec_cfg = cfg["decoder"]
+        self.decoder = ImplicitDecoder(
+            enc_cfg["embedding_dim"],
+            dec_cfg["input_dim"],
+            dec_cfg["hidden_dim"],
+            dec_cfg["num_hidden_layers_before_skip"],
+            dec_cfg["num_hidden_layers_after_skip"],
+            dec_cfg["out_dim"],
+        ).cuda()
 
-        lr = hcfg("lr", float)
-        wd = hcfg("wd", float)
-        params = list(self.encoder.parameters())
-        params.extend(self.decoder.parameters())
-        self.optimizer = AdamW(params, lr, weight_decay=wd)
+        params = list(self.encoder.parameters()) + list(self.decoder.parameters())
+        self.optimizer = AdamW(params, cfg["lr"], weight_decay=cfg["wd"])
 
+        self.num_epochs = cfg["num_epochs"]
         self.epoch = 0
         self.global_step = 0
         self.best_chamfer = float("inf")
 
-        self.ckpts_path = get_out_dir() / "ckpts"
-        self.all_ckpts_path = get_out_dir() / "all_ckpts"
+        self.out_dir = Path(cfg.get("out_dir", "outputs"))
+        self.ckpts_path = self.out_dir / "ckpts"
+        self.all_ckpts_path = self.out_dir / "all_ckpts"
 
         if self.ckpts_path.exists():
             self.restore_from_last_ckpt()
 
-        self.ckpts_path.mkdir(exist_ok=True)
-        self.all_ckpts_path.mkdir(exist_ok=True)
+        self.ckpts_path.mkdir(parents=True, exist_ok=True)
+        self.all_ckpts_path.mkdir(parents=True, exist_ok=True)
 
-    def logfn(self, values: Dict[str, Any]) -> None:
+    def logfn(self, values):
         wandb.log(values, step=self.global_step, commit=False)
 
-    def train(self) -> None:
-        num_epochs = hcfg("num_epochs", int)
-        start_epoch = self.epoch
-
-        for epoch in range(start_epoch, num_epochs):
+    def train(self):
+        import time
+        for epoch in range(self.epoch, self.num_epochs):
             self.epoch = epoch
-
             self.encoder.train()
             self.decoder.train()
 
-            desc = f"Epoch {epoch}/{num_epochs}"
-            for batch in progress_bar(self.train_loader, desc=desc):
+            # for batch in progress_bar(self.train_loader, desc=f"Epoch {epoch}/{self.num_epochs}"):
+            t0 = time.time()
+
+            for i, batch in enumerate(self.train_loader):
                 vgrids, centroids, matrices = batch
                 vgrids = vgrids.cuda()
                 centroids = centroids.cuda()
@@ -158,7 +132,6 @@ class Inr2vecTrainer:
 
                 embeddings = self.encoder(matrices)
                 pred = self.decoder(embeddings, selected_coords)
-
                 loss = focal_loss(pred, selected_labels)
 
                 self.optimizer.zero_grad()
@@ -167,49 +140,47 @@ class Inr2vecTrainer:
 
                 if self.global_step % 10 == 0:
                     self.logfn({"train/loss": loss.item()})
+                
+                if (i % 1000 == 0) and (i > 1):
+                    elapsed = time.time() - t0
+                    eta = elapsed / i * (len(self.train_loader) - i)
+                    print(f"Epoch {self.epoch}/{self.num_epochs} - Step {i}/{len(self.train_loader)} - Loss: {loss.item():.4f} - ETA: {eta/60:.1f}min")                
 
                 self.global_step += 1
 
-            if epoch % 10 == 0 or epoch == num_epochs - 1:
+            if epoch % 10 == 0 or epoch == self.num_epochs - 1:
                 self.val("train")
                 self.val("val")
                 self.plot("train")
                 self.plot("val")
 
-            if epoch % 50 == 0:
+            if epoch % 10 == 0:
                 self.save_ckpt(all=True)
-
             self.save_ckpt()
 
     @torch.no_grad()
-    def val(self, split: str) -> None:
+    def val(self, split):
         loader = self.train_loader if split == "train" else self.val_loader
-
         self.encoder.eval()
         self.decoder.eval()
 
-        cdts = []
-        fscores = []
+        cdts, fscores = [], []
         idx = 0
-
         for batch in progress_bar(loader, desc=f"Validating on {split} set"):
             vgrids, centroids, matrices = batch
             vgrids = vgrids.cuda()
             centroids = centroids.cuda()
             matrices = matrices.cuda()
             bs = vgrids.shape[0]
-
             embeddings = self.encoder(matrices)
 
             for i in range(bs):
                 pcd_gt = centroids[i][vgrids[i] == 1]
-
                 centr = centroids[i].unsqueeze(0)
                 centr = rearrange(centr, "b r1 r2 r3 d -> b (r1 r2 r3) d")
                 emb = embeddings[i].unsqueeze(0)
                 vgrid_pred = torch.sigmoid(self.decoder(emb, centr).squeeze(0))
                 pcd_pred = centr[0][vgrid_pred > 0.4]
-
                 cdts.append(float(chamfer_t(pcd_pred, pcd_gt)))
                 fscores.append(float(f_score(pcd_pred, pcd_gt, threshold=0.01)[0]))
 
@@ -217,37 +188,28 @@ class Inr2vecTrainer:
                 break
             idx += 1
 
-        mean_cdt = sum(cdts) / len(cdts)
-        mean_fscore = sum(fscores) / len(fscores)
+        self.logfn({f"{split}/cdt": sum(cdts) / len(cdts)})
+        self.logfn({f"{split}/fscore": sum(fscores) / len(fscores)})
 
-        self.logfn({f"{split}/cdt": mean_cdt})
-        self.logfn({f"{split}/fscore": mean_fscore})
-
-        if split == "val" and mean_cdt < self.best_chamfer:
-            self.best_chamfer = mean_cdt
+        if split == "val" and sum(cdts) / len(cdts) < self.best_chamfer:
+            self.best_chamfer = sum(cdts) / len(cdts)
             self.save_ckpt(best=True)
 
     @torch.no_grad()
-    def plot(self, split: str) -> None:
+    def plot(self, split):
         loader = self.train_loader if split == "train" else self.val_loader_shuffled
-
         self.encoder.eval()
         self.decoder.eval()
 
-        loader_iter = iter(loader)
-        batch = next(loader_iter)
-
+        batch = next(iter(loader))
         vgrids, centroids, matrices = batch
         vgrids = vgrids.cuda()
         centroids = centroids.cuda()
         matrices = matrices.cuda()
-        bs = vgrids.shape[0]
-
         embeddings = self.encoder(matrices)
 
-        for i in range(bs):
+        for i in range(vgrids.shape[0]):
             pcd_gt = centroids[i][vgrids[i] == 1]
-
             centr = centroids[i].unsqueeze(0)
             centr = rearrange(centr, "b r1 r2 r3 d -> b (r1 r2 r3) d")
             emb = embeddings[i].unsqueeze(0)
@@ -257,11 +219,9 @@ class Inr2vecTrainer:
 
             gt_wo3d = wandb.Object3D(pcd_gt.cpu().detach().numpy())
             pred_wo3d = wandb.Object3D(pcd_pred.cpu().detach().numpy())
+            self.logfn({f"{split}/voxel_{i}": [gt_wo3d, pred_wo3d]})
 
-            voxel_logs = {f"{split}/voxel_{i}": [gt_wo3d, pred_wo3d]}
-            self.logfn(voxel_logs)
-
-    def save_ckpt(self, best: bool = False, all: bool = False) -> None:
+    def save_ckpt(self, best=False, all=False):
         ckpt = {
             "epoch": self.epoch,
             "encoder": self.encoder.state_dict(),
@@ -269,62 +229,39 @@ class Inr2vecTrainer:
             "optimizer": self.optimizer.state_dict(),
             "best_chamfer": self.best_chamfer,
         }
-
         if all:
-            ckpt_path = self.all_ckpts_path / f"{self.epoch}.pt"
-            torch.save(ckpt, ckpt_path)
-
+            torch.save(ckpt, self.all_ckpts_path / f"{self.epoch}.pt")
         else:
-            for previous_ckpt_path in self.ckpts_path.glob("*.pt"):
-                if "best" not in previous_ckpt_path.name:
-                    previous_ckpt_path.unlink()
-
-            ckpt_path = self.ckpts_path / f"{self.epoch}.pt"
-            torch.save(ckpt, ckpt_path)
-
+            for p in self.ckpts_path.glob("*.pt"):
+                if "best" not in p.name:
+                    p.unlink()
+            torch.save(ckpt, self.ckpts_path / f"{self.epoch}.pt")
         if best:
-            ckpt_path = self.ckpts_path / "best.pt"
-            torch.save(ckpt, ckpt_path)
+            torch.save(ckpt, self.ckpts_path / "best.pt")
 
-    def restore_from_last_ckpt(self) -> None:
-        if self.ckpts_path.exists():
-            ckpt_paths = [p for p in self.ckpts_path.glob("*.pt") if "best" not in p.name]
-            error_msg = "Expected only one ckpt apart from best, found none or too many."
-            assert len(ckpt_paths) == 1, error_msg
-
-            ckpt_path = ckpt_paths[0]
-            ckpt = torch.load(ckpt_path)
-
-            self.epoch = ckpt["epoch"] + 1
-            self.global_step = self.epoch * len(self.train_loader)
-            self.best_chamfer = ckpt["best_chamfer"]
-
-            self.encoder.load_state_dict(ckpt["encoder"])
-            self.decoder.load_state_dict(ckpt["decoder"])
-            self.optimizer.load_state_dict(ckpt["optimizer"])
-
-
-run_cfg_file = sys.argv[1] if len(sys.argv) == 2 else None
-
-
-@hmain(
-    base_cfg_dir="cfg/bases",
-    template_cfg_file="cfg/inr2vec.yaml",
-    run_cfg_file=run_cfg_file,
-    parse_cmd_line=False,
-)
-def main() -> None:
-    wandb.init(
-        entity="entity",
-        project="inr2vec",
-        name=get_run_name(),
-        dir=str(get_out_dir()),
-        config=get_cfg_copy(),
-    )
-
-    trainer = Inr2vecTrainer()
-    trainer.train()
+    def restore_from_last_ckpt(self):
+        ckpt_paths = [p for p in self.ckpts_path.glob("*.pt") if "best" not in p.name]
+        assert len(ckpt_paths) == 1
+        ckpt = torch.load(ckpt_paths[0])
+        self.epoch = ckpt["epoch"] + 1
+        self.global_step = self.epoch * len(self.train_loader)
+        self.best_chamfer = ckpt["best_chamfer"]
+        self.encoder.load_state_dict(ckpt["encoder"])
+        self.decoder.load_state_dict(ckpt["decoder"])
+        self.optimizer.load_state_dict(ckpt["optimizer"])
 
 
 if __name__ == "__main__":
-    main()
+    cfg_path = sys.argv[1] if len(sys.argv) > 1 else "vox_classification/cfg/inr2vec.yaml"
+    with open(cfg_path) as f:
+        cfg = yaml.safe_load(f)
+
+    wandb.init(
+        project="inr2vec",
+        name=cfg.get("run_name", "inr2vec"),
+        dir=cfg.get("out_dir", "outputs"),
+        config=cfg,
+    )
+
+    trainer = Inr2vecTrainer(cfg)
+    trainer.train()

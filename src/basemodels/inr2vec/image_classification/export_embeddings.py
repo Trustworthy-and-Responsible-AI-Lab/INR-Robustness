@@ -5,10 +5,10 @@ import torch
 from torch import Tensor
 from pathlib import Path
 from typing import Any, Dict, Tuple
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, ConcatDataset
 
 from basemodels.inr2vec.models.encoder import Encoder
-from basemodels.utils.nfn.data_utils import SirenAndOriginalDataset
+from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset
 
 
 def get_mlp_params_as_matrix_from_wsfeat(weights: Tuple, biases: Tuple, hidden_dim: int) -> Tensor:
@@ -53,15 +53,13 @@ class ImageInrDatasetForExport:
         split: str = "all",
         split_points: Tuple[int, int] = None,
         hidden_dim: int = 32,
-        inr_type: str = "siren",
     ) -> None:
-        self.base_dataset = SirenAndOriginalDataset(
+        self.base_dataset = get_SirenAdnOriginalDataset(
             siren_path=siren_path,
             siren_prefix=siren_prefix,
             data_path=data_path,
             split=split,
             split_points=split_points,
-            inr_type=inr_type,
         )
         self.hidden_dim = hidden_dim
         self.data_type = self.base_dataset.data_type
@@ -89,25 +87,45 @@ def export_embeddings(config: Dict[str, Any]) -> None:
     saved_config = ckpt.get("config", config)
 
     # Dataset configuration
-    siren_path = config.get("siren_path", saved_config.get("siren_path"))
-    siren_prefix = config.get("siren_prefix", saved_config.get("siren_prefix", "randinit_test"))
-    data_path = config.get("data_path", saved_config.get("data_path"))
-    split_points = tuple(config.get("split_points", saved_config.get("split_points", [55000, 60000])))
-    mlp_hdim = config.get("mlp_hidden_dim", saved_config.get("mlp_hidden_dim", 32))
-    inr_type = config.get("inr_type", saved_config.get("inr_type", "siren"))
+    siren_path = saved_config.get("siren_path")
+    siren_prefix = saved_config.get("siren_prefix", "randinit_test")
+    extra_aug = saved_config.get("extra_aug", False)
+    n_extra_aug = saved_config.get("n_extra_aug", 0)
+    data_path = saved_config.get("data_path")
+    split_points = tuple(saved_config.get("split_points", [55000, 60000]))
+    mlp_hdim = saved_config.get("mlp_hidden_dim", 32)
+    inr_type = saved_config.get("inr_type", "siren")
 
     # Create dataset
-    dataset = ImageInrDatasetForExport(
+    train_dset = ImageInrDatasetForExport(
         siren_path, siren_prefix, data_path,
-        split="all", split_points=split_points, hidden_dim=mlp_hdim,
-        inr_type=inr_type,
+        split="train", split_points=split_points, hidden_dim=mlp_hdim,
     )
-
-    batch_size = config.get("batch_size", 64)
-    loader = DataLoader(dataset, batch_size=batch_size, num_workers=4, shuffle=False)
+    val_dset = ImageInrDatasetForExport(
+        siren_path, siren_prefix, data_path,
+        split="val", split_points=split_points, hidden_dim=mlp_hdim,
+    )
+    test_dset = ImageInrDatasetForExport(
+        siren_path, siren_prefix, data_path,
+        split="test", split_points=split_points, hidden_dim=mlp_hdim,
+    )
+    aug_dset = []
+    if extra_aug:
+        for i in range(1, n_extra_aug):
+            aug_dset.append(ImageInrDatasetForExport(
+                siren_path, f"{siren_prefix}_{i}", data_path,
+                split="train", split_points=split_points, hidden_dim=mlp_hdim,
+                inr_type=inr_type,
+            ))
+        split_points = [split_points[0] * n_extra_aug, split_points[0] * n_extra_aug + 5000]
+    dset = ConcatDataset([train_dset] + aug_dset + [val_dset] + [test_dset])
+    print(f"Dataset size: {len(dset)}, split_points: {split_points}")
+    
+    batch_size = saved_config.get("batch_size", 64)
+    loader = DataLoader(dset, batch_size=batch_size, num_workers=4, shuffle=False)
 
     # Get matrix dimension from first sample
-    sample_matrix, _, _ = dataset[0]
+    sample_matrix, _, _ = dset[0]
     matrix_feat_dim = sample_matrix.shape[-1]
 
     # Build encoder
@@ -139,14 +157,14 @@ def export_embeddings(config: Dict[str, Any]) -> None:
     all_labels = torch.cat(all_labels, dim=0)
 
     # Save embeddings
-    out_path = Path(config.get("out_path", "embeddings.pt"))
+    out_path = Path(config.get("out_path", "embeddings")) / "embeddings.pt"
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     torch.save({
         "embeddings": all_embeddings,
         "labels": all_labels,
         "split_points": split_points,
-        "data_type": dataset.data_type,
+        "data_type": train_dset.data_type,
     }, out_path)
 
     print(f"Saved {len(all_embeddings)} embeddings to {out_path}")

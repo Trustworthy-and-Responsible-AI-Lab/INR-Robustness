@@ -9,6 +9,8 @@ Orchestrates batches of experiments with:
 - WandB experiment tracking (optional)
 """
 
+import warnings
+warnings.filterwarnings("ignore")
 import os
 import sys
 import json
@@ -188,7 +190,7 @@ class ExperimentSuite:
         for model, dataset, attack in itertools.product(models, datasets, attacks):
             exp_id = f"{self.suite_name}_{dataset}_{model}_{attack.attack_type}_{len(experiments):03d}"
 
-            if attack.attack_type.startswith("i2e") and model in ["dws", "nfn", "scalegmn", "mwt"]:
+            if attack.attack_type.startswith("i2e") and model.split("_")[0] in ["dws", "nfn", "scalegmn", "mwt"]:
                 continue
             if model == "mwt" and attack.attack_type not in ["gaussian", "transfer"]:
                 continue
@@ -228,7 +230,7 @@ class ExperimentSuite:
         for model, dataset, attack in itertools.product(models, datasets, attacks):
             exp_id = f"{self.suite_name}_{dataset}_{model}_{attack.attack_type}_{len(experiments):03d}"
 
-            if attack.attack_type.startswith("i2e") and model in ["dws", "nfn", "scalegmn", "mwt"]:
+            if attack.attack_type.startswith("i2e") and model.split("_")[0] in ["dws", "nfn", "scalegmn", "mwt"]:
                 continue
             if model == "mwt" and attack.attack_type not in ["gaussian", "transfer"]:
                 continue
@@ -265,7 +267,7 @@ class ExperimentSuite:
             ablation_name = f"embed_dim_{embedding_dim}"
             for model, dataset, attack in itertools.product(models, datasets, attacks):
                 exp_id = f"{self.suite_name}_{ablation_name}_{dataset}_{model}_{attack.attack_type}_{embedding_dim}_{len(experiments):03d}"
-                if model != "nft":
+                if model.split("_")[0] not in ["nft", "inr2vec"]:
                     continue
                 params = dict(attack.get("params", {}))
                 params["latent_dim"] = embedding_dim
@@ -306,7 +308,7 @@ class ExperimentSuite:
                 # Generate experiments for this INR config
                 for model, dataset, attack in itertools.product(models, datasets, attacks):
                     exp_id = f"{self.suite_name}_{ablation_name}_{dataset}_{model}_{attack.attack_type}_{inr_config}_{len(experiments):03d}"
-                    if attack.attack_type.startswith("i2e") and model in ["dws", "nfn", "scalegmn", "mwt"]:
+                    if attack.attack_type.startswith("i2e") and model.split("_")[0] in ["dws", "nfn", "scalegmn", "mwt"]:
                         continue
                     if model == "mwt" and attack.attack_type not in ["gaussian", "transfer"]:
                         continue
@@ -356,7 +358,7 @@ class ExperimentSuite:
 
                     exp_id = f"{self.suite_name}_{ablation_name}_{dataset}_{model}_{len(experiments):03d}"
 
-                    if attack_type.startswith("i2e") and model in ["dws", "nfn", "scalegmn", "mwt"]:
+                    if attack_type.startswith("i2e") and model.split("_")[0] in ["dws", "nfn", "scalegmn", "mwt"]:
                         continue
                     if model == "mwt" and attack_type not in ["gaussian", "transfer"]:
                         continue
@@ -419,7 +421,7 @@ class ExperimentSuite:
                 attack_params = dict(attack.get("params", {}))
 
                 # Skip invalid model/attack combinations
-                if attack_type.startswith("i2e") and model in ["dws", "nfn", "scalegmn", "mwt"]:
+                if attack_type.startswith("i2e") and model.split("_")[0] in ["dws", "nfn", "scalegmn", "mwt"]:
                     continue
                 if model == "mwt" and attack_type not in ["gaussian", "transfer"]:
                     continue

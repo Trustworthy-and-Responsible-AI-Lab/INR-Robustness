@@ -9,7 +9,7 @@ def get_mgrid(sidelen, dim=2):
     sidelen: int
     dim: int"""
     tensors = tuple(dim * [torch.linspace(-1, 1, steps=sidelen)])
-    mgrid = torch.stack(torch.meshgrid(*tensors), dim=-1)
+    mgrid = torch.stack(torch.meshgrid(*tensors, indexing='ij'), dim=-1)
     mgrid = mgrid.reshape(-1, dim)
     return mgrid
 

@@ -17,14 +17,14 @@ models:
 datasets:
   # - mnist
   - fashion
-  # - cifar
+  - cifar
 
 # Default INR config
 inr_config:
   depth: 1
   width: 32
   scale: 30
-  augment_count: 1
+  extra_aug: False
   training_steps: 5000
   # prefix: shared_init
   prefix: random_init_bz_no_isfirst
@@ -38,7 +38,6 @@ attacks:
       n_restarts: 1
       batch_size: 512
       norm: linf
-      evaluate_classifier: True
     
 
   # - attack_space: image
@@ -48,7 +47,6 @@ attacks:
   #     n_restarts: 1
   #     batch_size: 512
   #     norm: linf
-  #     evaluate_classifier: True
 
 
   # - attack_space: image
@@ -63,7 +61,6 @@ attacks:
   #     norm: linf
   #     batch_size: 512
   #     n_restarts: 1 
-  #     # evaluate_classifier: true
   #     attack_against_surrogate: true
 
   # - attack_space: image
@@ -77,8 +74,7 @@ attacks:
   #     batch_size: 512
   #     n_restarts: 1
   #     steps: 20 
-  #     # evaluate_classifier: True
-  #     attack_against_surrogate: True
+      # attack_against_surrogate: True
 
 
   # - attack_space: image
@@ -95,7 +91,9 @@ attacks:
   #     n_restarts: 1 
   #     steps: 20
   #     attack_against_surrogate: true
-
+  #     pgd_aug: True 
+  #     norm: linf
+  #     surr_train_steps: 5
 
 
 # Execution settings

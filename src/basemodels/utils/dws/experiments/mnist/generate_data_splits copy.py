@@ -12,7 +12,7 @@ from argparse import ArgumentParser
 # from experiments.utils import common_parser, set_logger
 
 
-def generate_splits(data_path, save_path, name="mnist_splits.json", val_size=5000, dataset_name="mnist", extra_aug=0):
+def generate_splits(data_path, save_path, name="mnist_splits.json", val_size=5000, dataset_name="mnist"):
     save_path = f"{save_path}/siren_{dataset_name}_wts/{name}"
     inr_path = f"{data_path}/siren_{dataset_name}_wts"
 
@@ -35,17 +35,6 @@ def generate_splits(data_path, save_path, name="mnist_splits.json", val_size=500
         "val": list(range(val_point, test_point)),
         "test": list(range(test_point, len(idx_to_path))),
     }
-
-    if extra_aug > 0:
-        current_max_idx = max(idx_to_path.keys()) # 69999 for mnist and fashion, 59999 for cifar
-        for aug_idx in range(extra_aug):
-            for siren_path in glob.glob(f"{inr_path}/{prefix}_aug{aug_idx}_[0-9]s/*.pth"):
-                curr_idx = int(re.search(idx_pattern, siren_path).group(1)) + current_max_idx * (aug_idx+1)
-                idx_to_path[curr_idx] = siren_path
-                label = int(re.search(label_pattern, siren_path).group(1))
-                idx_to_label[curr_idx] = label
-
-        idx['train'].extend(list(range(current_max_idx, current_max_idx + val_point * extra_aug)))
     # total 70000 for mnist and fashion, 60000 for cifar
 
     # if not aug: 
@@ -105,13 +94,10 @@ if __name__ == "__main__":
         "--dataset_name", type=str, default="fashion", help="dataset name"
     )
     parser.add_argument(
-        "--name", type=str, default="fashion_splits_extra_aug_4.json", help="json file name"
+        "--name", type=str, default="fashion_splits.json", help="json file name"
     )
     parser.add_argument(
         "--val-size", type=int, default=5000, help="number of validation examples"
-    )
-    parser.add_argument(
-        "--extra_aug", type=int, default=4, help="number of extra augmentation examples"
     )
     parser.set_defaults(
         save_path="/nfs/stak/users/hongsa/INR-Robustness/sirens",
@@ -128,5 +114,4 @@ if __name__ == "__main__":
         name=args.name,
         val_size=args.val_size,
         dataset_name=args.dataset_name,
-        extra_aug=args.extra_aug,
     )

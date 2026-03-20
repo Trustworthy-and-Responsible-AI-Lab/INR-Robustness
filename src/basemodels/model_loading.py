@@ -15,10 +15,10 @@ from basemodels.utils.nfn.nfn.common import network_spec_from_wsfeat, WeightSpac
 from basemodels.inr2array import AutoEncoder, PerceiverPooling
 from basemodels.utils.nfn.models import InvariantNFN
 from basemodels.utils.dws.nn.models import DWSModelForClassification
+from basemodels.victim_wrapper import VictimWrapper
 from utils.path_config import PathConfig
 from utils.config_utils import load_config
 from attacks.utils import wsfeat_to_dws
-from attacks.victim_wrapper import VictimWrapper
 
 # ---------------------------------------------------------------------------
 # Wrapper nn.Modules (used by attack methods for INR-space PGD)
@@ -146,15 +146,15 @@ def load_testloader(
                                         split_points=[45000, 50000] if dataset_name == "cifar" else [55000, 60000],
                                         )
     else:
-        from basemodels.utils.nfn.data_utils import SirenAndOriginalDataset
-        dset = SirenAndOriginalDataset(siren_path=siren_path,
+        from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset
+        dset = get_SirenAdnOriginalDataset(siren_path=siren_path,
                                         siren_prefix=siren_prefix,
                                         data_path=data_path,
                                         split="test",
                                         split_points=[45000, 50000] if dataset_name == "cifar" else [55000, 60000],
                                         )
         
-    return DataLoader(dset, batch_size=256, shuffle=False, num_workers=8, drop_last=False)
+    return DataLoader(dset, batch_size=256, shuffle=False, num_workers=2, drop_last=False)
 
 def load_transfer(dataset_name, device='cuda', **kwargs):
     from attacks.transfer.train_transfer_model.resnet import ResNet18
@@ -187,7 +187,7 @@ def load_victim_model(
                                      siren_prefix=inr_config.prefix, 
                                      data_path=path_config.data_path, embedding_path=None, dataset_name=dataset_name)
         
-    if victim_model == "nft":
+    if victim_model.startswith("nft"):
         config_path = os.path.join(path_config.base_path, "src", "basemodels", "configs", f"inr2array_{dataset_name}.yaml")
         with open(config_path, 'r') as f:
             cfg = yaml.safe_load(f)
@@ -237,10 +237,10 @@ def load_victim_model(
         else:
             clf.train()
         model_dict = {"nfnet": nfnet, "clf": clf}
-        return VictimWrapper("nft", model_dict, device=device) if return_wrapped else model_dict
+        return VictimWrapper("nft", model_dict, device=device, attack_space=kwargs['attack_space']) if return_wrapped else model_dict
 
 
-    if victim_model == "nfn":
+    if victim_model.startswith("nfn"):
         config_path = os.path.join(path_config.base_path, "src", "basemodels", "configs", "nfn.yaml")
         cfg = load_config(config_path)
         first_batch = next(iter(testloader))
@@ -301,9 +301,9 @@ def load_victim_model(
             nfnet.train()
 
         model_dict = {"nfnet": nfnet}
-        return VictimWrapper("nfn", model_dict, device=device) if return_wrapped else model_dict
+        return VictimWrapper("nfn", model_dict, device=device, attack_space=kwargs['attack_space']) if return_wrapped else model_dict
 
-    if victim_model == "mlp":
+    if victim_model.startswith("mlp"):
         from basemodels.mlp import MLPClassifier
         from attacks.surrogate.utils import get_inr_param_count_from_shapes
 
@@ -332,9 +332,9 @@ def load_victim_model(
             classifier.train()
 
         model_dict = {"classifier": classifier}
-        return VictimWrapper("mlp", model_dict, device=device) if return_wrapped else model_dict
+        return VictimWrapper("mlp", model_dict, device=device, attack_space=kwargs['attack_space']) if return_wrapped else model_dict
 
-    if victim_model == "scalegmn":
+    if victim_model.startswith("scalegmn"):
         from basemodels.utils.scalegmn.scalegmn.models import ScaleGMN
         from basemodels.utils.scalegmn.utils.helpers import update_common_args
 
@@ -362,7 +362,7 @@ def load_victim_model(
             model.train()
 
         model_dict = {"scalegmn": model, "config": conf}
-        return VictimWrapper("scalegmn", model_dict, device=device) if return_wrapped else model_dict
+        return VictimWrapper("scalegmn", model_dict, device=device, attack_space=kwargs['attack_space']) if return_wrapped else model_dict
 
 
     if victim_model == "mwt":
@@ -416,7 +416,7 @@ def load_victim_model(
         }
         return model_dict
 
-    if victim_model == "dws":
+    if victim_model.startswith("dws"):
         dws_path = os.path.join(path_config.base_path, "src", "basemodels", "dws")
         if dws_path not in sys.path:
             sys.path.insert(0, dws_path)
@@ -456,9 +456,9 @@ def load_victim_model(
             print(f"Warning: DWS checkpoint not found at {basemodel}")
             model.train()
         model_dict = {"dws": model, "config": {}, "weight_shapes": weight_shapes, "bias_shapes": bias_shapes}
-        return VictimWrapper("dws", model_dict, device=device) if return_wrapped else model_dict
+        return VictimWrapper("dws", model_dict, device=device, attack_space=kwargs['attack_space']) if return_wrapped else model_dict
 
-    if victim_model == "inr2vec":
+    if victim_model.startswith("inr2vec"):
         from basemodels.inr2vec.models.encoder import Encoder
         from basemodels.inr2vec.models.fc_classifier import FcClassifier
 
@@ -525,7 +525,7 @@ def load_victim_model(
             classifier.train()
 
         model_dict = {"encoder": encoder, "classifier": classifier, "hidden_dim": hidden_dim}
-        return VictimWrapper("inr2vec", model_dict, device=device) if return_wrapped else model_dict
+        return VictimWrapper("inr2vec", model_dict, device=device, attack_space=kwargs['attack_space']) if return_wrapped else model_dict
 
     raise ValueError(f"Unsupported victim_model: {victim_model}")
 
@@ -693,7 +693,7 @@ def load_victim_for_at(
         latent_dim = 256
 
         base_model_dir = path_config.get_basemodel_dir(
-            model="inr2vec", dataset=dataset_name, inr_config=inr_config, latent_dim=latent_dim, extra_aug=0)
+            model="inr2vec", dataset=dataset_name, inr_config=inr_config, latent_dim=latent_dim)
         encoder_ckpt = os.path.join(base_model_dir, "encoder", "ckpts", "best.pt")
         classifier_ckpt = os.path.join(base_model_dir, "classifier", "ckpts", "best.pt")
 

@@ -1,4 +1,12 @@
-inrs_root: /path/to/inrs
+run_name: inr2vec_shapenet10_reproduce
+siren_path: /mnt/data0/jayoung/INR-Robustness/assets/sirens/shapenet/shapenet_h512l4_aug
+siren_prefix: null
+split_points: null
+data_path: null
+out_dir: null
+
+extra_aug: False
+n_extra_aug: 0 
 
 num_queries_on_surface: 10_000
 stds: [0.003, 0.01, 0.1]
@@ -18,9 +26,6 @@ decoder:
 mlp:
   hidden_dim: 512
   num_hidden_layers: 4
-
-train_split: "train"
-val_split: "val"
 
 train_bs: 16
 val_bs: 16

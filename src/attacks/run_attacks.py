@@ -7,28 +7,27 @@ from torch import nn
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 from basemodels.utils.nfn.siren_utils import get_batch_siren
-from basemodels.utils.nfn.data_utils import PerturbedDataset, SirenAndOriginalDataset, SirenOriginalAndEmbeddingDataset
+from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset, SirenOriginalAndEmbeddingDataset
+from basemodels.model_loading import load_victim_model, load_victim_for_at
+from basemodels.model_loading import load_transfer as run_train_transfer_surrogate
+from basemodels.training import *
+
 from utils.wandb_manager import WandbManager
 from utils.path_config import PathConfig
 from utils.config_utils import load_config
 
 from attacks.utils import BatchedINRBuilder, DEFAULT_EPS, DEFAULT_EPS_STD
-
 from attacks.mwt_e2e_attack import main as run_end_to_end_attack
-
 from attacks.hypernet.train_hypernet.train_img_neural_process import main as run_train_hypernet
 from attacks.surrogate.train_surrogate import main as run_train_surrogate
 
-from attacks.model_loading import load_victim_model, load_victim_for_at, load_at_defended_victim_model
-from attacks.model_loading import load_transfer as run_train_transfer_surrogate
-from attacks.training import *
 from attacks.attack_methods import (
     run_pgd,
     run_pgd_against_surrogate,
     run_image_gaussian_attack,
     run_inr_perturbation_attack,
-    run_inr_pgd_attack,
-    run_embedding_pgd_attack,
+    run_inr_pgd,
+    run_embedding_pgd,
     run_evaluate_classifiers,
 )
 
@@ -49,7 +48,7 @@ SPLIT_POINTS = {"mnist": [55000, 60000], "fashion": [55000, 60000], "cifar": [45
 class Attacks:
 
     # Supported configurations
-    SUPPORTED_MODELS = ["nft", "nfn", "scalegmn", "mwt", "dws", "inr2vec", "mlp"]
+    SUPPORTED_MODELS = ["nft", "nft_fixed", "nft_random", "nfn", "nfn_fixed", "nfn_random", "scalegmn", "scalegmn_aug", "scalegmn_fixed", "mwt", "dws", "dws_aug", "dws_fixed", "inr2vec", "inr2vec_aug", "inr2vec_random", "mlp_fixed", "mlp_aug", "mlp_random", "mlp_random_2"]
     SUPPORTED_ATTACK_TYPES = ["gaussian", "transfer", "e2e", "i2i", "i2i-hypernet", "i2e-fd", "i2e-naive", "i2i-fd", "i2i-naive"]
     SUPPORTED_ATTACK_SPACES = ["image", "inr", "embedding"]
     SUPPORTED_DATASETS = ["mnist", "fashion", "cifar"]
@@ -131,18 +130,29 @@ class Attacks:
 
         basemodel_path = ckpt_path['basemodel']
         classifier_ckpt_path = ckpt_path.get('classifier', None)
-
         if os.path.exists(basemodel_path):
             if classifier_ckpt_path is not None:
-                if not os.path.exists(classifier_ckpt_path):
+                if not os.path.exists(classifier_ckpt_path) and not kwargs.get('resume_training', False):
                     print(f"{self.victim_model.upper()} encoder checkpoint found: {ckpt_path}")
                     print(f"But classifier checkpoint missing: {classifier_ckpt_path}")
                     print(f"Training classifier only...")
                     kwargs['train_encoder'] = False
                     kwargs['train_classifier'] = True
+                elif kwargs.get('resume_training', False):
+                    if not os.path.exists(classifier_ckpt_path):
+                        print(f"Resuming training {self.victim_model.upper()} encoder: {ckpt_path}")
+                        print(f"Classifier checkpoint missing: {classifier_ckpt_path}")
+                        print(f"Training both encoder and classifier...")
+                        kwargs['train_encoder'] = True
+                        kwargs['train_classifier'] = True
+                    else:
+                        print(f"Resuming training {self.victim_model.upper()} encoder: {ckpt_path}")
                 else: 
                     print(f"Base model checkpoint found: {ckpt_path}")
                     return True
+            elif kwargs.get('resume_training', False):
+                print(f"Resuming training {self.victim_model.upper()} encoder: {ckpt_path}")
+                kwargs['train_encoder'] = True
             else:
                 print(f"Base model checkpoint found: {ckpt_path}")
                 return True
@@ -313,7 +323,7 @@ class Attacks:
         """
         from torch.optim import AdamW
         from torch.utils.data import DataLoader
-        from basemodels.utils.nfn.data_utils import SirenAndOriginalDataset
+        from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset
         from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
 
         # Extract config
@@ -338,7 +348,7 @@ class Attacks:
         dataset_split_points = split_points.get(dataset_name, [55000, 60000])
         siren_prefix = inr_config.prefix if inr_config else None
 
-        train_dataset = SirenAndOriginalDataset(
+        train_dataset = get_SirenAdnOriginalDataset(
             siren_path=siren_path,
             siren_prefix=siren_prefix,
             data_path=data_path,
@@ -791,8 +801,8 @@ class Attacks:
         model_type = model_type or self.victim_model
         # gpu_ids = gpu_ids or self.gpu_ids
 
-        if model_type not in self.SUPPORTED_MODELS:
-            raise ValueError(f"Unsupported model_type: {model_type}. Choose from {self.SUPPORTED_MODELS}")
+        # if model_type not in self.SUPPORTED_MODELS:
+        #     raise ValueError(f"Unsupported model_type: {model_type}. Choose from {self.SUPPORTED_MODELS}")
 
         print(f"\n{'='*60}")
         print(f"Training {model_type.upper()} on {self.dataset_name.upper()}")
@@ -810,7 +820,7 @@ class Attacks:
         }
 
         try:
-            result = training_func_map[model_type](
+            result = training_func_map[model_type.split("_")[0]](
                 dataset_name=self.dataset_name,
                 base_path=self.base_path,
                 **kwargs
@@ -990,7 +1000,7 @@ class Attacks:
             )
         """
         from torch.utils.data import DataLoader
-        from basemodels.utils.nfn.data_utils import SirenAndOriginalDataset
+        from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset
         from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
 
         attack_type = attack_type or self.attack_type
@@ -1007,7 +1017,7 @@ class Attacks:
         dataset_split_points = split_points.get(self.dataset_name, [55000, 60000])
         siren_prefix = self.inr_config.prefix if self.inr_config else None
 
-        test_dataset = SirenAndOriginalDataset(
+        test_dataset = get_SirenAdnOriginalDataset(
             siren_path=siren_path,
             siren_prefix=siren_prefix,
             data_path=data_path,
@@ -1273,7 +1283,7 @@ class Attacks:
         "transfer": run_train_transfer_surrogate,
     }
     DATALOADER_MAP = {
-        "inr": SirenAndOriginalDataset,
+        "inr": get_SirenAdnOriginalDataset,
         "embedding": SirenOriginalAndEmbeddingDataset,
     }
     # ------------------------------
@@ -1286,7 +1296,9 @@ class Attacks:
         kwargs["path_config"] = self.path_config
         kwargs["inr_config"] = self.inr_config
         kwargs["exp_plot_path"] = self.exp_plot_path
+        kwargs["victim_model"] = self.victim_model
         kwargs["attack_type"] = self.attack_type
+        kwargs["attack_space"] = self.attack_space
             
         if not self.ensure_basemodel_trained(**kwargs):
             raise RuntimeError(
@@ -1298,9 +1310,8 @@ class Attacks:
             kwargs["exp_ckpt_path"] = self.path_config.get_attack_checkpoint_path(
                 attack_type=self.attack_type,
                 dataset=self.dataset_name,
-                victim_model=self.victim_model,
+                inr_params=self.inr_config,
                 attack_params=kwargs,
-                inr_params=self.inr_config
             )
 
         if self.attack_type.startswith("i2e") and "embedding_path" not in kwargs:
@@ -1314,7 +1325,6 @@ class Attacks:
         # load victim model and wrap with AT defense if enabled
         victim_wrapped = load_victim_model(
                                         dataset_name=self.dataset_name,
-                                        victim_model=self.victim_model, 
                                         device=self.device, 
                                         load_state=True, 
                                         return_wrapped=True,
@@ -1347,7 +1357,7 @@ class Attacks:
                              "split_points": SPLIT_POINTS[self.dataset_name]}
         
         def _build_dataloader(loader_type="inr", split=["train", "val", "test"]):
-            if kwargs.get("embedding_path", None) :
+            if kwargs.get("embedding_path", None) and loader_type == "embedding":
                 dataloader_kwargs["embedding_path"] = kwargs["embedding_path"]
             datasets = {s: self.DATALOADER_MAP[loader_type](**dataloader_kwargs, split=s) for s in split}
             return tuple(DataLoader(dset, batch_size=kwargs.get("batch_size", 128), shuffle=s=='train', num_workers=2, drop_last=False) for s, dset in datasets.items())
@@ -1370,7 +1380,7 @@ class Attacks:
                 assert self.victim_model == "mwt", "e2e attack only supports MWT victim model"
                 return run_end_to_end_attack(base_path=self.base_path, **kwargs)
 
-            kwargs['dataloader'] = _build_dataloader(loader_type="embedding" if self.attack_type.startswith("i2e") else "inr")
+            kwargs['dataloader'] = _build_dataloader(loader_type="embedding" if "i2e" in self.attack_type else "inr")
             kwargs['surrogate'] = self.SURROGATE_TRAIN_FUNC[self.attack_type](
                 dataset_name=self.dataset_name,
                 wandb_manager=self.wandb,
@@ -1401,15 +1411,18 @@ class Attacks:
                 return run_inr_perturbation_attack(self, **kwargs)
             elif self.attack_type in ("i2i-hypernet", "i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive"):
                 print(kwargs)
-                return run_inr_pgd_attack(self, **kwargs)
+                return run_inr_pgd(self, **kwargs)
             else:
                 raise ValueError(f"Unsupported attack_type for inr space: {self.attack_type}")
 
         # Embedding-space PGD attack on NFN embeddings (NFT pipeline only).
         elif self.attack_space == "embedding":
             if self.attack_type in ("i2e-fd", "i2e-naive") and self.victim_model in ("nft", "inr2vec"):
-                print(kwargs)
-                return run_embedding_pgd_attack(self, **kwargs)
+                kwargs['dataloader'] = _build_dataloader(loader_type="embedding")
+                return run_embedding_pgd(
+                    dataset_name=self.dataset_name,
+                    **kwargs)
+
             else:
                 raise ValueError(f"Unsupported attack_type for embedding space: {self.attack_type}")
 
@@ -1425,7 +1438,7 @@ class Attacks:
         batch_size: int = 256,
     ) -> DataLoader:
         siren_prefix = self.inr_config.prefix if self.inr_config else None
-        dset = SirenAndOriginalDataset(siren_path=self.get_siren_path(),
+        dset = get_SirenAdnOriginalDataset(siren_path=self.get_siren_path(),
                                        siren_prefix=siren_prefix,
                                        data_path=os.path.join(self.base_path, "raw"),
                                        split="test",
@@ -1440,7 +1453,6 @@ class Attacks:
         inr_adv_dir: str,
         embedding_path: Optional[str] = None,
         inr_adv_prefix: Optional[str] = None,
-        extra_aug: int=0,
     ) -> DataLoader:
         # Use custom siren path if set, otherwise use INR-config-aware path
         if self.custom_siren_path and dataset_name == self.dataset_name:

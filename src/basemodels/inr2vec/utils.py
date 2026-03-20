@@ -5,7 +5,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
-
 # Optional pycarus import - only needed for 3D shape tasks
 try:
     from pycarus.learning.models.siren import SIREN
@@ -241,3 +240,5 @@ def get_class_to_parts(dset_name: str) -> Dict[str, List[int]]:
     gallery = {"shapenet-partseg": shapenet_partseg}
 
     return gallery[dset_name]
+
+

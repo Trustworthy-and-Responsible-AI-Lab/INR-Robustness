@@ -76,17 +76,19 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
 
     # Paths
     siren_path = conf.get('siren_path', None)
-    extra_aug = conf.get('extra_aug', 0)
     inr_type = conf.get('inr_type', 'siren')  # 'siren' or 'ffn'
     prefix = conf.get('prefix', 'randinit_smaller')
+    extra_aug = conf.get('extra_aug', False)
 
     # Derive statistics_path from siren_path if provided
     # FFN uses different statistics file because first layer is skipped (different weight shapes)
+
     inr_suffix = "_ffn" if inr_type == "ffn" else ""
+    name = prefix + "_aug" * extra_aug
     if siren_path is not None:
-        statistics_path = os.path.join(siren_path, f"{prefix}_statistics{inr_suffix}.pth")
+        statistics_path = os.path.join(siren_path, f"{name}_statistics{inr_suffix}.pth")
     else:
-        statistics_path = conf.get('statistics_path', f'dataset/{prefix}_statistics{inr_suffix}.pth')
+        statistics_path = conf.get('statistics_path', f'dataset/{name}_statistics{inr_suffix}.pth')
 
     # Model options
     dim_hidden = conf.get('dim_hidden', 32)
@@ -153,7 +155,7 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
         raise ValueError(f"siren_path must be a directory, got: {siren_path}")
 
     # load dataset - INRDataset expects path to splits.json file, not directory
-    splits_json_path = os.path.join(siren_path, f"{prefix}_splits.json") if extra_aug == 0 else os.path.join(siren_path, f"splits_extra_aug_{extra_aug}.json")
+    splits_json_path = os.path.join(siren_path, f"{name}_splits.json")
     if not os.path.isfile(splits_json_path):
         raise FileNotFoundError(
             f"splits.json not found at {splits_json_path}. "

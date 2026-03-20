@@ -34,7 +34,7 @@ def densely_sample_activations(model, num_dim=1, num_steps=int(1e6)):
     if num_dim == 1:
         input = input[...,None]
     else:
-        input = torch.stack(torch.meshgrid(*(input for _ in num_dim)), dim=-1).view(-1, num_dim)
+        input = torch.stack(torch.meshgrid(*(input for _ in num_dim), indexing='ij'), dim=-1).view(-1, num_dim)
 
     input = {'coords':input[None,:].cuda()}
     with torch.no_grad():

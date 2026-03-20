@@ -7,7 +7,7 @@ warmup_steps: 10000
 max_steps: 200000
 seed: 42
 compile: true
-extra_aug: 0
+extra_aug: False
 wandb: false
 
 # Paths (will be overridden by run_attacks.py)

@@ -5,8 +5,9 @@ import wandb
 import random
 import torch_geometric
 import torch.nn.functional as F
-from typing import Optional
+from torch.utils.data import ConcatDataset
 
+from typing import Optional
 from basemodels.utils.scalegmn.data import dataset
 from basemodels.utils.scalegmn.scalegmn.models import ScaleGMN
 from basemodels.utils.scalegmn.utils.loss import select_criterion
@@ -59,19 +60,27 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
     # =============================================================================================
     #   SETUP DATASET AND DATALOADER
     # =============================================================================================
-    extra_aug = conf.data.pop('extra_aug', None) if 'extra_aug' in conf['data'] else 0
     equiv_on_hidden = mask_hidden(conf)
     get_first_layer_mask = mask_input(conf)
-
     train_set = dataset(conf['data'],
                         split='train',
-                        # debug=conf["debug"],
                         prefix=conf['prefix'],
                         direction=conf['scalegmn_args']['direction'],
                         equiv_on_hidden=equiv_on_hidden,
                         get_first_layer_mask=get_first_layer_mask)
     conf['scalegmn_args']["layer_layout"] = train_set.get_layer_layout()
 
+    if conf['extra_aug']:
+        aug = []
+        for i in range(1, conf['extra_aug']):
+            aug.append(dataset(conf['data'],
+                            split='train',
+                            prefix=f"{conf['prefix']}_{i}",
+                            direction=conf['scalegmn_args']['direction'],
+                            equiv_on_hidden=equiv_on_hidden,
+                            get_first_layer_mask=get_first_layer_mask)
+            )
+        train_set = ConcatDataset([train_set] + aug)
     val_set = dataset(conf['data'],
                       split='val',
                     #   debug=conf["debug"],
@@ -150,10 +159,7 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
     best_test_results, best_val_results, best_train_results, best_train_results_TRAIN = None, None, None, None
     last_val_accs = []
     patience = conf['train_args']['patience']
-    # if extra_aug:
-    #     # run experiment like in NFN to have comparable results.
-    #     train_on_steps(net, train_loader, val_loader, test_loader, optimizer, scheduler, criterion, conf, device, save_dir, wandb_manager)
-    # else:
+
     for epoch in range(conf['train_args']['num_epochs']):
         net.train()
         curr_loss = 0

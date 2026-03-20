@@ -11,53 +11,39 @@ from attacks.scalegmn_utils import wsfeat_to_pyg_batch, get_scalegmn_batch_param
 
 
 class VictimWrapper(nn.Module):
-    """
-    Unified wrapper for victim models that takes INR weights and returns logits.
-
-    This wrapper provides a consistent interface for different victim models:
-    - NFT: INR -> nfnet.encode() -> embedding -> clf -> logits
-    - NFN: INR -> nfnet -> logits
-    - DWS: INR (converted) -> dws -> logits
-    - ScaleGMN: INR (converted to PyG) -> scalegmn -> logits
-    - INR2Vec: INR -> encoder -> embedding -> clf -> logits
-    """
-
-    def __init__(self, model_type: str, model_dict: Dict[str, Any], device: str = "cuda"):
-        """
-        Initialize the victim wrapper.
-
-        Args:
-            model_type: One of 'nft', 'nfn', 'dws', 'scalegmn', 'inr2vec'
-            model_dict: Dictionary containing loaded model(s) and config
-            device: Device to use
-        """
+    def __init__(self, model_type: str, model_dict: Dict[str, Any], device: str = "cuda", attack_space="image"):
         super().__init__()
         self.model_type = model_type
         self.device = device
-
-        if model_type == "nft":
-            self.nfnet = model_dict["nfnet"]  # AutoEncoder for INR -> embedding
+        self.attack_space = attack_space
+        self.clf = None
+        
+        if model_type.startswith("nft"):
+            self.model = model_dict["nfnet"]  # AutoEncoder for INR -> embedding
             self.clf = model_dict["clf"]  # TransformerClassifier for embedding -> logits
-        elif model_type == "nfn":
-            self.nfnet = model_dict["nfnet"]  # InvariantNFN for INR -> logits
-        elif model_type == "dws":
-            self.dws = model_dict["dws"]  # DWSModelForClassification
+        elif model_type.startswith("nfn"):
+            self.model = model_dict["nfnet"]  # InvariantNFN for INR -> logits
+        elif model_type.startswith("dws"):
+            self.model = model_dict["dws"]  # DWSModelForClassification
             self.weight_shapes = model_dict.get("weight_shapes")
             self.bias_shapes = model_dict.get("bias_shapes")
-        elif model_type == "scalegmn":
-            self.scalegmn = model_dict["scalegmn"]
+        elif model_type.startswith("scalegmn"):
+            self.model = model_dict["scalegmn"]
             self.config = model_dict.get("config", {})
-        elif model_type == "inr2vec":
-            self.encoder = model_dict["encoder"]  # INR2Vec Encoder for INR -> embedding
+        elif model_type.startswith("inr2vec"):
+            self.model = model_dict["encoder"]  # INR2Vec Encoder for INR -> embedding
             self.clf = model_dict["classifier"]  # FC classifier for embedding -> logits
             self.hidden_dim = model_dict.get("hidden_dim", 256)  # Embedding dimension
             self.mlp_hidden_dim = model_dict.get("mlp_hidden_dim", 32)  # INR width for matrix conversion
-        elif model_type == "mlp":
-            self.mlp = model_dict["classifier"]
+        elif model_type.startswith("mlp"):
+            self.model = model_dict["classifier"]
         else:
             raise ValueError(f"Unsupported model_type: {model_type}")
 
-    def forward(self, wsfeat: "WeightSpaceFeatures") -> torch.Tensor:
+    def forward(self, inp) -> torch.Tensor:
+        return self.classify_inr(inp) if self.attack_space == "image" else self.classify_embedding(inp)
+    
+    def classify_inr(self, wsfeat: "WeightSpaceFeatures") -> torch.Tensor:
         """
         Forward pass: INR weights -> logits.
 
@@ -67,40 +53,33 @@ class VictimWrapper(nn.Module):
         Returns:
             Logits tensor of shape (batch_size, num_classes)
         """
-        if self.model_type == "nft":
-            # NFT: INR -> embedding -> logits
-            embedding = self.nfnet.encode(wsfeat)
+        if self.model_type.startswith("nft"):
+            embedding = self.model.encode(wsfeat)
             batch_size = embedding.shape[0]
             logits = self.clf(embedding.view(batch_size, 16, -1))
             return logits
 
-        elif self.model_type == "nfn":
-            # NFN: INR -> logits directly
-            logits = self.nfnet(wsfeat)
+        elif self.model_type.startswith("nfn"):
+            logits = self.model(wsfeat)
             return logits
         
-        elif self.model_type == "mlp":
-            # MLP: INR -> logits directly
-            logits = self.mlp(wsfeat)
+        elif self.model_type.startswith("mlp"):
+            logits = self.model(wsfeat)
             return logits
 
-        elif self.model_type == "dws":
-            # DWS: Convert WeightSpaceFeatures to DWS format, then classify
+        elif self.model_type.startswith("dws"):
             weights_dws, biases_dws = wsfeat_to_dws(wsfeat)
-            logits = self.dws((weights_dws, biases_dws))
+            logits = self.model((weights_dws, biases_dws))
             return logits
 
-        elif self.model_type == "scalegmn":
-            # ScaleGMN: Convert to PyG batch format, then classify
+        elif self.model_type.startswith("scalegmn"):
             batch_params = get_scalegmn_batch_params(self.config)
             pyg_batch = wsfeat_to_pyg_batch(wsfeat=wsfeat, **batch_params)
-            logits = self.scalegmn(pyg_batch)
+            logits = self.model(pyg_batch)
             return logits
 
-        elif self.model_type == "inr2vec":
-            # INR2Vec: Convert WSFeat to matrix, encode, classify
+        elif self.model_type.startswith("inr2vec"):
             from basemodels.inr2vec.image_classification.train_inr2vec import get_mlp_params_as_matrix_from_wsfeat
-            # Convert WeightSpaceFeatures to matrix format
             weights = wsfeat.weights
             biases = wsfeat.biases
             batch_size = weights[0].shape[0]
@@ -108,13 +87,10 @@ class VictimWrapper(nn.Module):
             for i in range(batch_size):
                 w_tuple = tuple(w[i] for w in weights)
                 b_tuple = tuple(b[i] for b in biases)
-                # Use mlp_hidden_dim (INR width) for matrix conversion, not hidden_dim (embedding dim)
                 matrix = get_mlp_params_as_matrix_from_wsfeat(w_tuple, b_tuple, self.mlp_hidden_dim)
                 matrices.append(matrix)
             matrices = torch.stack(matrices, dim=0).to(self.device)
-            # Encode to embedding
-            embedding = self.encoder(matrices)
-            # Classify
+            embedding = self.model(matrices)
             logits = self.clf(embedding)
             return logits
 
@@ -122,38 +98,16 @@ class VictimWrapper(nn.Module):
             raise ValueError(f"Unsupported model_type: {self.model_type}")
 
     def eval(self):
-        """Set all submodels to eval mode."""
         super().eval()
-        if self.model_type == "nft":
-            self.nfnet.eval()
+        self.model.eval()
+        if self.clf is not None:
             self.clf.eval()
-        elif self.model_type == "nfn":
-            self.nfnet.eval()
-        elif self.model_type == "dws":
-            self.dws.eval()
-        elif self.model_type == "scalegmn":
-            self.scalegmn.eval()
-        elif self.model_type == "inr2vec":
-            self.encoder.eval()
-            self.clf.eval()
-        elif self.model_type == "mlp":
-            self.mlp.eval()
         return self
 
     def train(self, mode: bool = True):
-        """Set all submodels to train mode."""
         super().train(mode)
-        if self.model_type == "nft":
-            self.nfnet.train(mode)
-            self.clf.train(mode)
-        elif self.model_type == "nfn":
-            self.nfnet.train(mode)
-        elif self.model_type == "dws":
-            self.dws.train(mode)
-        elif self.model_type == "scalegmn":
-            self.scalegmn.train(mode)
-        elif self.model_type == "inr2vec":
-            self.encoder.train(mode)
+        self.model.train(mode)
+        if self.clf is not None:
             self.clf.train(mode)
         return self
 
@@ -167,12 +121,12 @@ class VictimWrapper(nn.Module):
         Returns:
             Embedding tensor of shape (batch_size, embedding_dim)
         """
-        if self.model_type == "nft":
+        if self.model_type.startswith("nft"):
             # NFT: INR -> embedding (flat)
-            embedding = self.nfnet.encode(wsfeat)
+            embedding = self.model.encode(wsfeat)
             return embedding.view(embedding.shape[0], -1)  # Flatten to (B, 4096)
 
-        elif self.model_type == "inr2vec":
+        elif self.model_type.startswith("inr2vec"):
             # INR2Vec: Convert WSFeat to matrix, encode
             from basemodels.inr2vec.image_classification.train_inr2vec import get_mlp_params_as_matrix_from_wsfeat
             weights = wsfeat.weights
@@ -185,7 +139,7 @@ class VictimWrapper(nn.Module):
                 matrix = get_mlp_params_as_matrix_from_wsfeat(w_tuple, b_tuple, self.hidden_dim)
                 matrices.append(matrix)
             matrices = torch.stack(matrices, dim=0).to(self.device)
-            embedding = self.encoder(matrices)
+            embedding = self.model(matrices)
             return embedding  # (B, embed_dim)
 
         else:
@@ -201,15 +155,11 @@ class VictimWrapper(nn.Module):
         Returns:
             Logits tensor (batch_size, num_classes)
         """
-        if self.model_type == "nft":
-            # NFT classifier expects (B, 16, 256)
+        if self.model_type.startswith("nft"):
             batch_size = embedding.shape[0]
             return self.clf(embedding.view(batch_size, 16, -1))
 
-        elif self.model_type == "inr2vec":
-            # if input.dim() == 3:
-            #     embedding = input.view(input.shape[0], -1)
-
+        elif self.model_type.startswith("inr2vec"):
             return self.clf(embedding)
 
         else:
@@ -222,18 +172,11 @@ class VictimWrapper(nn.Module):
         Returns:
             Embedding dimension (flat)
         """
-        if self.model_type == "nft":
-            # NFT: 16 * 256 = 4096
-            return self.nfnet.encoder[-1].latent_dim * 16
+        if self.model_type.startswith("nft"):
+            return self.model.encoder[-1].latent_dim * 16
 
-        elif self.model_type == "inr2vec":
-            # INR2Vec: embed_dim from encoder
-            return self.encoder.embed_dim
+        elif self.model_type.startswith("inr2vec"):
+            return self.model.embed_dim
         
         else:
-            # raise ValueError(f"get_embedding_dim() not supported for model_type: {self.model_type}")
             return None
-
-    def supports_embedding(self) -> bool:
-        """Check if this model type supports embedding-based attacks (i2e)."""
-        return self.model_type in ("nft", "inr2vec")

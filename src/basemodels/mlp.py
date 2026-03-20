@@ -4,8 +4,8 @@ from typing import Dict, Union, Optional
 from utils.config_utils import DictConfig
 from utils.wandb_manager import WandbManager
 from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
-from basemodels.utils.nfn.data_utils import SirenDataset
-from torch.utils.data import DataLoader
+from basemodels.utils.nfn.data_utils import get_SirenDataset
+from torch.utils.data import DataLoader, ConcatDataset
 from attacks.surrogate.utils import get_inr_param_count_from_shapes
 
 
@@ -57,13 +57,28 @@ def main(cfg: Union[Dict, DictConfig],
     # Data
     batch_size = cfg.get('batch_size', 32)
     loaders = {}
-    for split in ("train", "val", "test"):
-        dset = SirenDataset(**cfg.get('dset', {}), split=split)
-        loaders[split] = DataLoader(
-            dset, batch_size=batch_size,
-            shuffle=(split == "train"), num_workers=2, drop_last=True
-        )
-        print(f"{split}: {len(dset)} samples")
+    dset_cfg = cfg.get('dset', {})
+    trainset = get_SirenDataset(**dset_cfg, split='train')
+    extra_aug = cfg.get('extra_aug', False)
+    n_extra_aug = cfg.get('n_extra_aug', 10)
+    if extra_aug:
+        aug_dsets = []
+        for i in range(1, n_extra_aug):
+
+            aug_dsets.append(get_SirenDataset(
+                siren_path=dset_cfg.get('siren_path'),
+                siren_prefix=f"{dset_cfg.get('siren_prefix')}_{i}",
+                split_points=dset_cfg.get('split_points'),
+                split="train",
+            ))
+
+        trainset = ConcatDataset([trainset] + aug_dsets)
+    loaders["train"] = DataLoader(trainset, batch_size=batch_size, shuffle=True, num_workers=2, drop_last=True)
+    valset = get_SirenDataset(**dset_cfg, split='val')
+    loaders["val"] = DataLoader(valset, batch_size=batch_size, shuffle=False, num_workers=2, drop_last=True)
+    testset = get_SirenDataset(**dset_cfg, split='test')
+    loaders["test"] = DataLoader(testset, batch_size=batch_size, shuffle=False, num_workers=2, drop_last=True)
+    print(f"Dataset sizes: train={len(trainset)}, val={len(valset)}, test={len(testset)}, batch_size={batch_size}.")
 
     # Infer input dim from data
     sample_wsfeat = WeightSpaceFeatures(*next(iter(loaders["train"]))[0])
