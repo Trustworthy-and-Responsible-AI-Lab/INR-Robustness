@@ -167,7 +167,7 @@ class InrsDatasetCreator:
                         optimizer.zero_grad()
                         loss.backward()
                         optimizer.step()
-
+                    print(loss.item())
                     for idx in range(bs):
                         pcd = pcds[idx]
                         class_id = class_ids[idx]

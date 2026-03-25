@@ -18,16 +18,17 @@ import glob
 import h5py
 import numpy as np
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 from torch.optim import Adam
 from torch.utils.data import DataLoader, Dataset
 
 # pycarus imports
-from pycarus.geometry.pcd import compute_udf_from_pcd, farthest_point_sampling
-from pycarus.geometry.pcd import random_point_sampling, shuffle_pcd
-from pycarus.learning.models.siren import SIREN
-from pycarus.transforms.pcd import JitterPcd, NormalizePcdIntoUnitSphere, RandomScalePcd
-from pycarus.utils import progress_bar
+from pcd import compute_udf_from_pcd, farthest_point_sampling, random_point_sampling, shuffle_pcd
+from transform_pcd import JitterPcd, NormalizePcdIntoUnitSphere, RandomScalePcd
+# from pycarus.learning.models.siren import SIREN
+from basemodels.utils.nfn.siren_utils import SIREN
+# from pycarus.utils import progress_bar
 
 # Assumes utils.py is in parent directory
 sys.path.append("..")
@@ -88,13 +89,23 @@ class InrsDatasetCreator:
         self.out_root = Path(cfg["out_root"])
         self.out_root.mkdir(parents=True, exist_ok=True)
 
-    def build_mlp(self) -> SIREN:
+    def build_mlp(self) -> nn.Module:
         mlp = SIREN(
-            input_dim=3,
-            hidden_dim=self.hdim,
-            num_hidden_layers=self.num_hidden_layers,
-            out_dim=1,
+            in_features=3,
+            out_features=1,
+            hidden_features=self.hdim,
+            hidden_layers=self.num_hidden_layers,
+            outermost_linear=True,
+            first_omega_0=30,
+            hidden_omega_0=30,
+            is_first=self.cfg.get("is_first", True),
         )
+        
+        if self.cfg.get("bias_zero_init", False):
+            for name, param in mlp.named_parameters():
+                if 'bias' in name:
+                    nn.init.zeros_(param)
+
 
         if self.init_mode == "shared":
             mlp.load_state_dict(torch.load(self.mlp_init_path))
@@ -133,7 +144,8 @@ class InrsDatasetCreator:
                 )
 
                 desc = f"Fitting {split} set ({aug_idx + 1}/{len(augs)})"
-                for batch in progress_bar(loader, desc, 80):
+                # for batch in progress_bar(loader, desc, 80):
+                for i, batch in enumerate(loader):
                     pcds, class_ids = batch
 
                     bs = pcds.shape[0]
@@ -170,7 +182,8 @@ class InrsDatasetCreator:
 
                     optimizer = Adam(batched_params, lr=self.lr)
 
-                    for _ in progress_bar(range(self.num_steps)):
+                    # for _ in progress_bar(range(self.num_steps)):
+                    for i in range(self.num_steps):
                         selected_c_and_l = random_point_sampling(
                             coords_and_labels,
                             self.num_points_fitting,
@@ -185,6 +198,7 @@ class InrsDatasetCreator:
                         optimizer.zero_grad()
                         loss.backward()
                         optimizer.step()
+                        print(f"{i}: {loss.item()}")
 
                     for idx in range(bs):
                         pcd = pcds[idx]

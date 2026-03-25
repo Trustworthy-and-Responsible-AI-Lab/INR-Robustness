@@ -1,5 +1,5 @@
-dset_name: "shapenet10"
-pcd_root: "/mnt/data0/jayoung/INR-Robustness/assets/sirens/shapenet/원본PLY경로"
+dset_name: "@OPTIONS(modelnet40;shapenet10;scannet10)"
+pcd_root: "/path/to/pcd/dset"
 splits: ["train", "val", "test"]
 num_points_pcd: 2048
 
@@ -13,13 +13,11 @@ num_points_fitting: 10_000
 num_parallel_mlps: 16
 
 mlp:
-  hidden_dim: 128
-  num_hidden_layers: 2
-  # init_path 없음 - diff init이니까
+  hidden_dim: 512
+  num_hidden_layers: 4
+  init_path: "../inits/in3_out1_h512_l4.pt"
 
-init_mode: "diff"
+num_steps: 500
+lr: 1e-4
 
-num_steps: 1000
-lr: 0.0001
-
-out_root: "/mnt/data0/jayoung/INR-Robustness/assets/sirens/shapenet/shapenet_h128l2_diff_init_with_init"
+out_root: "/path/where/to/save/inrs"

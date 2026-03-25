@@ -1,4 +1,5 @@
 # Source: existing h5 dataset with pcd and class_id
+dset_name: shapenet10
 pcd_root: "/mnt/data0/jayoung/INR-Robustness/assets/sirens/depth1_width128_scale30/shapenet_h128l2_diff_init"
 splits: ["train", "val", "test"]
 num_points_pcd: 2048
@@ -10,7 +11,7 @@ stds: [0.003, 0.01, 0.1]
 num_points_per_std: [250_000, 200_000, 25_000, 25_000]
 
 num_points_fitting: 10_000
-num_parallel_mlps: 512
+num_parallel_mlps: 16
 
 mlp:
   hidden_dim: 128
@@ -20,6 +21,6 @@ mlp:
 init_mode: "diff"
 
 num_steps: 1000  # NFN 논문: "we train for 1,000 steps"
-lr: 0.0001
+lr: 1e-4
 
-out_root: "/mnt/data0/jayoung/INR-Robustness/assets/sirens/shapenet/shapenet_h128l2_diff_init_with_init"
+out_root: "/mnt/data0/jayoung/INR-Robustness/assets/sirens/shapenet/shapenet_h128l2_diff_init_with_init/test"
