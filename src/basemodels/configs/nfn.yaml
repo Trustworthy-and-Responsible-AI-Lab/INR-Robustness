@@ -2,17 +2,17 @@
 # Plain YAML config - no OmegaConf/Hydra dependencies
 
 data_name: cifar
-batch_size: 32
+batch_size: 128
 warmup_steps: 10000
-max_steps: 500000
+max_steps: 200000
 seed: 42
 compile: true
 extra_aug: False
 wandb: false
 
 # Paths (will be overridden by run_attacks.py)
-data_root_dir: /mnt/data0/jayoung/INR-Robustness
-siren_clf_dir: /mnt/data0/jayoung/INR-Robustness/basemodels/nfn/${data_name}
+data_root_dir: /workspace/INR-Robustness
+siren_clf_dir: /workspace/INR-Robustness/basemodels/nfn/${data_name}
 
 # Dataset config
 dset:
@@ -24,6 +24,8 @@ dset:
 opt:
   optimizer: adam
   lr: 0.0001
+
+accum_steps: 1
 
 # NFN model config
 nfnet:

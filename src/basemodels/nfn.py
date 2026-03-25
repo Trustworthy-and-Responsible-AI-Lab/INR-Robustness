@@ -244,7 +244,8 @@ def main(cfg: Union[Dict, DictConfig],
     print(nfnet)
     nfnet.cuda()
 
-    accum_steps = 4 if is_3d else 1
+    # accum_steps = 4 if is_3d else 1
+    accum_steps = _get_cfg_value(cfg, 'accum_steps', 4 if is_3d else 1)
 
     compile_model = _get_cfg_value(cfg, 'compile', True)
     if compile_model and not is_3d:

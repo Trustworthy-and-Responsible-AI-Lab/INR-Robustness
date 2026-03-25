@@ -97,11 +97,20 @@ class BaseDataset(torch.utils.data.Dataset, ABC):
 
     def __getitem__(self, index):
         path, aux = self.get_path(index)
-        state_dict = torch.load(path, map_location=lambda storage, loc: storage, weights_only=False)
-        state_dict, init_state_dict = state_dict['params'], state_dict['init']
-        state_dict = flat_to_params_dict(state_dict, self.param_shape)
-        init_state_dict = flat_to_params_dict(init_state_dict, self.param_shape)
 
+        if path.endswith(".h5"):
+            import h5py, numpy as np
+            with h5py.File(path, "r") as f:
+                params_flat = torch.from_numpy(np.array(f["params"])).float()
+                init_flat = torch.from_numpy(np.array(f["init_params"])).float() if "init_params" in f else params_flat
+            state_dict = flat_to_params_dict(params_flat, self.param_shape)
+            init_state_dict = flat_to_params_dict(init_flat, self.param_shape)
+        else:
+            state_dict = torch.load(path, map_location=lambda storage, loc: storage, weights_only=False)
+            state_dict, init_state_dict = state_dict['params'], state_dict['init']
+            state_dict = flat_to_params_dict(state_dict, self.param_shape)
+            init_state_dict = flat_to_params_dict(init_state_dict, self.param_shape)
+    
         label = self.get_label(index, state_dict, aux)
 
         if not self.return_path:

@@ -3,12 +3,12 @@
 
 data_name: shapenet
 seed: 42
-bs: 4
-total_steps: 300000
+bs: 8
+total_steps: 200000
 warmup_steps: 10000
 decay_start: null
 true_target: false
-amp_enabled: false
+amp_enabled: true
 amp_dtype: float16
 watch_grads: true
 aligned_sampling: false
@@ -36,7 +36,7 @@ dset:
 # Perceiver pooling config
 # Note: reduce must be false when model.spatial is true
 pool_cls:
-  n_latent: 16
+  n_latent: 27
   latent_dim: 256
   reduce: false
   attn_dropout: 0

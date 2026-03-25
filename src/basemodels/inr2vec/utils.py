@@ -1,8 +1,9 @@
 import collections
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Union, Iterable
 
 import torch
 import torch.nn as nn
+from tqdm import tqdm 
 import torch.nn.functional as F
 from torch import Tensor
 # Optional pycarus import - only needed for 3D shape tasks
@@ -242,3 +243,21 @@ def get_class_to_parts(dset_name: str) -> Dict[str, List[int]]:
     return gallery[dset_name]
 
 
+
+
+def progress_bar(iterable: Iterable, desc: str = "", num_cols: int = 60) -> Iterable:
+    """Decorate an iterable object using a progress bar.
+
+    Args:
+        iterable: the iterable to decorate.
+        desc: the description to print. Defaults to "".
+        num_cols: The width of the entire output message. Defaults to 60.
+        rank: The rank of the current process. Defaults to 0.
+
+    Returns:
+        The decorated iterable.
+    """
+    bar_format = "{percentage:.0f}%|{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]"
+    if len(desc) > 0:
+        bar_format = "{desc}: " + bar_format
+    return tqdm(iterable, desc=desc, bar_format=bar_format, ncols=num_cols, leave=False)

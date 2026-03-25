@@ -4,7 +4,8 @@ import torch
 from pytorch3d.ops.knn import knn_points  # type: ignore
 from torch import Tensor, mean, sqrt, zeros, sum
 
-from pycarus.geometry.pcd import batchify, unbatchify
+# from pycarus.geometry.pcd import batchify, unbatchify
+from basemodels.inr2vec.pcd_retrieval_and_classification.pcd import batchify, unbatchify
 
 
 def chamfer(

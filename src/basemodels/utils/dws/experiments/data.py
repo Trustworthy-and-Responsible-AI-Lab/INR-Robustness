@@ -220,14 +220,24 @@ class INRDataset(torch.utils.data.Dataset):
 
     def __getitem__(self, item):
         label = int(self.dataset["label"][item])
-
-        # Load weights from file (same format for both SIREN and FFN)
         path = self.dataset["path"][item]
-        state_dict = torch.load(path, map_location='cpu', weights_only=False)
 
-        params, init = state_dict['params'], state_dict['init']
-        params = flat_to_params_dict(params, self.param_shape)
-        init = flat_to_params_dict(init, self.param_shape)
+            
+        if path.endswith(".h5"):
+            # ShapeNet h5 format
+            import h5py, numpy as np
+            with h5py.File(path, "r") as f:
+                params = torch.from_numpy(np.array(f["params"])).float()
+                init = torch.from_numpy(np.array(f["init_params"])).float()
+            params = flat_to_params_dict(params, self.param_shape)
+            init = flat_to_params_dict(init, self.param_shape)
+        else:
+            # Original .pth format
+            state_dict = torch.load(path, map_location='cpu', weights_only=False)
+            params, init = state_dict['params'], state_dict['init']
+            params = flat_to_params_dict(params, self.param_shape)
+            init = flat_to_params_dict(init, self.param_shape)
+
         
         weights = tuple([v.detach().permute(1, 0) for w, v in params.items() if "weight" in w])
         biases = tuple([v.detach() for w, v in params.items() if "bias" in w])
@@ -249,48 +259,6 @@ class INRDataset(torch.utils.data.Dataset):
 
         return Batch(weights=weights, biases=biases, label=label, init_weights=init_weights, init_biases=init_biases)
 
-
-# class INRStateDataset(INRDataset):
-#     def __init__(
-#         self,
-#         path,
-#         split="train",
-#         normalize=False,
-#         augmentation=False,
-#         permutation=False,
-#         statistics_path="dataset/statistics.pth",
-#         translation_scale=0.25,
-#         rotation_degree=45,
-#         noise_scale=1e-1,
-#         drop_rate=1e-2,
-#         resize_scale=0.2,
-#         pos_scale=0.0,
-#         class_mapping=None,
-#     ):
-#         super().__init__(
-#             path,
-#             split,
-#             normalize,
-#             augmentation,
-#             permutation,
-#             statistics_path,
-#             translation_scale,
-#             rotation_degree,
-#             noise_scale,
-#             drop_rate=drop_rate,
-#             resize_scale=resize_scale,
-#             class_mapping=class_mapping,
-#             pos_scale=pos_scale,
-#         )
-
-#     def __getitem__(self, item):
-#         path = self.dataset["path"][item]
-#         state_dict = torch.load(path, map_location=lambda storage, loc: storage, weights_only=False)
-#         label = int(self.dataset["label"][item])
-#         layer_names = list(state_dict.keys())
-#         # Detach tensors to avoid requires_grad issues during collation
-#         layer_params = [v.detach() for v in state_dict.values()]
-#         return layer_names, layer_params, label, path
 
 
 class INRImageDataset(INRDataset):

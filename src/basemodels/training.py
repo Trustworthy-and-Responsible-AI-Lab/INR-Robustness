@@ -254,7 +254,11 @@ def train_scalegmn(dataset_name: str, base_path: str, **kwargs) -> str:
     if inr_config is not None:
         # layer_layout is [input_dim, hidden_widths..., output_dim]
         # For SIREN: [2, width, width, ..., 1] with depth hidden layers
-        layer_layout = [2] + [inr_config.width] * (inr_config.depth + 1) + [1 if dataset_name != 'cifar' else 3]
+        if dataset_name == "shapenet":
+            layer_layout = [3] + [inr_config.width] * (inr_config.depth + 1) + [1]
+        else:
+            layer_layout = [2] + [inr_config.width] * (inr_config.depth + 1) + [1 if dataset_name != 'cifar' else 3]
+
         conf['data']['layer_layout'] = layer_layout
 
     conf['extra_aug'] = inr_config.extra_aug
@@ -363,70 +367,86 @@ def train_mwt(dataset_name: str, base_path: str,
 
 
 def _ensure_dws_splits_json(siren_path: str, dataset_name: str, inr_config: any):
-    """
-    Ensure splits.json exists for DWS training. Generate if not present.
-
-    Args:
-        siren_path: Path to SIREN/FFN weights directory
-        dataset_name: 'mnist', 'fashion', or 'cifar'
-        prefix: INR prefix ('randinit_smaller' for SIREN, 'ffn' for FFN)
-    """
     import json
     import re
     name = inr_config.prefix + "_aug" * inr_config.extra_aug
     splits_file = os.path.join(siren_path, f"{name}_splits.json")
 
     if os.path.exists(splits_file):
-        return  # Already exists
+        return
 
     print(f"Generating {name}_splits.json for {siren_path}...")
 
-    # Find all SIREN/FFN weight files
-    idx_pattern = r"net(\d+)\.pth"
-    label_pattern = r"/(\d)s/"
-    idx_to_path, idx_to_label = {}, {}
+    if dataset_name == "shapenet":
+        # ShapeNet h5 format: h5_root/{split}/*.h5
+        h5_root = os.path.join(siren_path, inr_config.prefix)
+        data_split = {"train": {"path": [], "label": []}, 
+                      "val": {"path": [], "label": []}, 
+                      "test": {"path": [], "label": []}}
+        
+        for split in ["train", "val", "test"]:
+            split_dir = os.path.join(h5_root, split)
+            h5_files = sorted(glob.glob(os.path.join(split_dir, "*.h5")),
+                            key=lambda x: int(os.path.basename(x).split('.')[0]))
+            for h5_path in h5_files:
+                with h5py.File(h5_path, "r") as f:
+                    label = int(f["class_id"][()])
+                data_split[split]["path"].append(h5_path)
+                data_split[split]["label"].append(label)
+        
+        # No extra_aug for shapenet (already augmented in h5)
 
-    for sp in glob.glob(f"{siren_path}/{inr_config.prefix}/[0-9]s/*.pth"):
-        idx = int(re.search(idx_pattern, sp).group(1))
-        idx_to_path[idx] = sp
-        label = int(re.search(label_pattern, sp).group(1))
-        idx_to_label[idx] = label
+    else:
+        # Original MNIST/CIFAR/Fashion format: {prefix}/{label}s/net{idx}.pth
+        idx_pattern = r"net(\d+)\.pth"
+        label_pattern = r"/(\d)s/"
+        idx_to_path, idx_to_label = {}, {}
 
-    val_point = 45000 if dataset_name == "cifar" else 55000
-    test_point = 50000 if dataset_name == "cifar" else 60000
+        for sp in glob.glob(f"{siren_path}/{inr_config.prefix}/[0-9]s/*.pth"):
+            idx = int(re.search(idx_pattern, sp).group(1))
+            idx_to_path[idx] = sp
+            label = int(re.search(label_pattern, sp).group(1))
+            idx_to_label[idx] = label
 
-    idx = {
-        "train": list(range(val_point)),
-        "val": list(range(val_point, test_point)),
-        "test": list(range(test_point, len(idx_to_path))),
-    }
+        val_point = 45000 if dataset_name == "cifar" else 55000
+        test_point = 50000 if dataset_name == "cifar" else 60000
 
-    data_split={"train": {"path": [], "label": []}, "val": {"path": [], "label": []}, "test": {"path": [], "label": []}}
-    data_split['train']['path'] = [idx_to_path[i] for i in idx['train']]
-    data_split['val']['path'] = [idx_to_path[i] for i in idx['val']]
-    data_split['test']['path'] = [idx_to_path[i] for i in idx['test']]
+        idx = {
+            "train": list(range(val_point)),
+            "val": list(range(val_point, test_point)),
+            "test": list(range(test_point, len(idx_to_path))),
+        }
 
-    data_split['train']['label'] = [idx_to_label[i] for i in idx['train']]
-    data_split['val']['label'] = [idx_to_label[i] for i in idx['val']]
-    data_split['test']['label'] = [idx_to_label[i] for i in idx['test']]
+        data_split = {"train": {"path": [], "label": []}, 
+                      "val": {"path": [], "label": []}, 
+                      "test": {"path": [], "label": []}}
+        for split in ["train", "val", "test"]:
+            data_split[split]['path'] = [idx_to_path[i] for i in idx[split]]
+            data_split[split]['label'] = [idx_to_label[i] for i in idx[split]]
 
-    if inr_config.extra_aug: 
-        n_extra_aug = 20 if dataset_name == "cifar" else 10 
-        for i in range(1, n_extra_aug):
-            extra_idx_to_path, extra_idx_to_label = {}, {}
-            for sp in glob.glob(f"{siren_path}/{inr_config.prefix}_{i}/[0-9]s/*.pth"):
-                idx = int(re.search(idx_pattern, sp).group(1))
-                extra_idx_to_path[idx] = sp
-                label = int(re.search(label_pattern, sp).group(1))
-                extra_idx_to_label[idx] = label
-                
-            data_split['train']['path'].extend([extra_idx_to_path[i] for i in idx['train']])
-            data_split['train']['label'].extend([extra_idx_to_label[i] for i in idx['train']])
+        if inr_config.extra_aug:
+            n_extra_aug = 20 if dataset_name == "cifar" else 10
+            for i in range(1, n_extra_aug):
+                extra_idx_to_path, extra_idx_to_label = {}, {}
+                for sp in glob.glob(f"{siren_path}/{inr_config.prefix}_{i}/[0-9]s/*.pth"):
+                    idx = int(re.search(idx_pattern, sp).group(1))
+                    extra_idx_to_path[idx] = sp
+                    label = int(re.search(label_pattern, sp).group(1))
+                    extra_idx_to_label[idx] = label
+                data_split['train']['path'].extend([extra_idx_to_path[i] for i in idx['train']])
+                data_split['train']['label'].extend([extra_idx_to_label[i] for i in idx['train']])
 
-    # Save splits.json
     with open(splits_file, "w") as f:
         json.dump(data_split, f, indent=2)
 
+    if dataset_name == "shapenet":
+        param_shapes_path = os.path.join(siren_path, "param_shapes.pth")
+        if not os.path.exists(param_shapes_path):
+            from basemodels.utils.nfn.siren_utils import Siren
+            model = Siren(in_features=3, out_features=1, hidden_features=128,
+                        hidden_layers=1, outermost_linear=True)
+            torch.save([(k, v.shape) for k, v in model.state_dict().items()], param_shapes_path)
+            
     print(f"Generated {name}_splits.json with {len(data_split['train']['path'])} train, "
           f"{len(data_split['val']['path'])} val, {len(data_split['test']['path'])} test samples")
 

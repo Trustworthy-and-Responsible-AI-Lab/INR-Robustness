@@ -159,7 +159,7 @@ def network_spec_from_wsfeat(wsfeat: WeightSpaceFeatures, set_all_dims=False) ->
     return NetworkSpec(weight_specs, bias_specs)
 
 
-def params_to_func_params(params: WeightSpaceFeatures, encoder_B=None):
+def params_to_func_params(params: WeightSpaceFeatures):
     """Convert our WeightSpaceFeatures object to a tuple of parameters for the functional model.
 
     Args:
@@ -168,10 +168,6 @@ def params_to_func_params(params: WeightSpaceFeatures, encoder_B=None):
                    since FFN's make_functional expects [B, w0, b0, w1, b1, ...]
     """
     out_params = []
-
-    # For FFN, encoder.B comes first
-    if encoder_B is not None:
-        out_params.append(encoder_B)
 
     for weight, bias in params:
         if weight.shape[1] == 1:

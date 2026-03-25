@@ -123,7 +123,7 @@ class ZooDataset(Dataset):
     
 def get_SirenDataset(siren_path, siren_prefix="init_pool", split="all", split_points=None, **kwargs):
     if "shapenet" in str(siren_path):
-        return ShapeNetSirenDataset(siren_path=siren_path, split=split)
+        return ShapeNetSirenDataset(siren_path=siren_path, siren_prefix=siren_prefix, split=split)
     return SirenDataset(siren_path=siren_path, siren_prefix=siren_prefix, split=split, split_points=split_points, **kwargs)
 
 # class ShapeNetSirenDataset(Dataset):
@@ -157,11 +157,11 @@ def get_SirenDataset(siren_path, siren_prefix="init_pool", split="all", split_po
 #         return (weights, biases), (self.init_weights, self.init_biases), label
     
 class ShapeNetSirenDataset(Dataset):
-    def __init__(self, siren_path, split='train'):
-        self.inrs_root = Path(siren_path) / split
+    def __init__(self, siren_path, siren_prefix="init_pool", split='train'):
+        self.inrs_root = Path(siren_path) / siren_prefix / split
         self.h5_paths = sorted(self.inrs_root.glob("*.h5"), key=lambda x: int(x.stem))
 
-        init_path = Path(siren_path) / "inits" / "in3_out1_h128_l1.pt"
+        init_path = Path(siren_path) / siren_prefix / "inits" / "in3_out1_h128_l1.pt"
         self.shared_init = init_path.exists()
         # self.num_query_points = num_query_points
 
@@ -174,7 +174,7 @@ class ShapeNetSirenDataset(Dataset):
             # Get param_shapes from model definition
             from basemodels.inr2vec.pcd_retrieval_and_classification.siren_utils import SIREN
             # from pycarus.learning.models.siren import SIREN
-            model = SIREN(input_dim=3, hidden_dim=128, num_hidden_layers=1, out_dim=1)
+            model = SIREN(input_dim=3, hidden_dim=128, num_hidden_layers=2, out_dim=1)
             sd = model.state_dict()
             self.param_shapes = [(k, v.shape) for k, v in sd.items()]
 
@@ -280,12 +280,12 @@ def _split_indices(n, split, split_points):
 
 def get_SirenAdnOriginalDataset(siren_path, siren_prefix="init_pool", data_path=None, split="all", split_points=None, **kwargs):
     if "shapenet" in str(siren_path):
-        return ShapeNetSirenAndOriginalDataset(siren_path=siren_path, split=split)
+        return ShapeNetSirenAndOriginalDataset(siren_path=siren_path, siren_prefix=siren_prefix, split=split)
     return SirenAndOriginalDataset(siren_path=siren_path, siren_prefix=siren_prefix, data_path=data_path, split=split, split_points=split_points, **kwargs)
 
 class ShapeNetSirenAndOriginalDataset(ShapeNetSirenDataset):
-    def __init__(self, siren_path, split="train"):
-        super().__init__(siren_path=siren_path, split=split)
+    def __init__(self, siren_path, siren_prefix="init_pool", split="train"):
+        super().__init__(siren_path=siren_path, siren_prefix=siren_prefix, split=split)
 
     def __getitem__(self, idx):
         params, init_params, label = super().__getitem__(idx)

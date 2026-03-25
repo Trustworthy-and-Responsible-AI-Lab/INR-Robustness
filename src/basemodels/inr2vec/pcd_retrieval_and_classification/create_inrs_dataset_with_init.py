@@ -1,13 +1,17 @@
 """
-INR Dataset Creator with Diff Init Support
+INR Dataset Creator with Diff Init Support (DDP version)
 Based on inr2vec's pcd_retrieval_and_classification/create_inrs_dataset.py
 Modified to support:
   - Random (different) initialization per INR
   - Saving init params alongside trained params
   - Configurable via YAML without hesiod dependency
+  - Multi-GPU via DDP (data-parallel dataset creation)
 """
 
+import os
 import sys
+sys.path.append("..")
+
 import yaml
 import argparse
 from math import ceil
@@ -20,19 +24,27 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.distributed as dist
 from torch.optim import Adam
 from torch.utils.data import DataLoader, Dataset
+from torch.utils.data.distributed import DistributedSampler
 
 # pycarus imports
 from pcd import compute_udf_from_pcd, farthest_point_sampling, random_point_sampling, shuffle_pcd
 from transform_pcd import JitterPcd, NormalizePcdIntoUnitSphere, RandomScalePcd
-# from pycarus.learning.models.siren import SIREN
-from basemodels.utils.nfn.siren_utils import SIREN
-# from pycarus.utils import progress_bar
+from basemodels.utils.nfn.siren_utils import Siren
+from basemodels.inr2vec.utils import get_mlps_batched_params, mlp_batched_forward, progress_bar
 
-# Assumes utils.py is in parent directory
-sys.path.append("..")
-from utils import get_mlps_batched_params, mlp_batched_forward
+
+def setup_ddp():
+    dist.init_process_group(backend="nccl")
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.cuda.set_device(local_rank)
+    return local_rank, dist.get_rank(), dist.get_world_size()
+
+
+def cleanup_ddp():
+    dist.destroy_process_group()
 
 
 class H5PcdDataset(Dataset):
@@ -49,15 +61,21 @@ class H5PcdDataset(Dataset):
         with h5py.File(self.h5_paths[idx], "r") as f:
             pcd = torch.from_numpy(np.array(f["pcd"])).float()
             class_id = torch.tensor(int(f["class_id"][()]), dtype=torch.long)
+        # Also return original index for deterministic file naming
+        original_idx = int(self.h5_paths[idx].stem)
         for t in self.transforms:
             pcd = t(pcd)
-        return pcd, class_id
+        return pcd, class_id, original_idx
 
 
 class InrsDatasetCreator:
-    def __init__(self, cfg) -> None:
+    def __init__(self, cfg, rank, world_size, local_rank) -> None:
         self.cfg = cfg
-        self.pcd_root = Path(cfg["pcd_root"])  # path to existing h5 dataset
+        self.rank = rank
+        self.world_size = world_size
+        self.local_rank = local_rank
+
+        self.pcd_root = Path(cfg["pcd_root"])
         self.splits = cfg["splits"]
         self.num_points_pcd = cfg["num_points_pcd"]
 
@@ -78,19 +96,20 @@ class InrsDatasetCreator:
         self.hdim = cfg["mlp"]["hidden_dim"]
         self.num_hidden_layers = cfg["mlp"]["num_hidden_layers"]
 
-        # Init mode: "shared" or "diff"
         self.init_mode = cfg.get("init_mode", "shared")
         if self.init_mode == "shared":
             self.mlp_init_path = Path(cfg["mlp"]["init_path"])
-        
+
         self.num_steps = cfg["num_steps"]
         self.lr = float(cfg["lr"])
 
         self.out_root = Path(cfg["out_root"])
-        self.out_root.mkdir(parents=True, exist_ok=True)
+        if self.rank == 0:
+            self.out_root.mkdir(parents=True, exist_ok=True)
+        dist.barrier()
 
     def build_mlp(self) -> nn.Module:
-        mlp = SIREN(
+        mlp = Siren(
             in_features=3,
             out_features=1,
             hidden_features=self.hdim,
@@ -100,16 +119,14 @@ class InrsDatasetCreator:
             hidden_omega_0=30,
             is_first=self.cfg.get("is_first", True),
         )
-        
+
         if self.cfg.get("bias_zero_init", False):
             for name, param in mlp.named_parameters():
                 if 'bias' in name:
                     nn.init.zeros_(param)
 
-
         if self.init_mode == "shared":
-            mlp.load_state_dict(torch.load(self.mlp_init_path))
-        # else: use default SIREN random init (diff init)
+            mlp.load_state_dict(torch.load(self.mlp_init_path, map_location="cpu"))
 
         return mlp
 
@@ -118,11 +135,11 @@ class InrsDatasetCreator:
 
     def create_dataset(self) -> None:
         for split in self.splits:
-            global_idx = 0
-
             augs = [False]
             if "train" in split:
                 augs += [True] * self.num_augmentations
+
+            global_offset = 0
 
             for aug_idx, aug in enumerate(augs):
                 if aug:
@@ -136,17 +153,25 @@ class InrsDatasetCreator:
 
                 dset = self.get_dataset(split, transforms)
 
+                sampler = DistributedSampler(
+                    dset,
+                    num_replicas=self.world_size,
+                    rank=self.rank,
+                    shuffle=False,
+                )
+
                 loader = DataLoader(
                     dset,
                     batch_size=self.num_parallel_mlps,
                     shuffle=False,
                     num_workers=8,
+                    sampler=sampler,
+                    drop_last=False,
                 )
 
-                desc = f"Fitting {split} set ({aug_idx + 1}/{len(augs)})"
-                # for batch in progress_bar(loader, desc, 80):
-                for i, batch in enumerate(loader):
-                    pcds, class_ids = batch
+                desc = f"[Rank {self.rank}] Fitting {split} set ({aug_idx + 1}/{len(augs)})"
+                for batch in progress_bar(loader, desc, 80):
+                    pcds, class_ids, original_indices = batch
 
                     bs = pcds.shape[0]
                     pcds = pcds.cuda()
@@ -177,13 +202,12 @@ class InrsDatasetCreator:
                     mlps = [self.build_mlp().cuda() for _ in range(bs)]
                     batched_params = get_mlps_batched_params(mlps)
 
-                    # Save init params before training
                     init_batched_params = [p.clone().detach() for p in batched_params]
 
                     optimizer = Adam(batched_params, lr=self.lr)
 
                     # for _ in progress_bar(range(self.num_steps)):
-                    for i in range(self.num_steps):
+                    for step in range(self.num_steps):
                         selected_c_and_l = random_point_sampling(
                             coords_and_labels,
                             self.num_points_fitting,
@@ -198,21 +222,23 @@ class InrsDatasetCreator:
                         optimizer.zero_grad()
                         loss.backward()
                         optimizer.step()
-                        print(f"{i}: {loss.item()}")
+
+                        if self.rank == 0 and step % 100 == 0 and step > 0:
+                            print(f"  Step {step}: loss={loss.item():.4f}")
 
                     for idx in range(bs):
                         pcd = pcds[idx]
                         class_id = class_ids[idx]
+                        # Use original index + augmentation offset for deterministic naming
+                        file_idx = global_offset + original_indices[idx].item()
 
-                        # Trained params
                         flattened_params = [p[idx].view(-1) for p in batched_params]
                         flattened_params = torch.cat(flattened_params, dim=0)
 
-                        # Init params
                         flattened_init = [p[idx].view(-1) for p in init_batched_params]
                         flattened_init = torch.cat(flattened_init, dim=0)
 
-                        h5_path = self.out_root / split / f"{global_idx}.h5"
+                        h5_path = self.out_root / split / f"{file_idx}.h5"
                         h5_path.parent.mkdir(parents=True, exist_ok=True)
 
                         with h5py.File(h5_path, "w") as f:
@@ -221,21 +247,32 @@ class InrsDatasetCreator:
                             f.create_dataset("init_params", data=flattened_init.detach().cpu().numpy())
                             f.create_dataset("class_id", data=class_id.detach().cpu().numpy())
 
-                        global_idx += 1
+                    # if self.rank == 0 :
+                    #     print(f"{desc} batch {batch_idx}/{len(loader)}")
 
-            print(f"Finished {split}: {global_idx} samples saved to {self.out_root / split}")
+                global_offset += len(dset)
+                dist.barrier()
+
+            if self.rank == 0:
+                # Count total files saved
+                total = len(list((self.out_root / split).glob("*.h5")))
+                print(f"Finished {split}: {total} samples saved to {self.out_root / split}")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("config", nargs="?", default="cfg/inrs_dataset_diffinit.yaml")
+    parser.add_argument("config", nargs="?", default="cfg/inrs_dataset_with_init.yaml")
     args = parser.parse_args()
+
+    local_rank, rank, world_size = setup_ddp()
 
     with open(args.config) as f:
         cfg = yaml.safe_load(f)
 
-    creator = InrsDatasetCreator(cfg)
+    creator = InrsDatasetCreator(cfg, rank, world_size, local_rank)
     creator.create_dataset()
+
+    cleanup_ddp()
 
 
 if __name__ == "__main__":
