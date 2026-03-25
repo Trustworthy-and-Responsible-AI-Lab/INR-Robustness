@@ -4,7 +4,7 @@
 data_name: cifar
 batch_size: 32
 warmup_steps: 10000
-max_steps: 200000
+max_steps: 500000
 seed: 42
 compile: true
 extra_aug: False

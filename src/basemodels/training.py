@@ -48,6 +48,7 @@ def train_nfn(dataset_name: str, base_path: str, **kwargs) -> str:
     # Extract INR config from kwargs
     inr_config = kwargs.get('inr_config', None)
     path_config = kwargs.get('path_config', None)
+    wandb_manager = kwargs.get('wandb_manager', None)
 
     # Determine save directory (INR-config-aware)
     save_dir = path_config.get_basemodel_dir(model=kwargs.get("victim_model", "nfn"), dataset=dataset_name, inr_config=inr_config)
@@ -92,7 +93,7 @@ def train_nfn(dataset_name: str, base_path: str, **kwargs) -> str:
     cfg.hidden_omega_0 = inr_config.scale
 
     # Create wandb manager
-    wandb_manager = WandbManager(enabled=kwargs.get('use_wandb', False))
+    # wandb_manager = WandbManager(enabled=kwargs.get('use_wandb', False))
 
     # Run training
     train_nfn_main(cfg, wandb_manager)

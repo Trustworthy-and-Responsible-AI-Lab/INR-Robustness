@@ -161,14 +161,14 @@ class Inr2vecTrainer:
             print(f"Epoch {self.epoch}/{self.num_epochs} - Loss: {loss.item():.4f}")
 
             if epoch % 10 == 0 or epoch == self.num_epochs - 1:
-                self.val("train")
+                # self.val("train")
                 self.val("val")
 
             if epoch % 50 == 0:
                 self.save_ckpt(all=True)
             self.save_ckpt()
 
-    @torch.no_grad()
+    # @torch.no_grad()
     def val(self, split):
         loader = self.train_loader if split == "train" else self.val_loader
         self.encoder.eval()
@@ -176,18 +176,21 @@ class Inr2vecTrainer:
 
         cdts, fscores = [], []
         idx = 0
-        for batch in loader:
+        from tqdm import tqdm 
+        for batch in tqdm(loader):
             pcds, matrices = batch
             pcds = pcds.cuda()
             matrices = matrices.cuda()
             bs = pcds.shape[0]
-
-            embeddings = self.encoder(matrices)
+            
+            with torch.no_grad():
+                embeddings = self.encoder(matrices)
 
             for j in range(bs):
                 emb = embeddings[j].unsqueeze(0)
 
                 def udfs_func(coords, indices):
+                    coords = coords.cuda()
                     pred = torch.sigmoid(self.decoder(emb, coords))
                     pred = 1 - pred
                     pred *= 0.1

@@ -187,15 +187,14 @@ def sample_pcds_from_udfs(
 
     pcds = [torch.empty((0, 3)).cuda() for _ in range(batch_size)]
     remaining = list(range(batch_size))
-
     while remaining:
-        batch_indices = torch.tensor(remaining)
+        batch_indices = torch.tensor(remaining).cuda()
         batch_indices = repeat(batch_indices, "n -> n r", r=num_samples_forward)
-
+        
         samples = torch.rand(len(remaining), num_samples_forward, 3).cuda()
         samples *= coords_range[1] - coords_range[0]
         samples += coords_range[0]
-
+        
         for refinement_step in range(num_steps_refinement):
             samples = samples.reshape(len(remaining), -1, 3)
             batch_indices = batch_indices.reshape(len(remaining), -1)

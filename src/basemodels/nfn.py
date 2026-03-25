@@ -142,6 +142,9 @@ def main(cfg: Union[Dict, DictConfig],
     # inr_type = dset_cfg.get('inr_type', 'siren')
 
     trainset = get_SirenDataset(**dset_cfg, split="train", )
+    # from torch.utils.data import Subset
+    # trainset = Subset(trainset, range(100))
+
     valset = get_SirenDataset(**dset_cfg, split="val", )
 
     extra_aug = _get_cfg_value(cfg, 'extra_aug', True)
@@ -256,7 +259,6 @@ def main(cfg: Union[Dict, DictConfig],
     warmup_steps = _get_cfg_value(cfg, 'warmup_steps', 0) // accum_steps
     if warmup_steps > 0:
         sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda i: min(1., i / warmup_steps))
-
     start_step, best_val_acc = 0, 0
 
     if os.path.exists(ckpt_path):
@@ -264,10 +266,10 @@ def main(cfg: Union[Dict, DictConfig],
         opt.load_state_dict(prev_ckpt["opt"])
         start_step = prev_ckpt["step"]
         best_val_acc = prev_ckpt["best_val_acc"]
-        if sched is not None:
+        if sched is not None:   
+            print("sched loaded")
             sched.load_state_dict(prev_ckpt["sched"])
 
-    print(f"Starting training")
     from datetime import datetime
 
     start_time = datetime.now()
@@ -276,18 +278,24 @@ def main(cfg: Union[Dict, DictConfig],
     # outer_pbar = trange(start_step, max_steps, position=0)
     timer = SimpleTimer(max_steps)
 
+    print(f"Starting training: {start_step} to {max_steps}")
     val_acc = 0.0
     opt.zero_grad()
-    for step in range(max_steps):
-        if step % 1000 == 0 or step == max_steps - 1:
+    for step in range(start_step, max_steps):
+        log_metric = {}
+        if step % 100 == 0 or step == max_steps - 1:
             val_acc, val_loss = evaluate(nfnet, valloader)
             val_sample = next(iter(valloader))
             if not is_3d:
                 imgs = builder.build_img_from_wts_and_bs(val_sample[0])
                 imgs = (imgs + 1) / 2
-                if wandb_manager.is_active:
-                    wandb_manager.log({"val/imgs": [wandb.Image(img) for img in imgs.detach().cpu().numpy()]})
-            wandb_manager.log({"val/acc": val_acc, "val/loss": val_loss}, step=step)
+                # if wandb_manager.is_active:
+                #     wandb_manager.log({"val/imgs": [wandb.Image(img) for img in imgs.detach().cpu().numpy()]})
+                log_metric["val/imgs"] = [wandb.Image(img) for img in imgs.detach().cpu().numpy()]
+            log_metric["val/acc"] = val_acc
+            log_metric["val/loss"] = val_loss
+            # wandb_manager.log({"val/acc": val_acc, "val/loss": val_loss}, step=step)
+            # print(f"iteration: {step}, val_acc={val_acc:.3f}", end="\r", flush=True)
             if val_acc > best_val_acc:
                 best_val_acc = val_acc
                 torch.save(nfnet.state_dict(), os.path.join(cfg.siren_clf_dir, "best.pt"))
@@ -314,13 +322,15 @@ def main(cfg: Union[Dict, DictConfig],
             if sched is not None:
                 sched.step()
 
+        # if step % 10 == 0:
+        train_acc = (torch.argmax(pred.detach(), -1).cpu().numpy() == label.numpy()).mean().item()
+        log_metric['train/loss'] = loss.item()
+        log_metric["train/acc"] = train_acc
+        if sched is not None:
+            log_metric["train/lr"] = sched.get_last_lr()[0]
+        wandb_manager.log(log_metric, step=step)
         if step % 1000 == 0:
-            metrics = {"train/loss": loss.item()}
-            metrics["train/acc"] = (torch.argmax(pred.detach(), -1).cpu().numpy() == label.numpy()).mean().item()
-            if sched is not None:
-                metrics["train/lr"] = sched.get_last_lr()[0]
-            wandb_manager.log(metrics, step=step)
-            print(f"train_loss={loss.item():.3f},val_acc={val_acc:.3f},eta={timer.get_eta(step)}", end="\r", flush=True)
+            print(f"iteration: {step}, train_loss={loss.item():.3f}, train_acc={train_acc:.3f}, val_acc={val_acc:.3f}, eta={timer.get_eta(step)}, lr={sched.get_last_lr()[0]}", end="\r", flush=True)
     # outer_pbar.close()
 
     # Load best and evaluate on test

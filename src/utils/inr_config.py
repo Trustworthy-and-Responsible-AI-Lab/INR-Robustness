@@ -24,7 +24,7 @@ class INRConfig:
         """Validate configuration parameters."""
         if self.depth not in [0, 1, 3, 4]:
             raise ValueError(f"depth must be 0, 1, or 3, got {self.depth}")
-        if self.width not in [16, 32, 64, 512]:
+        if self.width not in [16, 32, 64, 128, 512]:
             raise ValueError(f"width must be 16, 32, or 64, got {self.width}")
         if self.scale not in [10, 30, 60]:
             raise ValueError(f"scale must be 10, 30, or 60, got {self.scale}")

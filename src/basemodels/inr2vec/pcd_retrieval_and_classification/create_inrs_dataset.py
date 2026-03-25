@@ -1,7 +1,15 @@
+"""
+INR Dataset Creator with Diff Init Support
+Based on inr2vec's pcd_retrieval_and_classification/create_inrs_dataset.py
+Modified to support:
+  - Random (different) initialization per INR
+  - Saving init params alongside trained params
+  - Configurable via YAML without hesiod dependency
+"""
+
 import sys
-
-sys.path.append("..")
-
+import yaml
+import argparse
 from math import ceil
 from pathlib import Path
 from typing import Callable, List
@@ -9,47 +17,54 @@ from typing import Callable, List
 import h5py
 import torch
 import torch.nn.functional as F
-from hesiod import hcfg, hmain
-from pycarus.datasets.modelnet40 import ModelNet40
+from torch.optim import Adam
+from torch.utils.data import DataLoader, Dataset
+
+# pycarus imports
 from pycarus.datasets.ply import PlyDataset
 from pycarus.geometry.pcd import compute_udf_from_pcd, farthest_point_sampling
 from pycarus.geometry.pcd import random_point_sampling, shuffle_pcd
 from pycarus.learning.models.siren import SIREN
 from pycarus.transforms.pcd import JitterPcd, NormalizePcdIntoUnitSphere, RandomScalePcd
 from pycarus.utils import progress_bar
-from torch.optim import Adam
-from torch.utils.data import DataLoader, Dataset
 
+# Assumes utils.py is in parent directory
+sys.path.append("..")
 from utils import get_mlps_batched_params, mlp_batched_forward
 
 
 class InrsDatasetCreator:
-    def __init__(self) -> None:
-        self.dset_name = hcfg("dset_name", str)
-        self.pcd_root = Path(hcfg("pcd_root", str))
-        self.splits = hcfg("splits", List[str])
-        self.num_points_pcd = hcfg("num_points_pcd", int)
+    def __init__(self, cfg) -> None:
+        self.cfg = cfg
+        self.dset_name = cfg["dset_name"]
+        self.pcd_root = Path(cfg["pcd_root"])
+        self.splits = cfg["splits"]
+        self.num_points_pcd = cfg["num_points_pcd"]
 
-        self.num_queries_on_surface = hcfg("num_queries_on_surface", int)
-        self.stds = hcfg("stds", List[float])
-        self.num_points_per_std = hcfg("num_points_per_std", List[int])
+        self.num_queries_on_surface = cfg["num_queries_on_surface"]
+        self.stds = cfg["stds"]
+        self.num_points_per_std = cfg["num_points_per_std"]
 
-        self.num_required_train_shapes = hcfg("num_required_train_shapes", int)
+        self.num_required_train_shapes = cfg["num_required_train_shapes"]
         dset = self.get_dataset("train")
-        num_train_shapes = len(dset)  # type: ignore
+        num_train_shapes = len(dset)
         self.num_augmentations = ceil(self.num_required_train_shapes / num_train_shapes) - 1
 
-        self.num_points_fitting = hcfg("num_points_fitting", int)
-        self.num_parallel_mlps = hcfg("num_parallel_mlps", int)
-        self.hdim = hcfg("mlp.hidden_dim", int)
-        self.num_hidden_layers = hcfg("mlp.num_hidden_layers", int)
-        self.mlp_init_path = Path(hcfg("mlp.init_path", str))
+        self.num_points_fitting = cfg["num_points_fitting"]
+        self.num_parallel_mlps = cfg["num_parallel_mlps"]
+        self.hdim = cfg["mlp"]["hidden_dim"]
+        self.num_hidden_layers = cfg["mlp"]["num_hidden_layers"]
 
-        self.num_steps = hcfg("num_steps", int)
-        self.lr = hcfg("lr", float)
+        # Init mode: "shared" or "diff"
+        self.init_mode = cfg.get("init_mode", "shared")
+        if self.init_mode == "shared":
+            self.mlp_init_path = Path(cfg["mlp"]["init_path"])
+        
+        self.num_steps = cfg["num_steps"]
+        self.lr = float(cfg["lr"])
 
-        self.out_root = Path(hcfg("out_root", str))
-        self.out_root.mkdir(parents=True)
+        self.out_root = Path(cfg["out_root"])
+        self.out_root.mkdir(parents=True, exist_ok=True)
 
     def build_mlp(self) -> SIREN:
         mlp = SIREN(
@@ -59,17 +74,17 @@ class InrsDatasetCreator:
             out_dim=1,
         )
 
-        mlp.load_state_dict(torch.load(self.mlp_init_path))
+        if self.init_mode == "shared":
+            mlp.load_state_dict(torch.load(self.mlp_init_path))
+        # else: use default SIREN random init (diff init)
 
         return mlp
 
     def get_dataset(self, split: str, transforms: List[Callable] = []) -> Dataset:
-        if self.dset_name == "modelnet40":
-            dset = ModelNet40(self.pcd_root, split, transforms)
-        elif self.dset_name in ["shapenet10", "scannet10"]:
+        if self.dset_name in ["shapenet10", "scannet10"]:
             dset = PlyDataset(self.pcd_root, split, transforms)
         else:
-            raise ValueError("Unknown dataset.")
+            raise ValueError(f"Unknown dataset: {self.dset_name}")
         return dset
 
     def create_dataset(self) -> None:
@@ -132,6 +147,9 @@ class InrsDatasetCreator:
                     mlps = [self.build_mlp().cuda() for _ in range(bs)]
                     batched_params = get_mlps_batched_params(mlps)
 
+                    # Save init params before training
+                    init_batched_params = [p.clone().detach() for p in batched_params]
+
                     optimizer = Adam(batched_params, lr=self.lr)
 
                     for _ in progress_bar(range(self.num_steps)):
@@ -154,8 +172,13 @@ class InrsDatasetCreator:
                         pcd = pcds[idx]
                         class_id = class_ids[idx]
 
+                        # Trained params
                         flattened_params = [p[idx].view(-1) for p in batched_params]
                         flattened_params = torch.cat(flattened_params, dim=0)
+
+                        # Init params
+                        flattened_init = [p[idx].view(-1) for p in init_batched_params]
+                        flattened_init = torch.cat(flattened_init, dim=0)
 
                         h5_path = self.out_root / split / f"{global_idx}.h5"
                         h5_path.parent.mkdir(parents=True, exist_ok=True)
@@ -163,15 +186,24 @@ class InrsDatasetCreator:
                         with h5py.File(h5_path, "w") as f:
                             f.create_dataset("pcd", data=pcd.detach().cpu().numpy())
                             f.create_dataset("params", data=flattened_params.detach().cpu().numpy())
+                            f.create_dataset("init_params", data=flattened_init.detach().cpu().numpy())
                             f.create_dataset("class_id", data=class_id.detach().cpu().numpy())
 
                         global_idx += 1
 
+            print(f"Finished {split}: {global_idx} samples saved to {self.out_root / split}")
 
-@hmain(base_cfg_dir="cfg/bases", template_cfg_file="cfg/inrs_dataset.yaml", create_out_dir=False)
-def main() -> None:
-    dset_creator = InrsDatasetCreator()
-    dset_creator.create_dataset()
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("config", nargs="?", default="cfg/inrs_dataset_diffinit.yaml")
+    args = parser.parse_args()
+
+    with open(args.config) as f:
+        cfg = yaml.safe_load(f)
+
+    creator = InrsDatasetCreator(cfg)
+    creator.create_dataset()
 
 
 if __name__ == "__main__":

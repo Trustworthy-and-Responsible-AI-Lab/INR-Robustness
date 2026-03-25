@@ -126,35 +126,80 @@ def get_SirenDataset(siren_path, siren_prefix="init_pool", split="all", split_po
         return ShapeNetSirenDataset(siren_path=siren_path, split=split)
     return SirenDataset(siren_path=siren_path, siren_prefix=siren_prefix, split=split, split_points=split_points, **kwargs)
 
+# class ShapeNetSirenDataset(Dataset):
+#     def __init__(self, 
+#                  siren_path, 
+#                  split='train', 
+#     ): 
+#         self.inrs_root = Path(siren_path) / split
+#         self.h5_paths = sorted(self.inrs_root.glob("*.h5"), key=lambda x: int(x.stem))
+
+#         # Init weights (shared across all samples)
+#         # init_path = Path(siren_path) / "inits" / "in3_out1_h512_l4.pt"
+#         init_path = Path(siren_path) / "inits" / "in3_out1_h128_l1.pt"
+#         init_sd = torch.load(init_path, map_location="cpu")
+#         self.init_weights, self.init_biases = state_dict_to_tensors(init_sd)
+
+#         # param_shapes from init state dict
+#         self.param_shapes = [(k, v.shape) for k, v in init_sd.items()]
+
+#     def __len__(self):
+#         return len(self.h5_paths)
+
+#     def __getitem__(self, idx):
+#         with h5py.File(self.h5_paths[idx], "r") as f:
+#             params_flat = torch.from_numpy(np.array(f["params"])).float()
+#             label = int(f["class_id"][()])
+
+#         params_dict = flat_to_params_dict(params_flat, self.param_shapes)
+#         weights, biases = state_dict_to_tensors(params_dict)
+
+#         return (weights, biases), (self.init_weights, self.init_biases), label
+    
 class ShapeNetSirenDataset(Dataset):
-    def __init__(self, 
-                 siren_path, 
-                 split='train', 
-    ): 
+    def __init__(self, siren_path, split='train'):
         self.inrs_root = Path(siren_path) / split
         self.h5_paths = sorted(self.inrs_root.glob("*.h5"), key=lambda x: int(x.stem))
 
-        # Init weights (shared across all samples)
-        init_path = Path(siren_path) / "inits" / "in3_out1_h512_l4.pt"
-        init_sd = torch.load(init_path, map_location="cpu")
-        self.init_weights, self.init_biases = state_dict_to_tensors(init_sd)
+        init_path = Path(siren_path) / "inits" / "in3_out1_h128_l1.pt"
+        self.shared_init = init_path.exists()
+        # self.num_query_points = num_query_points
 
-        # param_shapes from init state dict
-        self.param_shapes = [(k, v.shape) for k, v in init_sd.items()]
+
+        if self.shared_init:
+            init_sd = torch.load(init_path, map_location="cpu")
+            self.init_weights, self.init_biases = state_dict_to_tensors(init_sd)
+            self.param_shapes = [(k, v.shape) for k, v in init_sd.items()]
+        else:
+            # Get param_shapes from model definition
+            from basemodels.inr2vec.pcd_retrieval_and_classification.siren_utils import SIREN
+            # from pycarus.learning.models.siren import SIREN
+            model = SIREN(input_dim=3, hidden_dim=128, num_hidden_layers=1, out_dim=1)
+            sd = model.state_dict()
+            self.param_shapes = [(k, v.shape) for k, v in sd.items()]
 
     def __len__(self):
         return len(self.h5_paths)
-
+    
     def __getitem__(self, idx):
         with h5py.File(self.h5_paths[idx], "r") as f:
             params_flat = torch.from_numpy(np.array(f["params"])).float()
             label = int(f["class_id"][()])
 
+            if not self.shared_init:
+                init_flat = torch.from_numpy(np.array(f["init_params"])).float()
+
         params_dict = flat_to_params_dict(params_flat, self.param_shapes)
         weights, biases = state_dict_to_tensors(params_dict)
 
-        return (weights, biases), (self.init_weights, self.init_biases), label
-    
+        if self.shared_init:
+            init_weights, init_biases = self.init_weights, self.init_biases
+        else:
+            init_dict = flat_to_params_dict(init_flat, self.param_shapes)
+            init_weights, init_biases = state_dict_to_tensors(init_dict)
+
+        return (weights, biases), (init_weights, init_biases), label
+
 DEF_TFM = transforms.Compose([transforms.ToTensor(), transforms.Normalize(torch.Tensor([0.5]), torch.Tensor([0.5]))])
 class SirenDataset(Dataset):
     def __init__(

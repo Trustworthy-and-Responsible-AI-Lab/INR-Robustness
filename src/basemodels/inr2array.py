@@ -413,7 +413,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     bs = _get_cfg_value(cfg, 'bs', 512)
     # trainloader = DataLoader(trainset, batch_size=bs, shuffle=shuffle, num_workers=4, drop_last=True, sampler=train_sampler)
     trainloader = DataLoader(trainset, batch_size=bs, shuffle=True, num_workers=4, drop_last=True)
-    valloader = DataLoader(valset, batch_size=bs, shuffle=False, num_workers=4, drop_last=True)
+    valloader = DataLoader(valset, batch_size=bs, shuffle=False, num_workers=4)
     print(f"Dataset sizes: train={len(trainset)}, val={len(valset)}, batch_size={bs}.")
 
     sample_batch = next(iter(trainloader)) # params, init_params, img, siren_label
@@ -510,8 +510,10 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
 
     # Gradient accumulation: simulate larger batch size with smaller micro-batches
     # effective_batch_size = bs * gradient_accumulation_steps
-    gradient_accumulation_steps = _get_cfg_value(cfg, 'gradient_accumulation_steps', 1)
-    if gradient_accumulation_steps > 1:
+    is_3d = cfg.data_name == 'shapenet'
+    # gradient_accumulation_steps = _get_cfg_value(cfg, 'gradient_accumulation_steps', 1)
+    if is_3d:
+        gradient_accumulation_steps = 8
         print(f"Using gradient accumulation: {gradient_accumulation_steps} steps (effective batch size: {bs * gradient_accumulation_steps})")
 
     # outer_pbar = trange(start_step, total_steps, position=0, disable=False)
@@ -575,14 +577,15 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
             val_loss_scalar = float("nan")
             val_loss_tensor = evaluate(model_for_eval, valloader, orig_batch_siren, true_target, loss_type, device=device)
             val_loss_scalar = val_loss_tensor.item()
-            orig_siren, new_siren, true_img = sample_recon(model_for_eval, valloader, orig_batch_siren, device=device)
-            wandb_manager.log({"val/loss": val_loss_scalar}, step=step)
-            if wandb_manager.is_active:
-                wandb_manager.log({
-                    "val/orig_siren": [wandb.Image(Image.fromarray(x)) for x in orig_siren],
-                    "val/recon_siren": [wandb.Image(Image.fromarray(x)) for x in new_siren],
-                    "val/true_img": [wandb.Image(Image.fromarray(x)) for x in true_img],
-                }, step=step)
+            val_metrics = {"val/loss": val_loss_scalar}
+            # wandb_manager.log({"val/loss": val_loss_scalar}, step=step)
+            if not is_3d:
+                orig_siren, new_siren, true_img = sample_recon(model_for_eval, valloader, orig_batch_siren, device=device)
+                if wandb_manager.is_active:
+                    val_metrics["val/orig_siren"] = [wandb.Image(Image.fromarray(x)) for x in orig_siren]
+                    val_metrics["val/recon_siren"] = [wandb.Image(Image.fromarray(x)) for x in new_siren]
+                    val_metrics["val/true_img"] = [wandb.Image(Image.fromarray(x)) for x in true_img]
+            wandb_manager.log(val_metrics, step=step)
 
             # Early stopping check
             if val_loss_scalar < best_val_loss - early_stopping_min_delta:

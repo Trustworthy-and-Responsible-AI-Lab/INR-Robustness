@@ -129,7 +129,7 @@ class Siren(nn.Module):
         return output, coords
 
 
-IMG_shapes = {"mnist": (28, 28, 1), "cifar": (32, 32, 3), "fashion": (28, 28, 1)}
+IMG_shapes = {"mnist": (28, 28, 1), "cifar": (32, 32, 3), "fashion": (28, 28, 1), "shapenet": ()}
 
 
 class FourierEncoder(nn.Module):
@@ -297,8 +297,17 @@ SIREN_kwargs = {
         "out_features": 3,
         "outermost_linear": True,
     },
+    "shapenet": {
+        "first_omega_0": 30,
+        "hidden_features": 128,
+        "hidden_layers": 1,
+        "hidden_omega_0": 30.0,
+        "in_features": 3,
+        "out_features": 1,
+        "outermost_linear": True,
+    }
 }
-def get_batch_inr(dset_type, inr_type="siren", inr_config=None, device="cuda"):
+def get_batch_inr(dset_type, inr_config=None, device="cuda"):
     """Unified function to get batch INR renderer for either SIREN or FFN.
 
     Args:
@@ -311,10 +320,7 @@ def get_batch_inr(dset_type, inr_type="siren", inr_config=None, device="cuda"):
         (batch_render_fn, initial_params) tuple
         - batch_render_fn takes (params,) and returns images
     """
-    if inr_type == "ffn":
-        return get_batch_ffn(dset_type, ffn_config=inr_config, device=device)
-    else:
-        return get_batch_siren(dset_type, siren_config=inr_config, device=device)
+    return get_batch_siren(dset_type, siren_config=inr_config, device=device)
 
 def get_batch_siren(dset_type, siren_config=None, device="cuda"):
     if siren_config:
@@ -346,68 +352,10 @@ def get_batch_siren(dset_type, siren_config=None, device="cuda"):
     
     return vmap(func_inp, in_dims=(0,)), initial_params
 
-# def get_batch_siren(dset_type, siren_config=None, device="cuda"):
-#     if siren_config:
-#         siren_kwargs = {
-#             "first_omega_0": siren_config['first_omega_0'],
-#             "hidden_features": siren_config['hidden_features'],
-#             "hidden_layers": siren_config['hidden_layers'],
-#             "hidden_omega_0": siren_config['hidden_omega_0'],
-#             "in_features": SIREN_kwargs[dset_type]['in_features'],
-#             "out_features": SIREN_kwargs[dset_type]['out_features'],
-#             "outermost_linear": SIREN_kwargs[dset_type]['outermost_linear'],
-#             }
-#         siren = Siren(**siren_kwargs)
-#     else:
-#         siren = Siren(**SIREN_kwargs[dset_type])
-#     print(siren)
-#     func_model, initial_params = functional_call(siren)
-#     mgrid_len = 28 if dset_type in ["mnist", "fashion"] else 32
-#     coords = get_mgrid(mgrid_len, 2).to(device)
-#     img_shape = IMG_shapes[dset_type]
-#     def func_inp(p):
-#         values = func_model(p, coords)[0]
-#         return torch.permute(values.reshape(*img_shape), (2, 0, 1))
-#     return torch.vmap(func_inp, (0,)), initial_params
 
-
-def get_batch_ffn(dset_type, ffn_config=None, device="cuda"):
-    """Create a batch FFN rendering function.
-
-    Similar to get_batch_siren but for Fourier Feature Networks.
-    encoder.B is a non-trainable parameter (not buffer) so functional_call works.
-
-    Uses [0, 1) coordinate range to match make_ffn.py.
-
-    Args:
-        dset_type: Dataset type ('mnist', 'fashion', 'cifar')
-        ffn_config: Config dict or INRConfig object. Accepts either:
-            - hidden_features/hidden_layers (direct FFN params)
-            - width/depth (INRConfig style, will be mapped)
-        device: Device to place the model on
-    """
-    ffn = FFN(**FFN_kwargs[dset_type])
-    print(ffn)
-    func_model, initial_params = functional_call(ffn)
-
-    # Use [0, 1) coordinate grid to match make_ffn.py
-    img_shape = IMG_shapes[dset_type]
-    height, width = img_shape[0], img_shape[1]
-    coords = get_mgrid_ffn(height, width).to(device)
-
-    def func_inp(p):
-        values = func_model(p, coords)[0]
-        return torch.permute(values.reshape(*img_shape), (2, 0, 1))
-
-    return torch.vmap(func_inp, (0,)), initial_params
-
-
-
-def get_spatial_batch_inr(dset_type, inr_type="siren", inr_config=None, device="cuda"):
-    if inr_type == "ffn":
-        return get_spatial_batch_ffn(dset_type, ffn_config=inr_config, device=device)
-    else:
-        return get_spatial_batch_siren(dset_type, siren_config=inr_config, device=device)
+def get_spatial_batch_inr(dset_type, inr_config=None, device="cuda"):
+    return get_spatial_batch_siren(dset_type, siren_config=inr_config, device=device)
+    
 def get_spatial_batch_siren(dset_type, siren_config=None, device="cuda"):
     if siren_config:
         siren_kwargs = {
@@ -448,63 +396,8 @@ def get_spatial_batch_siren(dset_type, siren_config=None, device="cuda"):
     
     return vmap(spatial_siren, in_dims=(0,)), initial_params
 
-def get_spatial_batch_ffn(dset_type, ffn_config=None, device="cuda"):
-    """Create a spatial batch FFN rendering function.
 
-    Similar to get_spatial_batch_siren but for Fourier Feature Networks.
-    Uses [0, 1) coordinate range to match make_ffn.py.
-    """
-    # if ffn_config:
-    #     if hasattr(ffn_config, 'width'):
-    #         hidden_features = ffn_config.width
-    #         hidden_layers = ffn_config.depth
-    #     elif isinstance(ffn_config, dict):
-    #         hidden_features = ffn_config.get('hidden_features', ffn_config.get('width', 256))
-    #         hidden_layers = ffn_config.get('hidden_layers', ffn_config.get('depth', 4))
-    #     else:
-    #         hidden_features = 256
-    #         hidden_layers = 4
-
-    #     ffn_kwargs = {
-    #         "hidden_features": hidden_features,
-    #         "hidden_layers": hidden_layers,
-    #         "in_features": FFN_kwargs[dset_type]['in_features'],
-    #         "out_features": FFN_kwargs[dset_type]['out_features'],
-    #         "embedding_size": ffn_config.get('embedding_size', 256) if isinstance(ffn_config, dict) else getattr(ffn_config, 'embedding_size', 256),
-    #         "scale": ffn_config.get('scale', 10.0) if isinstance(ffn_config, dict) else getattr(ffn_config, 'scale', 10.0),
-    #     }
-    #     ffn = FFN(**ffn_kwargs)
-    # else:
-    ffn = FFN(**FFN_kwargs[dset_type])
-
-    func_model, initial_params = functional_call(ffn)
-    img_shape = IMG_shapes[dset_type]
-    height, width = img_shape[0], img_shape[1]
-    coords = get_mgrid_ffn(height, width).to(device)
-
-    def ffn_at_coord(params, coord):
-        # Evaluate FFN at a single coordinate
-        return func_model(params, coord[None])[0].squeeze(0)
-
-    batch_ffn_at_coord = vmap(ffn_at_coord, (0, 0))
-
-    def spatial_ffn(params):
-        # params is a list of tensors, each of shape (width^2, ...).
-        param_width = int(math.sqrt(params[0].shape[0]))
-        def reshape(arr):
-            return arr.reshape(param_width, param_width, *arr.shape[1:])
-        # each param now has shape (param_width, param_width, ...)
-        params = [reshape(p) for p in params]
-        # Map [0, 1) coords to param indices
-        param_idcs = torch.round((params[0].shape[0] - 1) * coords).long().cpu()
-        idxd_params = [p[param_idcs[:, 1], param_idcs[:, 0]] for p in params]  # Note: y,x order for indexing
-        values = batch_ffn_at_coord(idxd_params, coords)
-        return torch.permute(values.reshape(*img_shape), (2, 0, 1))
-
-    return vmap(spatial_ffn, (0,)), initial_params
-
-
-def get_spatial_batch_inr(dset_type, inr_type="siren", inr_config=None, device="cuda"):
+def get_spatial_batch_inr(dset_type, inr_config=None, device="cuda"):
     """Unified function to get spatial batch INR renderer for either SIREN or FFN.
 
     Args:
@@ -516,10 +409,7 @@ def get_spatial_batch_inr(dset_type, inr_type="siren", inr_config=None, device="
     Returns:
         (batch_render_fn, initial_params) tuple
     """
-    if inr_type == "ffn":
-        return get_spatial_batch_ffn(dset_type, ffn_config=inr_config, device=device)
-    else:
-        return get_spatial_batch_siren(dset_type, siren_config=inr_config, device=device)
+    return get_spatial_batch_siren(dset_type, siren_config=inr_config, device=device)
 
 
 def unprocess_img_arr(arr):

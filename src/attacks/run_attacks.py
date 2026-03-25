@@ -43,8 +43,8 @@ from defences import (
     INRSpaceAT,
 )
 
-DEFAULT_EPS = {"cifar": 0.03, "mnist": 0.3, "fashion": 0.1}
-SPLIT_POINTS = {"mnist": [55000, 60000], "fashion": [55000, 60000], "cifar": [45000, 50000]}
+DEFAULT_EPS = {"cifar": 0.03, "mnist": 0.3, "fashion": 0.1, "shapenet": 0.03}
+SPLIT_POINTS = {"mnist": [55000, 60000], "fashion": [55000, 60000], "cifar": [45000, 50000], "shapenet": None}
 class Attacks:
 
     # Supported configurations
@@ -1299,6 +1299,7 @@ class Attacks:
         kwargs["victim_model"] = self.victim_model
         kwargs["attack_type"] = self.attack_type
         kwargs["attack_space"] = self.attack_space
+        kwargs["wandb_manager"] = self.wandb
             
         if not self.ensure_basemodel_trained(**kwargs):
             raise RuntimeError(
