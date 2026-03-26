@@ -19,6 +19,7 @@ import itertools
 from dataclasses import dataclass, field, asdict
 from typing import Dict, Any, List, Optional
 import time
+import torch.distributed as dist
 
 # Add src to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -107,9 +108,15 @@ class ExperimentConfig:
 class ExperimentSuite:
 
     def __init__(self, suite_config_path: str, output_dir: str, wandb_enabled: bool = False,
-                 base_path_override: Optional[str] = None):
+                 base_path_override: Optional[str] = None, use_ddp=False):
+        
         self.suite_config_path = suite_config_path
         self.output_dir = output_dir
+        self.use_ddp = use_ddp
+        self.rank = dist.get_rank() if use_ddp else 0
+        self.world_size = dist.get_world_size() if use_ddp else 1
+        self.local_rank = int(os.environ.get("LOCAL_RANK", 0)) if use_ddp else 0
+        self.is_main = self.rank == 0
 
         # Load suite configuration
         self.config = load_config(suite_config_path)
@@ -529,6 +536,15 @@ class ExperimentSuite:
                 base_path=exp.base_path,
                 wandb_manager=self.wandb_manager,  # Pass wandb manager
             )
+    
+            # DDP info 전달
+            mgr.ddp_info = {
+                "use_ddp": self.use_ddp,
+                "rank": self.rank,
+                "world_size": self.world_size,
+                "local_rank": self.local_rank,
+            }
+            
 
             # Set INR config
             mgr.inr_config = exp.inr_config
@@ -621,8 +637,17 @@ def main():
 
     # Derive project root from config_base_path (src/ → parent dir)
     # base_path_override = os.path.dirname(args.config_base_path)
+    # DDP setup if launched with torchrun
+    use_ddp = int(os.environ.get("WORLD_SIZE", 1)) > 1
+    rank = 0
+    if use_ddp:
+        dist.init_process_group(backend="nccl")
+        rank = dist.get_rank()
+        local_rank = int(os.environ.get("LOCAL_RANK", 0))
+        import torch
+        torch.cuda.set_device(local_rank)
 
-    suite = ExperimentSuite(config_path, output_dir, wandb_enabled=args.wandb,)
+    suite = ExperimentSuite(config_path, output_dir, wandb_enabled=args.wandb and rank == 0, use_ddp=use_ddp)
                             # base_path_override=base_path_override)
     suite.run_suite()
 

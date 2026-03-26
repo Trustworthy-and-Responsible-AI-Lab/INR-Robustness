@@ -11,6 +11,8 @@ siren/
 assets/
 src/experiments/configs/suites/
 rebuttal/ 
+inr3.8/
+
 
 *.log
 *.csv

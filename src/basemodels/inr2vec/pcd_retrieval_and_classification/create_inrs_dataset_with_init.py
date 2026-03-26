@@ -10,7 +10,8 @@ Modified to support:
 
 import os
 import sys
-sys.path.append("..")
+# sys.path.append("..")
+sys.path.insert(0, "/workspace/INR-Robustness/src")  # Ensure src is in path for imports
 
 import yaml
 import argparse

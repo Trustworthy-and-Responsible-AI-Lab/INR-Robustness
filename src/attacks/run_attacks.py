@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 from tqdm import tqdm
-from basemodels.utils.nfn.siren_utils import get_batch_siren
+from basemodels.utils.nfn.siren_utils import get_batch_inr
 from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset, SirenOriginalAndEmbeddingDataset
 from basemodels.model_loading import load_victim_model, load_victim_for_at
 from basemodels.model_loading import load_transfer as run_train_transfer_surrogate
@@ -89,7 +89,7 @@ class Attacks:
         )
         self.inr_config = None
         self.custom_siren_path = None
-
+        self.ddp_info = None
     # @property
     # def wandb(self) -> WandbManager:
     #     """Get wandb manager, creating default disabled one if not provided."""
@@ -447,7 +447,7 @@ class Attacks:
             #     hidden_omega_0=30,
             #     device=device,
             # )
-            batched_renderer, initial_params = get_batch_siren(self.dataset_name)  # dset_type 매칭
+            batched_renderer, initial_params = get_batch_inr(self.dataset_name)  # dset_type 매칭
             # import pdb; pdb.set_trace()
             # Create INR-space AT trainer
             # eps_img = kwargs.get('eps_img', at_config.eps)
@@ -1300,6 +1300,7 @@ class Attacks:
         kwargs["attack_type"] = self.attack_type
         kwargs["attack_space"] = self.attack_space
         kwargs["wandb_manager"] = self.wandb
+        kwargs["ddp_info"] = self.ddp_info
             
         if not self.ensure_basemodel_trained(**kwargs):
             raise RuntimeError(

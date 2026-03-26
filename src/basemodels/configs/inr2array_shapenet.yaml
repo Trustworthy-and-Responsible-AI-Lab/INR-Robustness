@@ -3,8 +3,8 @@
 
 data_name: shapenet
 seed: 42
-bs: 8
-total_steps: 200000
+bs: 16
+total_steps: 300000
 warmup_steps: 10000
 decay_start: null
 true_target: false

@@ -1,6 +1,6 @@
 # Source: existing h5 dataset with pcd and class_id
 pcd_root: "/workspace/INR-Robustness/assets/sirens/shapenet_h128l2_diff_init"
-splits: ["train", "val", "test"]
+splits: ["train"] # "val", "test"]
 num_points_pcd: 2048
 
 num_required_train_shapes: 100_000  # 0 = no augmentation, use original data only

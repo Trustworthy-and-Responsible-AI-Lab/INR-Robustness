@@ -336,7 +336,7 @@ def compute_losses(x, x_recon, loss_type='l2'):
         return F.l1_loss(x_recon, x)
 
 
-def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_rank=0, device=None, wandb_manager: Optional[WandbManager] = None):
+def train_and_eval(cfg: Union[Dict, DictConfig], *, use_ddp=False, rank=0, world_size=1, local_rank=0, device=None, wandb_manager: Optional[WandbManager] = None):
     """
     Train INR2Array (AutoEncoder).
 
@@ -518,7 +518,10 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
         scheduler.load_state_dict(prev_ckpt["scheduler"])
         scaler.load_state_dict(prev_ckpt["scaler"])
         steps_without_improvement = prev_ckpt.get("steps_without_improvement", 0)
-
+        print(f"Resuming from checkpoint at step {start_step} with best_val_loss {best_val_loss:.3f} and steps_without_improvement {steps_without_improvement}.")
+    else:
+        print("Starting training from scratch.")
+        
     batches_per_epoch = max(len(trainloader), 1)
     current_epoch = start_step // batches_per_epoch
     if hasattr(trainloader.sampler, "set_epoch"):
@@ -526,7 +529,6 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     train_iter = iter(trainloader)
     latest_val_loss = float("nan")
 
-    print("Starting training...")
     from datetime import datetime
 
     start_time = datetime.now()
@@ -547,7 +549,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
 
     # outer_pbar = trange(start_step, total_steps, position=0, disable=False)
     timer = SimpleTimer(total_steps)
-    for step in range(total_steps):
+    for step in range(start_step, total_steps):
         try:
             wts_and_bs, init_wts_and_bs, img, _ = next(train_iter)
         except StopIteration:

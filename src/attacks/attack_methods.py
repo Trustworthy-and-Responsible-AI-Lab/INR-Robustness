@@ -10,7 +10,7 @@ from matplotlib import pyplot as plt
 from tqdm import tqdm
 
 from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
-from basemodels.utils.nfn.siren_utils import get_batch_siren
+from basemodels.utils.nfn.siren_utils import get_batch_inr
 from basemodels.inr2array import AutoEncoder
 from basemodels.utils.nfn.data_utils import SirenOriginalAndEmbeddingDataset
 

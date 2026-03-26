@@ -12,6 +12,6 @@ wandb_flag=${4:+--wandb}
 # for name in nfn_random_init_bz_no_isfirst # inr2vec_random_init_bz_no_isfirst #  #  nft_random_init_bz_no_isfirst 
 # do
     # mkdir -p logs/exp_${exp}/random_init_bz_no_isfirst/
-mkdir -p rebuttal/logs/exp_${exp}/${name}/
-CUDA_VISIBLE_DEVICES=$device python src/experiments/suite_runner.py --exp $exp --name $name $wandb_flag --config_base_path /home/user/jayoung/INR-Robustness/src >> rebuttal/logs/exp_${exp}/${name}.log 2>&1 
+mkdir -p rebuttal/logs/shapenet/${name}/
+CUDA_VISIBLE_DEVICES=$device python src/experiments/suite_runner.py --exp $exp --name $name $wandb_flag --config_base_path /workspace/INR-Robustness/src >> rebuttal/logs/shapenet/${name}.log 2>&1 
 # done

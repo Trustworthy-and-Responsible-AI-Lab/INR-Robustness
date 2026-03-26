@@ -126,6 +126,7 @@ def train_nft(dataset_name: str, base_path: str,
     # Extract INR config from kwargs
     inr_config = kwargs.get('inr_config', None)
     path_config = kwargs.get('path_config', None)
+    # ddp_info = kwargs.get('ddp_info', None)
     siren_path = inr_config.get_inr_path(base_path, dataset_name)
 
     latent_dim = kwargs.get('latent_dim', 256)
@@ -151,6 +152,7 @@ def train_nft(dataset_name: str, base_path: str,
 
     # Override with INR-config-aware paths
     cfg.dataset_name = dataset_name
+    # cfg.ddp_info = ddp_info
     cfg.data_root_dir = base_path
     cfg.inr2array_model_dir = encoder_dir
     cfg.embedding_dir = embedding_dir
@@ -184,9 +186,12 @@ def train_nft(dataset_name: str, base_path: str,
         wandb_manager = WandbManager(enabled=kwargs.get('use_wandb', False))
 
         # Run training
-        train_inr2array(cfg, wandb_manager=wandb_manager)
+        train_inr2array(cfg, wandb_manager=wandb_manager, **kwargs.get('ddp_info', {}))
         results["encoder"] = os.path.join(encoder_dir, "best.pt")
-
+        import torch.distributed as dist
+        dist.barrier()  # 모든 rank 동기화
+        if kwargs['ddp_info']["rank"] != 0:
+            return None  # rank 0만 계속 진행
     # Stage 2: Train Classifier
     if train_classifier:
         # Create wandb manager
