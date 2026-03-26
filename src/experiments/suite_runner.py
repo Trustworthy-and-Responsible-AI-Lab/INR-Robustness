@@ -545,7 +545,6 @@ class ExperimentSuite:
                 "local_rank": self.local_rank,
             }
             
-
             # Set INR config
             mgr.inr_config = exp.inr_config
 
