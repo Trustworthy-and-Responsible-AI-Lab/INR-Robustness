@@ -1385,7 +1385,6 @@ class Attacks:
             kwargs['dataloader'] = _build_dataloader(loader_type="embedding" if "i2e" in self.attack_type else "inr")
             kwargs['surrogate'] = self.SURROGATE_TRAIN_FUNC[self.attack_type](
                 dataset_name=self.dataset_name,
-                wandb_manager=self.wandb,
                 type="FD" if "fd" in self.attack_type else "Naive",
                 **kwargs,
             )

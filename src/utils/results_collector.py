@@ -104,7 +104,7 @@ class ResultsCollector:
             df = pd.read_csv(self.results_db_path)
             for col in added:
                 df[col] = ""
-            df.to_csv(self.results_db_path, index=False, columns=self._columns)
+            df.to_csv(self.results_db_path, index=False)  # columns= 인자 제거
 
     def append_result(self, exp_config: Dict[str, Any],
                      attack_result: Dict[str, Any]):

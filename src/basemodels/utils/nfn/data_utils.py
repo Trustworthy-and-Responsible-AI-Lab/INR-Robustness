@@ -325,10 +325,10 @@ class SirenAndOriginalDataset(Dataset):
 class SirenOriginalAndEmbeddingDataset(SirenAndOriginalDataset):
     def __init__(self, siren_path, siren_prefix, data_path,
                  embedding_path, split="all", data_tfm=DEF_TFM,
-                 split_points=None, inr_type="siren"):
+                 split_points=None):
         super().__init__(siren_path, siren_prefix, data_path,
                          split=split, data_tfm=data_tfm,
-                         split_points=split_points, inr_type=inr_type)
+                         split_points=split_points)
         embeddings = torch.load(embedding_path, weights_only=False)["embeddings"]
         self.embeddings = embeddings[self.idcs]
 
