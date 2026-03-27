@@ -422,13 +422,13 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, use_ddp=False, rank=0, world
      
     if use_ddp:
         train_sampler = DistributedSampler(trainset, num_replicas=world_size, rank=rank, shuffle=True)
-        val_sampler = DistributedSampler(valset, num_replicas=world_size, rank=rank, shuffle=False)
         trainloader = DataLoader(trainset, batch_size=bs, sampler=train_sampler, num_workers=4, drop_last=True, pin_memory=True)
-        valloader = DataLoader(valset, batch_size=bs, sampler=val_sampler, num_workers=4, pin_memory=True)
+        # val_sampler = DistributedSampler(valset, num_replicas=world_size, rank=rank, shuffle=False)
+        # valloader = DataLoader(valset, batch_size=bs, sampler=val_sampler, num_workers=4, pin_memory=True)
     else:
         train_sampler = None
         trainloader = DataLoader(trainset, batch_size=bs, shuffle=True, num_workers=4, drop_last=True)
-        valloader = DataLoader(valset, batch_size=bs, shuffle=False, num_workers=4)
+    valloader = DataLoader(valset, batch_size=bs, shuffle=False, num_workers=4)
  
 
     print(f"Dataset sizes: train={len(trainset)}, val={len(valset)}, batch_size={bs}.")
@@ -549,6 +549,8 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, use_ddp=False, rank=0, world
 
     # outer_pbar = trange(start_step, total_steps, position=0, disable=False)
     timer = SimpleTimer(total_steps)
+    should_stop = torch.tensor(0, device=device)  # bool 대신 tensor
+
     for step in range(start_step, total_steps):
         try:
             wts_and_bs, init_wts_and_bs, img, _ = next(train_iter)
@@ -645,13 +647,18 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, use_ddp=False, rank=0, world
             if early_stopping_patience is not None and steps_without_improvement >= early_stopping_patience:
                 print(f"Early stopping triggered at step {step}. No improvement for {steps_without_improvement} validation checks.")
                 wandb_manager.log({"early_stopped": True, "early_stop_step": step}, step=step)
-                break
+                should_stop.fill_(1)
+
 
         if use_ddp and step % 1000 == 0:
             dist.barrier()  # Ensure all processes are synced before next validation phase
+            dist.broadcast(should_stop, src=0)
 
         if step % 100 == 0 and is_main:
             print(f"Step {step} | ETA: {timer.get_eta(step)} | train_loss: {train_loss_scalar:.3f}, val_loss: {latest_val_loss:.3f}", flush=True)
+
+        if should_stop.item():
+            break
 
         if debug:
             break

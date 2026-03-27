@@ -22,8 +22,8 @@ from basemodels.utils.nfn.train_utils import set_seed
 
 # Default eps_std for embedding-space PGD attack (std-normalized epsilon)
 # These values are calibrated to match image-space attack strength
-DEFAULT_EPS = {"cifar": 0.03, "mnist": 0.3, "fashion": 0.1}
-DEFAULT_EPS_STD = {"cifar": 0.12, "mnist": 0.97, "fashion": 0.28}
+DEFAULT_EPS = {"cifar": 0.03, "mnist": 0.3, "fashion": 0.1, "shapenet": 0.05}
+DEFAULT_EPS_STD = {"cifar": 0.12, "mnist": 0.97, "fashion": 0.28, "shapenet": 0.0}
 
 
 def get_dataset_params(dataset_name: str) -> dict:

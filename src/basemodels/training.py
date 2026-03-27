@@ -254,6 +254,7 @@ def train_scalegmn(dataset_name: str, base_path: str, **kwargs) -> str:
     # Override with INR-config-aware paths
     conf['save_dir'] = save_dir
     conf['data']['dataset_path'] = siren_path
+    conf['batch_size'] = kwargs.get('batch_size', conf['batch_size'])
 
     # Update layer_layout if inr_config is provided
     if inr_config is not None:
@@ -281,10 +282,10 @@ def train_scalegmn(dataset_name: str, base_path: str, **kwargs) -> str:
     conf = update_common_args(conf)
 
     # Create wandb manager
-    wandb_manager = WandbManager(enabled=kwargs.get('use_wandb', False))
+    wandb_manager = WandbManager(enabled=kwargs.get('use_wandb', False),)
 
     # Run training
-    train_scalegmn_main(conf, wandb_manager)
+    train_scalegmn_main(conf=conf, wandb_manager=wandb_manager, **kwargs.get('ddp_info', {}))
 
     return os.path.join(save_dir, "best.pt")
 

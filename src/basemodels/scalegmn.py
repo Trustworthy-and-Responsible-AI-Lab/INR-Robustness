@@ -8,7 +8,10 @@ import torch.nn.functional as F
 import time
 from datetime import timedelta
 
-from torch.utils.data import ConcatDataset
+from torch.utils.data import ConcatDataset, Subset
+import torch.distributed as dist
+from torch.utils.data.distributed import DistributedSampler
+from torch.nn.parallel import DistributedDataParallel as DDP
 
 from typing import Optional
 from basemodels.utils.scalegmn.data import dataset
@@ -18,6 +21,7 @@ from basemodels.utils.scalegmn.utils.optim import setup_optimization
 from basemodels.utils.scalegmn.utils.helpers import count_parameters, set_seed, mask_input, mask_hidden
 from basemodels.utils.scalegmn.utils.setup_arg_parser import setup_arg_parser
 from utils.wandb_manager import WandbManager
+
 
 class SimpleTimer:
     def __init__(self, total_steps, start_step=0):
@@ -33,12 +37,15 @@ class SimpleTimer:
         return str(timedelta(seconds=int(eta)))
 
 
-def main(conf, wandb_manager: Optional[WandbManager] = None):
-
+def main(conf, *, use_ddp=False, rank=0, world_size=1, local_rank=0, wandb_manager: Optional[WandbManager] = None):
     torch.set_float32_matmul_precision('high')
 
     # print(yaml.dump(conf, default_flow_style=False))
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    # device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    torch.cuda.set_device(local_rank)
+    device = torch.device(f"cuda:{local_rank}")
+
+    is_main = not use_ddp or rank == 0
 
     # Initialize wandb manager if not provided
     owns_wandb = wandb_manager is None
@@ -71,7 +78,7 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
     save_dir = conf['save_dir']
     if not os.path.exists(save_dir):
         os.makedirs(save_dir, exist_ok=True)
-    print(f"Saving models to {save_dir}")
+    if is_main: print(f"Saving models to {save_dir}")
     
     # =============================================================================================
     #   SETUP DATASET AND DATALOADER
@@ -97,11 +104,9 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
                             get_first_layer_mask=get_first_layer_mask)
             )
         train_set = ConcatDataset([train_set] + aug)
+
     val_set = dataset(conf['data'],
                       split='val',
-                    #   debug=conf["debug"],
-                      # node_pos_embed=conf['scalegmn_args']['graph_constructor']['node_pos_embed'],
-                      # edge_pos_embed=conf['scalegmn_args']['graph_constructor']['edge_pos_embed'],
                       prefix=conf['prefix'],
                       direction=conf['scalegmn_args']['direction'],
                       equiv_on_hidden=equiv_on_hidden,
@@ -109,27 +114,38 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
 
     test_set = dataset(conf['data'],
                        split='test',
-                       # debug=conf["debug"],
-                       # node_pos_embed=conf['scalegmn_args']['graph_constructor']['node_pos_embed'],
-                       # edge_pos_embed=conf['scalegmn_args']['graph_constructor']['edge_pos_embed'],
                        prefix=conf['prefix'],
                        direction=conf['scalegmn_args']['direction'],
                        equiv_on_hidden=equiv_on_hidden,
                        get_first_layer_mask=get_first_layer_mask)
+    
+    if is_main: print(f'Len train: {len(train_set)}, val: {len(val_set)}, test: {len(test_set)}, batch size: {conf["batch_size"]}')
 
-    print(f'Len train set: {len(train_set)}')
-    print(f'Len val set: {len(val_set)}')
-    print(f'Len test set: {len(test_set)}')
-
-    print(f'batch size: {conf["batch_size"]}')
+    train_sampler = DistributedSampler(train_set, num_replicas=world_size, rank=rank, shuffle=True) if use_ddp else None
+    
     train_loader = torch_geometric.loader.DataLoader(
         dataset=train_set,
         batch_size=conf["batch_size"],
-        shuffle=True,
+        shuffle=not use_ddp,
         num_workers=conf["num_workers"],
         pin_memory=True,
-        sampler=None,
+        sampler=train_sampler,
     )
+    if use_ddp:
+        indices = random.sample(range(len(train_set)), len(val_set))
+        train_subset = Subset(train_set, indices)
+        train_loader_for_val = torch_geometric.loader.DataLoader(
+            dataset=train_subset, 
+            batch_size=conf["batch_size"], 
+            shuffle=True,             
+            num_workers=conf["num_workers"],
+            pin_memory=True,
+        )
+
+        Subset(train_set, len(val_set))
+    else: 
+        train_loader_for_val = train_loader
+
     val_loader = torch_geometric.loader.DataLoader(
         dataset=val_set,
         batch_size=conf["batch_size"],
@@ -138,7 +154,7 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
     test_loader = torch_geometric.loader.DataLoader(
         dataset=test_set,
         batch_size=conf["batch_size"],
-        shuffle=True,
+        shuffle=False,
         num_workers=conf["num_workers"],
         pin_memory=True,
     )
@@ -146,16 +162,21 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
     # =============================================================================================
     #   DEFINE MODEL
     # =============================================================================================
-    net = ScaleGMN(conf['scalegmn_args'])
+    base_model = ScaleGMN(conf['scalegmn_args'])
+    base_model = base_model.to(device)
     # print(net)
 
-    cnt_p = count_parameters(net=net)
+    if use_ddp:
+        net = DDP(base_model, device_ids=[local_rank], find_unused_parameters=True)
+    else:
+        net = base_model
+
+    cnt_p = count_parameters(net=base_model)
     wandb_manager.log({'number of parameters': cnt_p}, step=0)
 
     for p in net.parameters():
         p.requires_grad = True
 
-    net = net.to(device)
     # =============================================================================================
     #   DEFINE LOSS
     # =============================================================================================
@@ -168,20 +189,50 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
     model_params = [p for p in net.parameters() if p.requires_grad]
     optimizer, scheduler = setup_optimization(model_params, optimizer_name=conf_opt['optimizer_name'], optimizer_args=conf_opt['optimizer_args'], scheduler_args=conf_opt['scheduler_args'])
     # =============================================================================================
+
+    # =============================================================================================
+    # RESUME FROM CHECKPOINT
+    # =============================================================================================
+    start_epoch = 0
+    ckpt_path = os.path.join(save_dir, "checkpoint.pt")
+    best_path = os.path.join(save_dir, "best.pt")
+    
+    if os.path.exists(ckpt_path):
+        ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+        base_model.load_state_dict(ckpt["model"])
+        optimizer.load_state_dict(ckpt["optimizer"])
+        if scheduler[0] is not None and "scheduler" in ckpt:
+            scheduler[0].load_state_dict(ckpt["scheduler"])
+        start_epoch = ckpt["epoch"] + 1
+        best_val_acc = ckpt.get("best_val_acc", -1)
+        if is_main: print(f"Resumed from checkpoint epoch {start_epoch}")
+
+    elif os.path.exists(best_path):
+        base_model.load_state_dict(torch.load(best_path, map_location=device, weights_only=False))
+        start_epoch = conf.get("resume_epoch", 0)
+        if is_main: print(f"Loaded best.pt, starting from epoch {start_epoch}")
+        best_val_acc = -1
+    else:
+        best_val_acc = -1
+    # =============================================================================================
     # TRAINING LOOP
     # =============================================================================================
-    best_val_acc = -1
+
     best_train_acc = -1
     best_test_results, best_val_results, best_train_results, best_train_results_TRAIN = None, None, None, None
     last_val_accs = []
     patience = conf['train_args']['patience']
 
+    should_stop = torch.tensor(0, device=device)  # bool 대신 tensor
     total_steps = conf['train_args']['num_epochs'] * len(train_loader)
-    timer = SimpleTimer(total_steps, start_step=0)
-    for epoch in range(conf['train_args']['num_epochs']):
+    timer = SimpleTimer(total_steps, start_step=start_epoch * len(train_loader))
+    for epoch in range(start_epoch, conf['train_args']['num_epochs']):
         net.train()
         curr_loss = 0
         len_dataloader = len(train_loader)
+        if use_ddp:
+            train_sampler.set_epoch(epoch)
+
         for i, batch in enumerate(train_loader):
             step = epoch * len_dataloader + i
             batch = batch.to(device)
@@ -204,23 +255,23 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
                 log["lr"] = scheduler[0].get_last_lr()[0]
                 scheduler[0].step()
 
-            wandb_manager.log(log, step=step)
+            if is_main: wandb_manager.log(log, step=step)
 
             if i % 100 == 0 and i > 0:
-                print(f"Epoch {epoch}/{conf['train_args']['num_epochs']}, Step {i}/{len_dataloader} | ETA: {timer.get_eta(i)} | train_loss: {loss.item():.3f}", flush=True)
+                print(f"Epoch {epoch}/{conf['train_args']['num_epochs']}, Step {i}/{len_dataloader} | ETA: {timer.get_eta(step)} | train_loss: {loss.item():.3f}", flush=True)
         #############################################
         # VALIDATION
         #############################################
-        if conf["validate"]:
+        if conf["validate"] and is_main:
             print(f"\nValidation after epoch {epoch}:")
-            val_loss_dict = evaluate(net, val_loader, device=device)
-            test_loss_dict = evaluate(net, test_loader, device=device)
+            val_loss_dict = evaluate(base_model, val_loader, device=device)
+            test_loss_dict = evaluate(base_model, test_loader, device=device)
             val_loss = val_loss_dict["avg_loss"]
             val_acc = val_loss_dict["avg_acc"]
             test_loss = test_loss_dict["avg_loss"]
             test_acc = test_loss_dict["avg_acc"]
 
-            train_loss_dict = evaluate(net, train_loader, train_set, num_samples=len(val_set), batch_size=conf["batch_size"], num_workers=conf["num_workers"], device=device)
+            train_loss_dict = evaluate(base_model, train_loader_for_val, device=device)
 
             best_val_criteria = val_acc >= best_val_acc
 
@@ -230,7 +281,7 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
                 best_val_results = val_loss_dict
                 best_train_results = train_loss_dict
                 if save_dir is not None:
-                    torch.save(net.state_dict(), os.path.join(save_dir, "best.pt"))
+                    torch.save(base_model.state_dict(), os.path.join(save_dir, "best.pt"))
 
             best_train_criteria = train_loss_dict["avg_acc"] >= best_train_acc
             if best_train_criteria:
@@ -277,7 +328,6 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
 
             wandb_manager.log(log)
             print(f"Validation Loss: {val_loss:.4f}, Validation Acc: {val_acc:.4f}, Test Loss: {test_loss:.4f}, Test Acc: {test_acc:.4f}")
-            net.train()
 
             last_val_accs.append(val_acc)
             # Keep only the last accuracies
@@ -287,26 +337,31 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
             if len(last_val_accs) == patience and all(x > y for x, y in zip(last_val_accs, last_val_accs[1:])):
                 print(f"Validation accuracy has been dropping for {patience} consecutive epochs:\n{last_val_accs}\nExiting.")
                 if save_dir is not None:
-                    torch.save(net.state_dict(), os.path.join(save_dir, "final.pt"))
-                return 1
+                    torch.save(base_model.state_dict(), os.path.join(save_dir, "final.pt"))
+                should_stop.fill_(1)
+
+        if use_ddp:
+            dist.barrier()  # Ensure all processes are synced before next validation phase
+            dist.broadcast(should_stop, src=0)
+
+        if is_main: # save every epoch
+            torch.save({
+                    "model": base_model.state_dict(),
+                    "optimizer": optimizer.state_dict(),
+                    "scheduler": scheduler[0].state_dict() if scheduler[0] is not None else None,
+                    "epoch": epoch,
+                    "best_val_acc": best_val_acc,
+            }, os.path.join(save_dir, "checkpoint.pt"))
+
+        if should_stop.item():
+            break
+
     # save final model after finishing all epochs
-    if save_dir is not None:
-        torch.save(net.state_dict(), os.path.join(save_dir, "final.pt"))
+    if save_dir is not None and is_main:
+        torch.save(base_model.state_dict(), os.path.join(save_dir, "final.pt"))
 
 @torch.no_grad()
-def evaluate(model, loader, eval_dataset=None, num_samples=0, batch_size=0, num_workers=8, device=None):
-    if eval_dataset is not None:
-        # only when also evaluating on train split. Since it is a lot bigger, we only evaluate on a smaller subset.
-        indices = random.sample(range(len(eval_dataset)), num_samples)
-        subset_dataset = torch.utils.data.Subset(eval_dataset, indices)
-        loader = torch_geometric.loader.DataLoader(
-            dataset=subset_dataset,
-            batch_size=batch_size,
-            shuffle=True,
-            num_workers=num_workers,
-            pin_memory=True,
-            # sampler=sampler
-        )
+def evaluate(model, loader, device=None):
 
     model.eval()
     loss = 0.0
@@ -329,80 +384,6 @@ def evaluate(model, loader, eval_dataset=None, num_samples=0, batch_size=0, num_
 
     return dict(avg_loss=avg_loss, avg_acc=avg_acc, predicted=predicted, gt=gt)
 
-
-def train_on_steps(net, train_loader, val_loader, test_loader, optimizer, scheduler, criterion, train_conf, device, save_dir=None, wandb_manager: Optional[WandbManager] = None):
-    """
-    Follow the same training procedure as in 'Zhou, Allan, et al. "Permutation equivariant neural functionals." NIPS (2024).'
-    """
-    if wandb_manager is None:
-        wandb_manager = WandbManager(enabled=False)
-
-    def cycle(loader):
-        while True:
-            for blah in loader:
-                yield blah
-
-    best_val_acc = -1
-    best_test_results, best_val_results = None, None
-
-    train_iter = cycle(train_loader)
-    max_steps = train_conf['train_args']['max_steps']
-
-    for step in range(max_steps):
-
-        if step > 0 and step % 3000 == 0 or step == train_conf['train_args']['max_steps'] - 1:
-            val_loss_dict = evaluate(net, val_loader, device=device)
-            test_loss_dict = evaluate(net, test_loader, device=device)
-            val_loss = val_loss_dict["avg_loss"]
-            val_acc = val_loss_dict["avg_acc"]
-            test_loss = test_loss_dict["avg_loss"]
-            test_acc = test_loss_dict["avg_acc"]
-            if val_acc > best_val_acc:
-                best_val_acc = val_acc
-                best_test_results = test_loss_dict
-                best_val_results = val_loss_dict
-                if save_dir is not None:
-                    torch.save(net.state_dict(), os.path.join(save_dir, "best.pt"))
-
-            wandb_manager.log({
-                "val/loss": val_loss,
-                "val/acc": val_acc,
-                "val/best_loss": best_val_results["avg_loss"],
-                "val/best_acc": best_val_results["avg_acc"],
-                "test/loss": test_loss,
-                "test/acc": test_acc,
-                "test/best_loss": best_test_results["avg_loss"],
-                "test/best_acc": best_test_results["avg_acc"],
-                "step": step,
-                "epoch": step // len(train_loader),
-            })
-
-        net.train()
-        batch = next(train_iter)
-        batch = batch.to(device)
-        optimizer.zero_grad()
-        inputs = (batch)
-        out = net(inputs)
-        loss = criterion(out, batch.label)
-        loss.backward()
-
-        log = {}
-        if train_conf['optimization']['clip_grad']:
-            log['grad_norm'] = torch.nn.utils.clip_grad_norm_(net.parameters(), train_conf['optimization']['clip_grad_max_norm'])
-
-        optimizer.step()
-
-        log[f"train/{train_conf['train_args']['loss']}"] = loss.item()
-        log["step"] = step
-
-        if scheduler[1] is not None and scheduler[1] != 'ReduceLROnPlateau':
-            log["lr"] = scheduler[0].get_last_lr()[0]
-            scheduler[0].step()
-
-        wandb_manager.log(log, step=step+1)
-    # save final model after reaching max steps
-    if save_dir is not None:
-        torch.save(net.state_dict(), os.path.join(save_dir, "final.pt"))
 
 if __name__ == '__main__':
     arg_parser = setup_arg_parser()

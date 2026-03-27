@@ -1,11 +1,8 @@
 import os
-import glob
 import re
+import glob
+import h5py
 from typing import Tuple
-import torch
-from torch.utils.data import ConcatDataset
-from torchvision.datasets import CIFAR10
-from torchvision import transforms
 from .base_datasets import BaseDataset
 
 

@@ -1,4 +1,5 @@
 batch_size: 128
+resume_epoch: 36
 data:
   dataset: shapenet_inr
   dataset_path: /mnt/data0/jayoung/INR-Robustness/siren-from-me/siren_fashion_wts/
@@ -108,7 +109,7 @@ optimization:
     weight_decay: 0.01
   scheduler_args:
     scheduler: WarmupLRScheduler
-    warmup_steps: 1000
+    warmup_steps: 0
     scheduler_mode: min
     decay_rate: 0
     decay_steps: 0
