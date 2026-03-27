@@ -98,7 +98,6 @@ scalegmn_args:
     d_out: 10  # final dimension of readout Permutation Invariant Scale(Sign)Net - Number of Classes for classification tasks.
     d_rho: *d_hid  # intermediate dimension within Readout module
 
-
 optimization:
   clip_grad: True
   clip_grad_max_norm: 10.0

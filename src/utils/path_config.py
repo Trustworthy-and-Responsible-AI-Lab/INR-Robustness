@@ -195,8 +195,10 @@ class PathConfig:
         latent_dim: Optional[int] = None,
         at_type: Optional[str] = None,
     ) -> str:
-
-        base_dir = os.path.join(self.base_path, "assets", "basemodels", model, dataset)
+        if at_type is not None:
+            base_dir = os.path.join(self.base_path, "assets", "defenses", model, dataset)
+        else:
+            base_dir = os.path.join(self.base_path, "assets", "basemodels", model, dataset)
 
         if inr_config is not None:
             inr_subdir = self._get_inr_config_subdir(inr_config)
@@ -206,16 +208,9 @@ class PathConfig:
         if latent_dim is not None and latent_dim != 256:
             base_dir = os.path.join(base_dir, f"latent_dim_{latent_dim}")
 
-        if at_type is not None:
-            base_dir = os.path.join(base_dir, f"at_{at_type}")
-
         return base_dir
 
     def _get_inr_config_subdir(self, inr_config: Any) -> Optional[str]:
-        inr_type = getattr(inr_config, 'inr_type', 'siren')
-        if inr_type == "ffn":
-            return "ffn"
-
         return f"inr_depth{inr_config.depth}_width{inr_config.width}_scale{int(inr_config.scale)}"
 
     def get_basemodel_checkpoint(
@@ -225,15 +220,20 @@ class PathConfig:
         checkpoint_name: str = "best.pt",
         inr_config: Optional[Any] = None,
         latent_dim: Optional[int] = None,
+        defense_type: Optional[str] = None,
+        defense_params: Optional[Dict[str, Any]] = None,
     ) -> str:
+        defense_dir = None
+        if defense_type is not None:
+            defense_dir = self.get_basemodel_dir(model, dataset, inr_config, latent_dim, at_type=defense_type)
         basemodel_dir = self.get_basemodel_dir(model, dataset, inr_config, latent_dim)
 
         if model.split("_")[0] in ["nft", "inr2vec"]:
             inr2array_dir = os.path.join(basemodel_dir, "encoder", checkpoint_name)
-            classifier_dir = os.path.join(basemodel_dir, "classifier", checkpoint_name)
+            classifier_dir = os.path.join(basemodel_dir if defense_dir is None else defense_dir, "classifier", checkpoint_name)
             return {"basemodel": inr2array_dir, "classifier": classifier_dir}
         else:
-            return {"basemodel": os.path.join(basemodel_dir, checkpoint_name)}
+            return {"basemodel": os.path.join(basemodel_dir if defense_dir is None else defense_dir, checkpoint_name)}
 
     def get_embedding_path(
         self,

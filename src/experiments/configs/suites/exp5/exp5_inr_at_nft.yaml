@@ -10,27 +10,32 @@ suite_name: at_inr_eval
 description: "INR-space Adversarial Training"                                                                                                                            
                                                                                                                                                                                 
 defaults:                                                                                                                                                                      
-  base_path: /nfs/stak/users/hongsa/INR-Robustness                                                                                                                                      
+  base_path: /workspace/INR-Robustness
                                                                                                                                                                                 
 inr_config:                                                                                                                                                                    
   depth: 1                                                                                                                                                                     
   width: 32                                                                                                                                                                    
   scale: 30                                                                                                                                                                    
-  extra_aug: False                                                                                                                                                             
+  extra_aug: True                                                                                                                                                             
   training_steps: 5000                                                                                                                                                         
+  prefix: fixed_init
                                                                                                                                                                                 
 models: [nft]  # Only models with encoder+classifier architecture                                                                                                     
-datasets: [mnist, fashion, cifar]                                                                                                                                              
+datasets: [mnist]                                                                                                                                              
                                                                                                                                                                                 
 defenses:                                                                                                                                                                      
   - name: inr_at                                                                                                                                                         
     type: inr_at    # Maps to at_type='inr' in train_adversarial                                                                                                   
-    params: {}                                                                                                                                                                  
-      # eps: 1.0            # Perturbation bound in embedding space                                                                                                              
-      # steps: 10           # PGD steps                                                                                                                                          
-      # alpha: 0.1          # Step size (optional, default: 2*eps/steps)                                                                                                         
-      # lambda_adv: 0.5     # Adversarial loss weight                                                                                                                            
-    applicable_models: [nft, nfn, dws, scalegmn, inr2vec]                                                                                                                                          
+    params: 
+      eps: 1.0
+      steps: 10
+      alpha: 0.1
+      lambda_adv: 0.5
+      optim: adamw
+      epochs: 200
+      batch_size: 32
+      lr: 0.0001
+      wd: 0.01
     requires_training: true                                                                                                                                                    
                                                                                                                                                                                 
 attacks:                                                                                                                                                                       
@@ -41,10 +46,6 @@ attacks:
       epochs: 100 
       batch_size: 64                                                                                                                                                             
                                                                                                                                                                                 
-training:                                                                                                                                                                      
-  epochs: 100                                                                                                                                                                  
-  batch_size: 64                                                                                                                                                               
-  lr: 1.0e-04                                                                                                                                                                  
                                                                                                                                                                                 
 execution:                                                                                                                                                                     
   resume: true     

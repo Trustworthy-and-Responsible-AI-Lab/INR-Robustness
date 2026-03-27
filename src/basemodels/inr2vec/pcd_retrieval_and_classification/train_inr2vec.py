@@ -23,7 +23,6 @@ from basemodels.inr2vec.models.encoder import Encoder
 from basemodels.inr2vec.models.idecoder import ImplicitDecoder
 from basemodels.inr2vec.utils import get_mlp_params_as_matrix
 from basemodels.inr2vec.pcd_retrieval_and_classification.siren_utils import SIREN
-# from basemodels.inr2vec.pcd_retrieval_and_classification.pcd_utils import compute_udf_from_pcd, sample_pcds_from_udfs, chamfer_t, f_score
 from basemodels.inr2vec.pcd_retrieval_and_classification.geometry_pcd import compute_udf_from_pcd, sample_pcds_from_udfs
 from basemodels.inr2vec.pcd_retrieval_and_classification.metrics import chamfer_t, f_score
 from utils.wandb_manager import WandbManager

@@ -33,7 +33,7 @@ class VictimWrapper(nn.Module):
         elif model_type.startswith("inr2vec"):
             self.model = model_dict["encoder"]  # INR2Vec Encoder for INR -> embedding
             self.clf = model_dict["classifier"]  # FC classifier for embedding -> logits
-            self.hidden_dim = model_dict.get("hidden_dim", 256)  # Embedding dimension
+            self.mlp_hidden_dim = model_dict.get("hidden_dim", 256)  # Embedding dimension
             self.is_3d = model_dict.get("is_3d", False)
         elif model_type.startswith("mlp"):
             self.model = model_dict["classifier"]
@@ -41,32 +41,24 @@ class VictimWrapper(nn.Module):
             raise ValueError(f"Unsupported model_type: {model_type}")
 
     def forward(self, inp) -> torch.Tensor:
-        return self.classify_inr(inp) if self.attack_space == "image" else self.classify_embedding(inp)
+        return self.classify_embedding(inp) if self.attack_space == "embedding" else self.classify_inr(inp)
     
     def classify_inr(self, wsfeat: "WeightSpaceFeatures") -> torch.Tensor:
-        """
-        Forward pass: INR weights -> logits.
-
-        Args:
-            wsfeat: WeightSpaceFeatures containing INR weights and biases
-
-        Returns:
-            Logits tensor of shape (batch_size, num_classes)
-        """
-        if self.model_type.startswith("nft"):
-            embedding = self.model.encode(wsfeat)
-            batch_size = embedding.shape[0]
-            if len(embedding.shape) == 2:  # reduce=True
-                n_latent = self.model.latent_shape[0] if len(self.model.latent_shape) == 2 else 1
-                logits = self.clf(embedding.view(batch_size, n_latent, -1))
-            else:
-                logits = self.clf(embedding)
-                
+        
         # if self.model_type.startswith("nft"):
         #     embedding = self.model.encode(wsfeat)
         #     batch_size = embedding.shape[0]
-        #     logits = self.clf(embedding.view(batch_size, 16, -1))
+        #     # if len(embedding.shape) == 2:  # reduce=True
+        #     n_latent = self.model.latent_shape[0] if len(self.model.latent_shape) == 2 else 1
+        #     logits = self.clf(embedding.view(batch_size, n_latent, -1))
+        #     # else:
+        #     #     logits = self.clf(embedding)
         #     return logits
+        if self.model_type.startswith("nft"):
+            embedding = self.model.encode(wsfeat)
+            batch_size = embedding.shape[0]
+            logits = self.clf(embedding.view(batch_size, 16, -1))
+            return logits
 
         elif self.model_type.startswith("nfn"):
             logits = self.model(wsfeat)

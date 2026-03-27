@@ -548,142 +548,142 @@ def create_diffusion_defense(
 
 
 
-    def train_diffusion(
-        self,
-        dataset_name: str,
-        base_path: str,
-        **kwargs
-    ) -> Dict[str, str]:
-        """
-        Train a diffusion model for denoising defense.
+def train_diffusion(
+    self,
+    dataset_name: str,
+    base_path: str,
+    **kwargs
+) -> Dict[str, str]:
+    """
+    Train a diffusion model for denoising defense.
 
-        Args:
-            dataset_name: 'mnist', 'fashion', or 'cifar'
-            base_path: Base path for data and checkpoints
-            **kwargs: Additional arguments:
-                - image_size: Image size (default: 28 for mnist/fashion, 32 for cifar)
-                - num_channels: UNet channels (default: 128)
-                - num_res_blocks: Number of residual blocks (default: 3)
-                - diffusion_steps: Diffusion timesteps (default: 1000)
-                - noise_schedule: 'linear' or 'cosine' (default: 'cosine')
-                - batch_size: Batch size (default: 128)
-                - lr: Learning rate (default: 1e-4)
-                - num_iterations: Training iterations (default: 500000)
-                - save_interval: Checkpoint save interval (default: 10000)
-                - wandb_manager: Optional WandbManager
+    Args:
+        dataset_name: 'mnist', 'fashion', or 'cifar'
+        base_path: Base path for data and checkpoints
+        **kwargs: Additional arguments:
+            - image_size: Image size (default: 28 for mnist/fashion, 32 for cifar)
+            - num_channels: UNet channels (default: 128)
+            - num_res_blocks: Number of residual blocks (default: 3)
+            - diffusion_steps: Diffusion timesteps (default: 1000)
+            - noise_schedule: 'linear' or 'cosine' (default: 'cosine')
+            - batch_size: Batch size (default: 128)
+            - lr: Learning rate (default: 1e-4)
+            - num_iterations: Training iterations (default: 500000)
+            - save_interval: Checkpoint save interval (default: 10000)
+            - wandb_manager: Optional WandbManager
 
-        Returns:
-            Dict with checkpoint path
-        """
-        import sys
-        diffusion_path = os.path.join(self.base_path, "defences", "improved-diffusion")
-        if diffusion_path not in sys.path:
-            sys.path.insert(0, diffusion_path)
+    Returns:
+        Dict with checkpoint path
+    """
+    import sys
+    diffusion_path = os.path.join(self.base_path, "defences", "improved-diffusion")
+    if diffusion_path not in sys.path:
+        sys.path.insert(0, diffusion_path)
 
-        from improved_diffusion import dist_util, logger
-        from improved_diffusion.image_datasets import load_data
-        from improved_diffusion.resample import create_named_schedule_sampler
-        from improved_diffusion.script_util import create_model_and_diffusion
-        from improved_diffusion.train_util import TrainLoop
+    from improved_diffusion import dist_util, logger
+    from improved_diffusion.image_datasets import load_data
+    from improved_diffusion.resample import create_named_schedule_sampler
+    from improved_diffusion.script_util import create_model_and_diffusion
+    from improved_diffusion.train_util import TrainLoop
 
-        # Setup output directory
-        path_config = PathConfig(base_path=base_path)
-        out_dir = os.path.join(base_path, "defences", "diffusion", dataset_name)
-        os.makedirs(out_dir, exist_ok=True)
+    # Setup output directory
+    path_config = PathConfig(base_path=base_path)
+    out_dir = os.path.join(base_path, "defences", "diffusion", dataset_name)
+    os.makedirs(out_dir, exist_ok=True)
 
-        # Configure logger
-        logger.configure(dir=out_dir)
+    # Configure logger
+    logger.configure(dir=out_dir)
 
-        # Dataset-specific defaults
-        if dataset_name == "cifar":
-            default_image_size = 32
-            default_channels = 3
-        else:  # mnist, fashion
-            default_image_size = 28
-            default_channels = 1
+    # Dataset-specific defaults
+    if dataset_name == "cifar":
+        default_image_size = 32
+        default_channels = 3
+    else:  # mnist, fashion
+        default_image_size = 28
+        default_channels = 1
 
-        # Model and diffusion config
-        image_size = kwargs.get('image_size', default_image_size)
-        num_channels = kwargs.get('num_channels', 128)
-        num_res_blocks = kwargs.get('num_res_blocks', 3)
-        diffusion_steps = kwargs.get('diffusion_steps', 1000)
-        noise_schedule = kwargs.get('noise_schedule', 'cosine')
+    # Model and diffusion config
+    image_size = kwargs.get('image_size', default_image_size)
+    num_channels = kwargs.get('num_channels', 128)
+    num_res_blocks = kwargs.get('num_res_blocks', 3)
+    diffusion_steps = kwargs.get('diffusion_steps', 1000)
+    noise_schedule = kwargs.get('noise_schedule', 'cosine')
 
-        model_kwargs = {
-            'image_size': image_size,
-            'num_channels': num_channels,
-            'num_res_blocks': num_res_blocks,
-            'num_heads': kwargs.get('num_heads', 4),
-            'num_heads_upsample': kwargs.get('num_heads_upsample', -1),
-            'attention_resolutions': kwargs.get('attention_resolutions', '16,8'),
-            'dropout': kwargs.get('dropout', 0.0),
-            'learn_sigma': kwargs.get('learn_sigma', True),
-            'sigma_small': kwargs.get('sigma_small', False),
-            'class_cond': kwargs.get('class_cond', False),
-            'diffusion_steps': diffusion_steps,
-            'noise_schedule': noise_schedule,
-            'timestep_respacing': kwargs.get('timestep_respacing', ''),
-            'use_kl': kwargs.get('use_kl', False),
-            'predict_xstart': kwargs.get('predict_xstart', False),
-            'rescale_timesteps': kwargs.get('rescale_timesteps', True),
-            'rescale_learned_sigmas': kwargs.get('rescale_learned_sigmas', True),
-            'use_checkpoint': kwargs.get('use_checkpoint', False),
-            'use_scale_shift_norm': kwargs.get('use_scale_shift_norm', True),
-            'in_channels': default_channels,
-        }
+    model_kwargs = {
+        'image_size': image_size,
+        'num_channels': num_channels,
+        'num_res_blocks': num_res_blocks,
+        'num_heads': kwargs.get('num_heads', 4),
+        'num_heads_upsample': kwargs.get('num_heads_upsample', -1),
+        'attention_resolutions': kwargs.get('attention_resolutions', '16,8'),
+        'dropout': kwargs.get('dropout', 0.0),
+        'learn_sigma': kwargs.get('learn_sigma', True),
+        'sigma_small': kwargs.get('sigma_small', False),
+        'class_cond': kwargs.get('class_cond', False),
+        'diffusion_steps': diffusion_steps,
+        'noise_schedule': noise_schedule,
+        'timestep_respacing': kwargs.get('timestep_respacing', ''),
+        'use_kl': kwargs.get('use_kl', False),
+        'predict_xstart': kwargs.get('predict_xstart', False),
+        'rescale_timesteps': kwargs.get('rescale_timesteps', True),
+        'rescale_learned_sigmas': kwargs.get('rescale_learned_sigmas', True),
+        'use_checkpoint': kwargs.get('use_checkpoint', False),
+        'use_scale_shift_norm': kwargs.get('use_scale_shift_norm', True),
+        'in_channels': default_channels,
+    }
 
-        print(f"Creating diffusion model for {dataset_name}...")
-        model, diffusion = create_model_and_diffusion(**model_kwargs)
-        model.to(dist_util.dev())
+    print(f"Creating diffusion model for {dataset_name}...")
+    model, diffusion = create_model_and_diffusion(**model_kwargs)
+    model.to(dist_util.dev())
 
-        schedule_sampler = create_named_schedule_sampler(
-            kwargs.get('schedule_sampler', 'uniform'), diffusion
-        )
+    schedule_sampler = create_named_schedule_sampler(
+        kwargs.get('schedule_sampler', 'uniform'), diffusion
+    )
 
-        # Data loader
-        data_path = os.path.join(base_path, "raw")
-        batch_size = kwargs.get('batch_size', 128)
+    # Data loader
+    data_path = os.path.join(base_path, "raw")
+    batch_size = kwargs.get('batch_size', 128)
 
-        print(f"Loading data from {data_path}...")
-        data = load_data(
-            data_name=dataset_name,
-            data_dir=data_path,
-            batch_size=batch_size,
-            image_size=image_size,
-            class_cond=model_kwargs['class_cond'],
-        )
+    print(f"Loading data from {data_path}...")
+    data = load_data(
+        data_name=dataset_name,
+        data_dir=data_path,
+        batch_size=batch_size,
+        image_size=image_size,
+        class_cond=model_kwargs['class_cond'],
+    )
 
-        # Training
-        print(f"Starting diffusion training...")
-        print(f"  Image size: {image_size}")
-        print(f"  Channels: {default_channels}")
-        print(f"  Diffusion steps: {diffusion_steps}")
-        print(f"  Noise schedule: {noise_schedule}")
+    # Training
+    print(f"Starting diffusion training...")
+    print(f"  Image size: {image_size}")
+    print(f"  Channels: {default_channels}")
+    print(f"  Diffusion steps: {diffusion_steps}")
+    print(f"  Noise schedule: {noise_schedule}")
 
-        TrainLoop(
-            model=model,
-            diffusion=diffusion,
-            data=data,
-            batch_size=batch_size,
-            microbatch=kwargs.get('microbatch', -1),
-            lr=kwargs.get('lr', 1e-4),
-            ema_rate=kwargs.get('ema_rate', '0.9999'),
-            log_interval=kwargs.get('log_interval', 100),
-            save_interval=kwargs.get('save_interval', 10000),
-            resume_checkpoint=kwargs.get('resume_checkpoint', ''),
-            use_fp16=kwargs.get('use_fp16', False),
-            fp16_scale_growth=kwargs.get('fp16_scale_growth', 1e-3),
-            schedule_sampler=schedule_sampler,
-            weight_decay=kwargs.get('weight_decay', 0.0),
-            lr_anneal_steps=kwargs.get('lr_anneal_steps', 0),
-        ).run_loop()
+    TrainLoop(
+        model=model,
+        diffusion=diffusion,
+        data=data,
+        batch_size=batch_size,
+        microbatch=kwargs.get('microbatch', -1),
+        lr=kwargs.get('lr', 1e-4),
+        ema_rate=kwargs.get('ema_rate', '0.9999'),
+        log_interval=kwargs.get('log_interval', 100),
+        save_interval=kwargs.get('save_interval', 10000),
+        resume_checkpoint=kwargs.get('resume_checkpoint', ''),
+        use_fp16=kwargs.get('use_fp16', False),
+        fp16_scale_growth=kwargs.get('fp16_scale_growth', 1e-3),
+        schedule_sampler=schedule_sampler,
+        weight_decay=kwargs.get('weight_decay', 0.0),
+        lr_anneal_steps=kwargs.get('lr_anneal_steps', 0),
+    ).run_loop()
 
-        # Find the latest checkpoint
-        checkpoints = glob.glob(os.path.join(out_dir, "model*.pt"))
-        if checkpoints:
-            latest_ckpt = max(checkpoints, key=os.path.getctime)
-            print(f"Diffusion training completed. Checkpoint: {latest_ckpt}")
-            return {"checkpoint": latest_ckpt}
-        else:
-            print("Warning: No checkpoint found after training")
-            return {"checkpoint": None}
+    # Find the latest checkpoint
+    checkpoints = glob.glob(os.path.join(out_dir, "model*.pt"))
+    if checkpoints:
+        latest_ckpt = max(checkpoints, key=os.path.getctime)
+        print(f"Diffusion training completed. Checkpoint: {latest_ckpt}")
+        return {"checkpoint": latest_ckpt}
+    else:
+        print("Warning: No checkpoint found after training")
+        return {"checkpoint": None}

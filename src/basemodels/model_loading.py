@@ -19,7 +19,8 @@ from basemodels.victim_wrapper import VictimWrapper
 from utils.path_config import PathConfig
 from utils.config_utils import load_config
 from attacks.utils import wsfeat_to_dws
-
+# from defences.adversarial_training import ATConfig
+from defences.AT_framework import ATConfig
 # ---------------------------------------------------------------------------
 # Wrapper nn.Modules (used by attack methods for INR-space PGD)
 # ---------------------------------------------------------------------------
@@ -172,15 +173,21 @@ def load_victim_model(
     path_config: PathConfig,
     inr_config,
     device: torch.device,
+    ckpt_path: Optional[Dict[str, str]] = None,
     testloader: Optional[DataLoader] = None,
     load_state: bool = True,
+    load_state_only_encoder: bool = False,
     return_wrapped: bool = False,
-    # at_type: Optional[str] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
-
-    ckpt_path = path_config.get_basemodel_checkpoint(
-        model=victim_model, dataset=dataset_name, inr_config=inr_config, latent_dim=kwargs.get("latent_dim", 256))
+    
+    if ckpt_path is None:
+        ckpt_path = path_config.get_basemodel_checkpoint(
+            model=victim_model, 
+            dataset=dataset_name, 
+            inr_config=inr_config, 
+            latent_dim=kwargs.get("latent_dim", 256), 
+        )
     
     if testloader is None and victim_model not in ['scalegmn', 'mwt']:
         testloader = load_testloader(siren_path=inr_config.get_inr_path(path_config.base_path, dataset_name),
@@ -231,7 +238,7 @@ def load_victim_model(
         else:
             nfnet.train()
 
-        if load_state and os.path.exists(clf_ckpt):
+        if load_state and os.path.exists(clf_ckpt) and not load_state_only_encoder:
             clf.load_state_dict(torch.load(clf_ckpt, weights_only=False)['clf'])
             clf.eval()
         else:
@@ -516,14 +523,20 @@ def load_victim_model(
         if os.path.exists(classifier_ckpt_path):
             clf_ckpt = torch.load(classifier_ckpt_path, weights_only=False, map_location=device)
             if "config" in clf_ckpt:
-                clf_cfg = clf_ckpt["config"]
-                classifier_layers = clf_cfg.get("layers_dim", classifier_layers)
-                num_classes = clf_cfg.get("num_classes", num_classes)
+                if isinstance(clf_ckpt['config'], ATConfig): # AT checkpoint
+                    encoder_state = {"encoder": {k.replace("model.", ""):v for k, v in clf_ckpt["victim_wrapped"].items() if k.startswith("model")}}
+                    encoder.load_state_dict(encoder_state["encoder"])
+
+                    clf_ckpt = {"net": {k.replace("clf.", ""):v for k, v in clf_ckpt["victim_wrapped"].items() if k.startswith("clf")}}
+                else:
+                    clf_cfg = clf_ckpt["config"]
+                    classifier_layers = clf_cfg.get("layers_dim", classifier_layers)
+                    num_classes = clf_cfg.get("num_classes", num_classes)
 
         classifier = FcClassifier(classifier_layers, num_classes).to(device)
 
-        if load_state and os.path.exists(classifier_ckpt_path):
-            clf_ckpt = torch.load(classifier_ckpt_path, weights_only=False, map_location=device)
+        if load_state and os.path.exists(classifier_ckpt_path) and not load_state_only_encoder:
+            # clf_ckpt = torch.load(classifier_ckpt_path, weights_only=False, map_location=device)
             classifier.load_state_dict(clf_ckpt["net"])
             classifier.eval()
             print(f"Loaded INR2Vec classifier from {classifier_ckpt_path}")

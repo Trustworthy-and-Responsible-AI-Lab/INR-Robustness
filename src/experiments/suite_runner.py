@@ -37,8 +37,8 @@ class DefenseConfig:
     name: str = "none"
     type: str = "none"
     params: Dict[str, Any] = field(default_factory=dict)
-    applicable_models: List[str] = field(default_factory=lambda: ["nft", "nfn", "scalegmn", "dws"])
-    applicable_datasets: List[str] = field(default_factory=lambda: ["mnist", "fashion", "cifar"])
+    applicable_models: List[str] = field(default_factory=lambda: ["nft", "nfn", "scalegmn", "dws", "inr2vec"])
+    applicable_datasets: List[str] = field(default_factory=lambda: ["mnist", "fashion", "cifar", "shapenet"])
     requires_training: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
@@ -59,8 +59,8 @@ class DefenseConfig:
             name=d.get("name", "none"),
             type=d.get("type", "none"),
             params=dict(d.get("params", {})),
-            applicable_models=list(d.get("applicable_models", ["nft", "nfn", "scalegmn", "dws"])),
-            applicable_datasets=list(d.get("applicable_datasets", ["mnist", "fashion", "cifar"])),
+            applicable_models=list(d.get("applicable_models", ["nft", "nfn", "scalegmn", "dws", "inr2vec"])),
+            applicable_datasets=list(d.get("applicable_datasets", ["mnist", "fashion", "cifar", "shapenet"])),
             requires_training=d.get("requires_training", False),
         )
 
@@ -217,45 +217,7 @@ class ExperimentSuite:
 
         return experiments
 
-    def _generate_ffn_experiments(self) -> List[ExperimentConfig]:
-        """Generate experiments for FFN (Fourier Feature Networks).
 
-        FFN experiments use a different INR representation with path:
-        {base_path}/raw/ffns/{dataset_name}/ffn_{label}s
-        """
-        experiments = []
-
-        models = self.config.get("models", [])
-        datasets = self.config.get("datasets", [])
-        attacks = self.config.get("attacks", [])
-
-        # Create FFN INR config
-        ffn_inr_config = INRConfig(inr_type="ffn")
-
-        # Cartesian product: models × datasets × attacks
-        for model, dataset, attack in itertools.product(models, datasets, attacks):
-            exp_id = f"{self.suite_name}_{dataset}_{model}_{attack.attack_type}_{len(experiments):03d}"
-
-            if attack.attack_type.startswith("i2e") and model.split("_")[0] in ["dws", "nfn", "scalegmn", "mwt"]:
-                continue
-            if model == "mwt" and attack.attack_type not in ["gaussian", "transfer"]:
-                continue
-
-            exp = ExperimentConfig(
-                experiment_id=exp_id,
-                suite_name=self.suite_name,
-                dataset=dataset,
-                victim_model=model,
-                attack_space=attack.attack_space,
-                attack_type=attack.attack_type,
-                inr_config=ffn_inr_config,
-                attack_params=dict(attack.get("params", {})),
-                base_path=self.base_path,
-            )
-            experiments.append(exp)
-
-        return experiments
-    
     def _generate_embedding_dim_ablation_experiments(self) -> List[ExperimentConfig]:
         """Generate experiments for INR ablation studies."""
         experiments = []
@@ -402,8 +364,6 @@ class ExperimentSuite:
             defense_name = defense_dict.get("name", "unnamed")
             defense_type = defense_dict.get("type", "none")
             defense_params = dict(defense_dict.get("params", {}))
-            applicable_models = defense_dict.get("applicable_models", models)
-            applicable_datasets = defense_dict.get("applicable_datasets", datasets)
             requires_training = defense_dict.get("requires_training", False)
 
             # Create DefenseConfig
@@ -411,8 +371,6 @@ class ExperimentSuite:
                 name=defense_name,
                 type=defense_type,
                 params=defense_params,
-                applicable_models=applicable_models,
-                applicable_datasets=applicable_datasets,
                 requires_training=requires_training,
             )
 

@@ -1,51 +1,44 @@
-# Experiment Suite 5: Defense Mechanisms
-# Evaluate four types of defense mechanisms against adversarial attacks
-#
-# Defense mechanisms:
-# 1. Gaussian Noise: Add gaussian noise to model inputs (randomized smoothing)
-# 2. Diffusion Denoising: Denoise perturbed inputs with reverse diffusion
-# 3. Embedding-space AT: Adversarial training in embedding space (NFT only)
-# 4. Full Pipeline AT: Adversarial training of the full INR-based classification pipeline
-suite_name: at_inr_eval                                                                                                                                                  
-description: "INR-space Adversarial Training"                                                                                                                            
-                                                                                                                                                                                
-defaults:                                                                                                                                                                      
-  base_path: /nfs/stak/users/hongsa/INR-Robustness                                                                                                                                      
-                                                                                                                                                                                
-inr_config:                                                                                                                                                                    
-  depth: 1                                                                                                                                                                     
-  width: 32                                                                                                                                                                    
-  scale: 30                                                                                                                                                                    
-  extra_aug: False                                                                                                                                                             
-  training_steps: 5000                                                                                                                                                         
-                                                                                                                                                                                
-models: [dws]  # Only models with encoder+classifier architecture                                                                                                     
-datasets: [mnist, fashion, cifar]                                                                                                                                              
-                                                                                                                                                                                
-defenses:                                                                                                                                                                      
-  - name: inr_at                                                                                                                                                         
-    type: inr_at    # Maps to at_type='inr' in train_adversarial                                                                                                   
-    params: {}                                                                                                                                                                   
-      # eps: 1.0            # Perturbation bound in embedding space                                                                                                              
-      # steps: 10           # PGD steps                                                                                                                                          
-      # alpha: 0.1          # Step size (optional, default: 2*eps/steps)                                                                                                         
-      # lambda_adv: 0.5     # Adversarial loss weight                                                                                                                            
-    applicable_models: [nft, nfn, dws, scalegmn, inr2vec]                                                                                                                                          
-    requires_training: true                                                                                                                                                    
-                                                                                                                                                                                
-attacks:                                                                                                                                                                       
-  - attack_space: inr                                                                                                                                                    
-    attack_type: i2i-fd                                                                                                                                                        
-    params:                                                                                                                                                                    
-      lr: 5.0e-05                                                                                                                                                              
-      epochs: 100                                                                                                                                                              
-                                                                                                                                                                                
-training:                                                                                                                                                                      
-  epochs: 100                                                                                                                                                                  
-  batch_size: 128                                                                                                                                                               
-  lr: 1.0e-04                                                                                                                                                                  
-                                                                                                                                                                                
-execution:                                                                                                                                                                     
+suite_name: at_inr_eval
+description: "INR-space Adversarial Training"
+
+defaults:
+  base_path: /workspace/INR-Robustness
+
+inr_config:
+  depth: 1
+  width: 32
+  scale: 30
+  extra_aug: False
+  training_steps: 5000
+  prefix: random_init_bz_no_isfirst
+
+models: [dws]  # Only models with encoder+classifier architecture
+datasets: [mnist] # , fashion, cifar]
+
+defenses:
+  - name: inr_at
+    type: inr_at
+    params:
+      eps: 1.0
+      steps: 10
+      alpha: 0.1
+      lambda_adv: 0.5
+      optim: adamw
+      epochs: 100
+      batch_size: 512
+      lr: 0.005
+      wd: 0.01
+    requires_training: true
+    
+
+attacks:
+  - attack_space: inr
+    attack_type: i2i-fd
+    params:
+      lr: 5.0e-05
+      epochs: 100
+
+execution:
   resume: true     
 # =============================================================================
 # Results Settings
@@ -55,24 +48,7 @@ results:
   progress: exp5_defense_inr_at_progress.json
   generate_plots: true
   plot_types:
-    - clean_vs_robust_tradeoff     # Clean accuracy vs robust accuracy
+    - clean_vs_robust_tradeoff
     - defense_comparison           # Compare defenses across attacks
     - defense_by_attack            # Defense effectiveness per attack type
     - defense_overhead             # Computational cost comparison
-
-# =============================================================================
-# Notes
-# =============================================================================
-# Experiment Matrix:
-# - 3 models (NFT, NFN, ScaleGMN)
-# - 3 datasets (MNIST, Fashion, CIFAR)
-# - 15 defense configurations (including baseline)
-# - 6 attack types
-#
-# Defense applicability:
-# - Gaussian noise: All models
-# - Diffusion denoising: NFT, NFN on CIFAR only (requires diffusion model)
-# - Embedding-space AT: NFT only (has explicit embedding space)
-# - Full pipeline AT: All models
-#
-# Total experiments: 3 × 3 × 15 × 6 = 810 (minus inapplicable combinations)

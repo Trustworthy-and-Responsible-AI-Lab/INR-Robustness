@@ -11,8 +11,7 @@ import torch
 from utils.path_config import PathConfig
 from utils.config_utils import load_config
 from utils.wandb_manager import WandbManager
-
-SPLIT_POINTS = {"cifar": [45000, 50000], "mnist": [55000, 60000], "fashion": [55000, 60000], "shapenet": None}  # Train/Val split at 55k for MNIST and FashionMNIST
+from attacks.utils import SPLIT_POINTS
 # ============================================================
 # Source directory path (for accessing config files that are part of source code)
 SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -126,7 +125,6 @@ def train_nft(dataset_name: str, base_path: str,
     # Extract INR config from kwargs
     inr_config = kwargs.get('inr_config', None)
     path_config = kwargs.get('path_config', None)
-    # ddp_info = kwargs.get('ddp_info', None)
     siren_path = inr_config.get_inr_path(base_path, dataset_name)
 
     latent_dim = kwargs.get('latent_dim', 256)

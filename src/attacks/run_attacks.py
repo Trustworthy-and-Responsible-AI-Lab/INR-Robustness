@@ -1,22 +1,19 @@
 import os
 import time
-import glob
-from typing import Any, Dict, Optional, List
 import torch
-from torch import nn
+from typing import Any, Dict, Optional
 from torch.utils.data import DataLoader
-from tqdm import tqdm
-from basemodels.utils.nfn.siren_utils import get_batch_inr
 from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset, get_SirenOriginalAndEmbeddingDataset
-from basemodels.model_loading import load_victim_model, load_victim_for_at
+from basemodels.utils.nfn.siren_utils import get_batch_inr
+from basemodels.model_loading import load_victim_model
 from basemodels.model_loading import load_transfer as run_train_transfer_surrogate
+
 from basemodels.training import *
 
 from utils.wandb_manager import WandbManager
 from utils.path_config import PathConfig
-from utils.config_utils import load_config
 
-from attacks.utils import BatchedINRBuilder, DEFAULT_EPS, DEFAULT_EPS_STD
+from attacks.utils import BatchedINRBuilder, SPLIT_POINTS
 from attacks.mwt_e2e_attack import main as run_end_to_end_attack
 from attacks.hypernet.train_hypernet.train_img_neural_process import main as run_train_hypernet
 from attacks.surrogate.train_surrogate import main as run_train_surrogate
@@ -33,18 +30,13 @@ from attacks.attack_methods import (
 
 # Defense imports
 from defences import (
-    create_defended_model,
-    DiffusionDenoiser,
-    DiffusionConfig,
-    create_diffusion_defense,
-    # Adversarial training
-    ATConfig,
-    EmbeddingSpaceAT,
-    INRSpaceAT,
+    # create_defended_model,
+    # DiffusionDenoiser,
+    # DiffusionConfig,
+    # create_diffusion_defense,
+    adversarial_training
 )
 
-DEFAULT_EPS = {"cifar": 0.03, "mnist": 0.3, "fashion": 0.1, "shapenet": 0.03}
-SPLIT_POINTS = {"mnist": [55000, 60000], "fashion": [55000, 60000], "cifar": [45000, 50000], "shapenet": None}
 class Attacks:
 
     # Supported configurations
@@ -98,24 +90,27 @@ class Attacks:
         if self.inr_config is not None:
             return self.inr_config.get_inr_path(self.base_path, self.dataset_name)
         return os.path.join(self.base_path, "sirens", f"siren_{self.dataset_name}_wts")
+    
+    def set_defense_config(self, defense_config: Dict[str, Any]):
 
-    def ensure_basemodel_trained(self, **kwargs) -> bool:
-        """Check if base model checkpoint exists, and train if not.
+        self.defense_config = defense_config
+        self.defense_enabled = defense_config.get("enabled", False)
+        self.defense_type = defense_config.get("type")
+        self.defense_params = defense_config.get("params", {})
 
-        This ensures that for INR ablation experiments, the base model is trained
-        on the specific INR configuration before running attacks.
+        if self.defense_type and self.defense_type not in self.SUPPORTED_DEFENSES:
+            raise ValueError(f"Unsupported defense type: {self.defense_type}. "
+                           f"Choose from {self.SUPPORTED_DEFENSES}")
 
-        Args:
-            **kwargs: Additional arguments passed to train_basemodel()
+    def ensure_basemodel_trained(self, **kwargs) -> Optional[Dict[str, str]]:
 
-        Returns:
-            True if model was already trained or training succeeded, False otherwise
-        """
         ckpt_path = self.path_config.get_basemodel_checkpoint(
             model=self.victim_model,
             dataset=self.dataset_name,
             inr_config=self.inr_config,
             latent_dim=kwargs.get('latent_dim', 256),
+            defense_type=self.defense_type if self.defense_enabled else None,
+            defense_params=self.defense_params if self.defense_enabled else None
         )
 
         basemodel_path = ckpt_path['basemodel']
@@ -139,13 +134,13 @@ class Attacks:
                         print(f"Resuming training {self.victim_model.upper()} encoder: {ckpt_path}")
                 else: 
                     print(f"Base model checkpoint found: {ckpt_path}")
-                    return True
+                    return ckpt_path
             elif kwargs.get('resume_training', False):
                 print(f"Resuming training {self.victim_model.upper()} encoder: {ckpt_path}")
                 kwargs['train_encoder'] = True
             else:
                 print(f"Base model checkpoint found: {ckpt_path}")
-                return True
+                return ckpt_path
         else:
             print(f"Base model checkpoint NOT found: {ckpt_path}")
         # print(f"Training {self.victim_model.upper()} for {self.dataset_name}...")
@@ -153,534 +148,106 @@ class Attacks:
         print(f"INR config: depth={self.inr_config.depth} width={self.inr_config.width} scale={self.inr_config.scale}")
 
         try:
-            result = self.train_basemodel(**kwargs)
+            if self.defense_enabled:
+                adv_result = self.train_adversarial(**kwargs)
+                result = {"model_type": adv_result["model_type"],
+                          "status": adv_result["status"]}
+                if self.victim_model in ["nft", "inr2vec"]:
+                    result['checkpoint'] = {"encoder": basemodel_path, "classifier": adv_result["checkpoint"]} 
+                else: 
+                    result['checkpoint'] = adv_result["checkpoint"]
+            else:
+                result = self.train_basemodel(**kwargs)
             # Check if training succeeded by checking result status and checkpoint existence
             if result.get("status") == "failed":
                 print(f"Base model training failed: {result.get('error', 'Unknown error')}")
-                return False
+                return None
             # Double-check checkpoint actually exists after training
-            if not os.path.exists(result.get('checkpoint')):
-                print(f"Training completed but checkpoint not found at: {result.get('checkpoint')}")
-                return False
+            if isinstance(result, dict):
+                if not os.path.exists(result['checkpoint']['encoder']) or not os.path.exists(result['checkpoint']['classifier']):
+                    print(f"Training completed but one or more checkpoints not found at: {result['checkpoint']}")
+                    return None
+            else:
+                if not os.path.exists(result.get('checkpoint')):
+                    print(f"Training completed but checkpoint not found at: {result.get('checkpoint')}")
+                    return None
             print(f"Base model training completed. Checkpoint saved to: {result.get('checkpoint')}")
-            return True
+            return ckpt_path
         except Exception as e:
             print(f"Failed to train base model: {e}")
-            return False
-
-    # ------------------------------
-    # Defense Integration
-    # ------------------------------
-    def set_defense_config(self, defense_config: Dict[str, Any]):
-        """Set defense configuration.
-
-        Args:
-            defense_config: Dictionary with keys:
-                - enabled: bool
-                - type: str ('gaussian_noise', 'diffusion', 'embedding_at', 'inr_at')
-                - params: dict (defense-specific parameters)
-
-        Example:
-            mgr.set_defense_config({
-                'enabled': True,
-                'type': 'gaussian_noise',
-                'params': {'sigma': 0.1, 'space': 'weight', 'num_samples': 1}
-            })
-        """
-        self.defense_config = defense_config
-        self.defense_enabled = defense_config.get("enabled", False)
-        self.defense_type = defense_config.get("type")
-        self.defense_params = defense_config.get("params", {})
-
-        if self.defense_type and self.defense_type not in self.SUPPORTED_DEFENSES:
-            raise ValueError(f"Unsupported defense type: {self.defense_type}. "
-                           f"Choose from {self.SUPPORTED_DEFENSES}")
-
-    def _get_at_type(self, defense_type: str = None) -> Optional[str]:
-        """Convert defense_type to at_type for path config.
-
-        Args:
-            defense_type: Defense type string, or None to use self.defense_type
-
-        Returns:
-            'embedding', 'inr', or None
-        """
-        dtype = defense_type if defense_type is not None else self.defense_type
-        if dtype in ('embedding_at', 'adversarial'):
-            return 'embedding'
-        elif dtype == 'inr_at':
-            return 'inr'
-        return None
-
-
-    def get_diffusion_denoiser(self) -> Optional[DiffusionDenoiser]:
-        """Get diffusion denoiser if defense is configured.
-
-        Returns:
-            DiffusionDenoiser instance or None
-        """
-        if not self.defense_enabled or self.defense_type != "diffusion":
             return None
 
-        config = DiffusionConfig(
-            timestep=self.defense_params.get("timestep", 100),
-            multistep=self.defense_params.get("multistep", False),
-            ddim_steps=self.defense_params.get("ddim_steps", 10),
-            mode=self.defense_params.get("mode", "denoise_only"),
-            model_path=self.defense_params.get("model_path"),
-        )
+    # def get_diffusion_denoiser(self) -> Optional[DiffusionDenoiser]:
+    #     """Get diffusion denoiser if defense is configured.
 
-        return DiffusionDenoiser(
-            dataset=self.dataset_name,
-            config=config,
-            device=str(self.device),
-        )
+    #     Returns:
+    #         DiffusionDenoiser instance or None
+    #     """
+    #     if not self.defense_enabled or self.defense_type != "diffusion":
+    #         return None
 
-    def train_adversarial(
-        self,
-        dataset_name: str,
-        base_path: str,
-        victim_model: str = "nft",
-        at_type: str = "embedding",
-        **kwargs
-    ) -> Dict[str, str]:
-        """
-        Train a model with adversarial training defense.
+    #     config = DiffusionConfig(
+    #         timestep=self.defense_params.get("timestep", 100),
+    #         multistep=self.defense_params.get("multistep", False),
+    #         ddim_steps=self.defense_params.get("ddim_steps", 10),
+    #         mode=self.defense_params.get("mode", "denoise_only"),
+    #         model_path=self.defense_params.get("model_path"),
+    #     )
 
-        Args:
-            dataset_name: 'mnist', 'fashion', or 'cifar'
-            base_path: Base path for data and checkpoints
-            victim_model: Base model type ('nft', 'nfn', 'dws', 'scalegmn', 'inr2vec')
-            at_type: Adversarial training type:
-                - 'embedding': Embedding-space AT (NFT, INR2Vec - models with encoder+classifier)
-                - 'inr': INR/weight-space AT with ICOP projection (all models)
-            **kwargs: Additional arguments:
-                - eps: Perturbation bound (default: dataset-specific)
-                - steps: PGD steps (default: 20)
-                - alpha: Step size (default: 2*eps/steps)
-                - lambda_adv: Adversarial loss weight (default: 0.5)
-                - num_epochs: Training epochs (default: 100)
-                - batch_size: Batch size (default: 64)
-                - lr: Learning rate (default: 1e-4)
-                - inr_config: Optional INR config for ablation
-                - wandb_manager: Optional WandbManager
+    #     return DiffusionDenoiser(
+    #         dataset=self.dataset_name,
+    #         config=config,
+    #         device=str(self.device),
+    #     )
 
-        Returns:
-            Dict with checkpoint paths
-        """
-        from torch.optim import AdamW
-        from torch.utils.data import DataLoader
-        from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset
-        from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
+    # def _load_surrogate_for_defense(self, testloader: DataLoader) -> tuple:
+    #     """
+    #     Load surrogate model for diffusion defense with surrogate mode.
 
-        # Extract config
-        inr_config = kwargs.get('inr_config', None)
-        wandb_manager = kwargs.get('wandb_manager', None)
+    #     Returns:
+    #         Tuple of (surrogate, weight_shapes, bias_shapes) or (None, None, None) if not available
+    #     """
+    #     from src.attacks.surrogate.train_surrogate import I2IMLP, get_inr_param_count_from_shapes
+    #     from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
 
-        path_config = PathConfig(base_path=base_path)
+    #     side = 32 if self.dataset_name == "cifar" else 28
+    #     c_out = 3 if self.dataset_name == "cifar" else 1
 
-        # Get siren path
-        siren_path = kwargs.get('siren_path', None)
-        if siren_path is None and inr_config is not None:
-            siren_path = inr_config.get_inr_path(base_path, dataset_name)
+    #     # Get weight/bias shapes from first batch
+    #     first_batch = next(iter(testloader))
+    #     # first_batch[1] is the INR weights tuple: (weights_tuple, biases_tuple)
+    #     sample_wsfeat = WeightSpaceFeatures(*first_batch[1]).to("cpu")
+    #     weight_shapes = [tuple(w.shape[1:]) for w in sample_wsfeat.weights]
+    #     bias_shapes = [tuple(b.shape[1:]) for b in sample_wsfeat.biases]
 
-        # Setup directories
-        defense_dir = path_config.get_basemodel_dir(model=victim_model, dataset=dataset_name, inr_config=inr_config, at_type=at_type)
+    #     total_params = get_inr_param_count_from_shapes(weight_shapes, bias_shapes)
 
-        os.makedirs(defense_dir, exist_ok=True)
+    #     # Create surrogate model
+    #     surrogate = I2IMLP(
+    #         in_features=c_out * side * side,
+    #         out_features=total_params,
+    #         hidden_features=512,
+    #         hidden_layers=3,
+    #     ).to(self.device)
 
-        # Dataset
-        data_path = os.path.join(base_path, "raw")
-        split_points = {"mnist": [55000, 60000], "fashion": [55000, 60000], "cifar": [45000, 50000]}
-        dataset_split_points = split_points.get(dataset_name, [55000, 60000])
-        siren_prefix = inr_config.prefix if inr_config else None
-
-        train_dataset = get_SirenAdnOriginalDataset(
-            siren_path=siren_path,
-            siren_prefix=siren_prefix,
-            data_path=data_path,
-            split="train",
-            split_points=dataset_split_points,
-        )
-
-        batch_size = kwargs.get('batch_size', 64)
-        train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=4)
-
-        # AT Config
-        at_config = ATConfig(
-            eps=kwargs.get('eps', DEFAULT_EPS[dataset_name] if at_type == "inr" else DEFAULT_EPS_STD[dataset_name]),
-            steps=kwargs.get('steps', 20),
-            alpha=kwargs.get('alpha', None),
-            lambda_adv=kwargs.get('lambda_adv', 0.5),
-            random_start=kwargs.get('random_start', True),
-        )
-        if at_config.alpha is None:
-            at_config.alpha = 2 * at_config.eps / at_config.steps
-
-        # Load base model and create AT trainer
-        device = kwargs.get('device', 'cuda')
-
-        if at_type == "embedding":
-            # Embedding-space AT for models with encoder+classifier architecture
-            if victim_model not in ("nft", "inr2vec"):
-                raise ValueError(f"Embedding AT only supports 'nft' and 'inr2vec', got '{victim_model}'")
-
-            # Load the victim model using helper function
-            victim_dict = self._load_victim_model(
-                victim_model=victim_model,
-                dataset_name=dataset_name,
-                base_path=base_path,
-                device=device,
-                inr_config=inr_config,
-                path_config=path_config,
-                testloader=train_loader,
-                at_type="embedding"
-            )
-
-            # Create unified model that takes wsfeat -> logits
-            victim_wrapper = VictimWrapper(
-                model_type=victim_model,
-                model_dict=victim_dict,
-                device=device
-            )
-
-            # Create AT trainer
-            at_trainer = EmbeddingSpaceAT(victim_wrapper, at_config)
-
-            # Optimizer (only classifier for embedding-space AT)
-            # optimizer = AdamW(classifier.parameters(), lr=kwargs.get('lr', 1e-4))
-            # model_to_save = {'encoder': encoder, 'classifier': classifier}
-            optimizer = AdamW(victim_wrapper.parameters(), lr=kwargs.get('lr', 1e-4))
-            model_to_save = {'victim_wrapper': victim_wrapper}
-
-        elif at_type == "inr":
-            # INR/weight-space AT with ICOP projection for any model type
-
-            # Load the victim model using helper function
-            victim_dict = self._load_victim_model(
-                victim_model=victim_model,
-                dataset_name=dataset_name,
-                base_path=base_path,
-                device=device,
-                inr_config=inr_config,
-                path_config=path_config,
-                testloader=train_loader,
-                at_type="inr"
-            )
-
-            # Create unified model that takes wsfeat -> logits
-            victim_wrapper = VictimWrapper(
-                model_type=victim_model,
-                model_dict=victim_dict,
-                device=device
-            )
-
-            # Create renderer for ICOP projection
-            sidelen = 28 if dataset_name in ("mnist", "fashion") else 32
-            c_out = 1 if dataset_name in ("mnist", "fashion") else 3
-            # hidden_features = inr_config.width if inr_config else 32
-            # hidden_layers = inr_config.depth if inr_config else 1
-            # first_omega_0 = inr_config.scale if inr_config else 30.0
-
-            # renderer = 
-            # 
-            # 
-            # BatchedINRBuilder(
-            #     sidelen=sidelen,
-            #     c_out=c_out,
-            #     hidden_features=32,
-            #     hidden_layers=1,
-            #     first_omega_0=30,
-            #     hidden_omega_0=30,
-            #     device=device,
-            # )
-            batched_renderer, initial_params = get_batch_inr(self.dataset_name)  # dset_type 매칭
-            # import pdb; pdb.set_trace()
-            # Create INR-space AT trainer
-            # eps_img = kwargs.get('eps_img', at_config.eps)
-            at_trainer = INRSpaceAT(
-                model=victim_wrapper,
-                config=at_config,
-                renderer=batched_renderer,
-                # eps_img=eps_img,
-            )
-
-            # Optimizer for INR-space AT (all trainable parameters)
-            optimizer = AdamW(victim_wrapper.parameters(), lr=kwargs.get('lr', 1e-4))
-            model_to_save = {'victim_wrapper': victim_wrapper}
-
-        else:
-            raise ValueError(f"Unknown AT type: '{at_type}'. Supported: 'embedding', 'inr'")
-
-        # Training loop
-        num_epochs = kwargs.get('num_epochs', 100)
-        best_adv_acc = 0.0
-        total_batches = len(train_loader)
-
-        print(f"Starting adversarial training: {at_type} on {victim_model}")
-        print(f"AT Config: eps={at_config.eps}, steps={at_config.steps}, lambda_adv={at_config.lambda_adv}")
-        print(f"Training for {num_epochs} epochs, {total_batches} batches per epoch")
-        print(f"Defense checkpoint will be saved to: {defense_dir}")
-        import sys
-        sys.stdout.flush()
-
-        for epoch in range(num_epochs):
-            at_trainer.train()
-            epoch_metrics = {'total_loss': 0, 'clean_loss': 0, 'adv_loss': 0, 'clean_acc': 0, 'adv_acc': 0}
-            num_batches = 0
-
-            print(f"\n[Epoch {epoch+1}/{num_epochs}]")
-            sys.stdout.flush()
-
-            for batch_idx, batch in enumerate(train_loader):
-                params, img, encoder_B, label = batch
-                wsfeat = WeightSpaceFeatures(*params).to(device)
-                img = img.to(device)
-                encoder_B = encoder_B.to(device)
-                label = label.to(device)
-
-                # Both EmbeddingSpaceAT and INRSpaceAT use wsfeat-only train_step
-                metrics = at_trainer.train_step(wsfeat, label, optimizer)
-
-                for k, v in metrics.items():
-                    epoch_metrics[k] += v
-                num_batches += 1
-
-                # Log every 10 batches
-                if (batch_idx + 1) % 10 == 0 or batch_idx == 0:
-                    avg_loss = epoch_metrics['total_loss'] / num_batches
-                    avg_clean_acc = epoch_metrics['clean_acc'] / num_batches
-                    avg_adv_acc = epoch_metrics['adv_acc'] / num_batches
-                    print(f"  Batch {batch_idx+1}/{total_batches} - Loss: {avg_loss:.4f}, Clean: {avg_clean_acc:.4f}, Adv: {avg_adv_acc:.4f}")
-                    sys.stdout.flush()
-
-            # Average metrics
-            for k in epoch_metrics:
-                epoch_metrics[k] /= num_batches
-
-            if wandb_manager is not None:
-                wandb_manager.log({f"at/{k}": v for k, v in epoch_metrics.items()})
-            print(f"Epoch {epoch+1}/{num_epochs} Summary - Loss: {epoch_metrics['total_loss']:.4f}, "
-                f"Clean Acc: {epoch_metrics['clean_acc']:.4f}, Adv Acc: {epoch_metrics['adv_acc']:.4f}")
-            sys.stdout.flush()
-
-            # Save best model
-            if epoch_metrics['adv_acc'] > best_adv_acc:
-                best_adv_acc = epoch_metrics['adv_acc']
-                save_dict = {
-                    'config': at_config,
-                    'epoch': epoch,
-                    'adv_acc': best_adv_acc,
-                    'at_type': at_type,
-                    'victim_model': victim_model,
-                }
-                for name, model in model_to_save.items():
-                    save_dict[name] = model.state_dict()
-                torch.save(save_dict, os.path.join(defense_dir, "best.pt"))
-
-        # Save final model
-        save_dict = {
-            'config': at_config,
-            'epoch': num_epochs - 1,
-            'at_type': at_type,
-            'victim_model': victim_model,
-        }
-        for name, model in model_to_save.items():
-            save_dict[name] = model.state_dict()
-        torch.save(save_dict, os.path.join(defense_dir, "last.pt"))
-
-        print(f"Adversarial training completed. Best adv acc: {best_adv_acc:.4f}")
-        return {"checkpoint": os.path.join(defense_dir, "best.pt"), "adv_acc": best_adv_acc}
-
-
-    def train_diffusion(
-        self,
-        dataset_name: str,
-        base_path: str,
-        **kwargs
-    ) -> Dict[str, str]:
-        """
-        Train a diffusion model for denoising defense.
-
-        Args:
-            dataset_name: 'mnist', 'fashion', or 'cifar'
-            base_path: Base path for data and checkpoints
-            **kwargs: Additional arguments:
-                - image_size: Image size (default: 28 for mnist/fashion, 32 for cifar)
-                - num_channels: UNet channels (default: 128)
-                - num_res_blocks: Number of residual blocks (default: 3)
-                - diffusion_steps: Diffusion timesteps (default: 1000)
-                - noise_schedule: 'linear' or 'cosine' (default: 'cosine')
-                - batch_size: Batch size (default: 128)
-                - lr: Learning rate (default: 1e-4)
-                - num_iterations: Training iterations (default: 500000)
-                - save_interval: Checkpoint save interval (default: 10000)
-                - wandb_manager: Optional WandbManager
-
-        Returns:
-            Dict with checkpoint path
-        """
-        import sys
-        diffusion_path = os.path.join(self.base_path, "defences", "improved-diffusion")
-        if diffusion_path not in sys.path:
-            sys.path.insert(0, diffusion_path)
-
-        from improved_diffusion import dist_util, logger
-        from improved_diffusion.image_datasets import load_data
-        from improved_diffusion.resample import create_named_schedule_sampler
-        from improved_diffusion.script_util import create_model_and_diffusion
-        from improved_diffusion.train_util import TrainLoop
-
-        # Setup output directory
-        path_config = PathConfig(base_path=base_path)
-        out_dir = os.path.join(base_path, "defences", "diffusion", dataset_name)
-        os.makedirs(out_dir, exist_ok=True)
-
-        # Configure logger
-        logger.configure(dir=out_dir)
-
-        # Dataset-specific defaults
-        if dataset_name == "cifar":
-            default_image_size = 32
-            default_channels = 3
-        else:  # mnist, fashion
-            default_image_size = 28
-            default_channels = 1
-
-        # Model and diffusion config
-        image_size = kwargs.get('image_size', default_image_size)
-        num_channels = kwargs.get('num_channels', 128)
-        num_res_blocks = kwargs.get('num_res_blocks', 3)
-        diffusion_steps = kwargs.get('diffusion_steps', 1000)
-        noise_schedule = kwargs.get('noise_schedule', 'cosine')
-
-        model_kwargs = {
-            'image_size': image_size,
-            'num_channels': num_channels,
-            'num_res_blocks': num_res_blocks,
-            'num_heads': kwargs.get('num_heads', 4),
-            'num_heads_upsample': kwargs.get('num_heads_upsample', -1),
-            'attention_resolutions': kwargs.get('attention_resolutions', '16,8'),
-            'dropout': kwargs.get('dropout', 0.0),
-            'learn_sigma': kwargs.get('learn_sigma', True),
-            'sigma_small': kwargs.get('sigma_small', False),
-            'class_cond': kwargs.get('class_cond', False),
-            'diffusion_steps': diffusion_steps,
-            'noise_schedule': noise_schedule,
-            'timestep_respacing': kwargs.get('timestep_respacing', ''),
-            'use_kl': kwargs.get('use_kl', False),
-            'predict_xstart': kwargs.get('predict_xstart', False),
-            'rescale_timesteps': kwargs.get('rescale_timesteps', True),
-            'rescale_learned_sigmas': kwargs.get('rescale_learned_sigmas', True),
-            'use_checkpoint': kwargs.get('use_checkpoint', False),
-            'use_scale_shift_norm': kwargs.get('use_scale_shift_norm', True),
-            'in_channels': default_channels,
-        }
-
-        print(f"Creating diffusion model for {dataset_name}...")
-        model, diffusion = create_model_and_diffusion(**model_kwargs)
-        model.to(dist_util.dev())
-
-        schedule_sampler = create_named_schedule_sampler(
-            kwargs.get('schedule_sampler', 'uniform'), diffusion
-        )
-
-        # Data loader
-        data_path = os.path.join(base_path, "raw")
-        batch_size = kwargs.get('batch_size', 128)
-
-        print(f"Loading data from {data_path}...")
-        data = load_data(
-            data_name=dataset_name,
-            data_dir=data_path,
-            batch_size=batch_size,
-            image_size=image_size,
-            class_cond=model_kwargs['class_cond'],
-        )
-
-        # Training
-        print(f"Starting diffusion training...")
-        print(f"  Image size: {image_size}")
-        print(f"  Channels: {default_channels}")
-        print(f"  Diffusion steps: {diffusion_steps}")
-        print(f"  Noise schedule: {noise_schedule}")
-
-        TrainLoop(
-            model=model,
-            diffusion=diffusion,
-            data=data,
-            batch_size=batch_size,
-            microbatch=kwargs.get('microbatch', -1),
-            lr=kwargs.get('lr', 1e-4),
-            ema_rate=kwargs.get('ema_rate', '0.9999'),
-            log_interval=kwargs.get('log_interval', 100),
-            save_interval=kwargs.get('save_interval', 10000),
-            resume_checkpoint=kwargs.get('resume_checkpoint', ''),
-            use_fp16=kwargs.get('use_fp16', False),
-            fp16_scale_growth=kwargs.get('fp16_scale_growth', 1e-3),
-            schedule_sampler=schedule_sampler,
-            weight_decay=kwargs.get('weight_decay', 0.0),
-            lr_anneal_steps=kwargs.get('lr_anneal_steps', 0),
-        ).run_loop()
-
-        # Find the latest checkpoint
-        checkpoints = glob.glob(os.path.join(out_dir, "model*.pt"))
-        if checkpoints:
-            latest_ckpt = max(checkpoints, key=os.path.getctime)
-            print(f"Diffusion training completed. Checkpoint: {latest_ckpt}")
-            return {"checkpoint": latest_ckpt}
-        else:
-            print("Warning: No checkpoint found after training")
-            return {"checkpoint": None}
-
-    def _load_surrogate_for_defense(self, testloader: DataLoader) -> tuple:
-        """
-        Load surrogate model for diffusion defense with surrogate mode.
-
-        Returns:
-            Tuple of (surrogate, weight_shapes, bias_shapes) or (None, None, None) if not available
-        """
-        from src.attacks.surrogate.train_surrogate import I2IMLP, get_inr_param_count_from_shapes
-        from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
-
-        side = 32 if self.dataset_name == "cifar" else 28
-        c_out = 3 if self.dataset_name == "cifar" else 1
-
-        # Get weight/bias shapes from first batch
-        first_batch = next(iter(testloader))
-        # first_batch[1] is the INR weights tuple: (weights_tuple, biases_tuple)
-        sample_wsfeat = WeightSpaceFeatures(*first_batch[1]).to("cpu")
-        weight_shapes = [tuple(w.shape[1:]) for w in sample_wsfeat.weights]
-        bias_shapes = [tuple(b.shape[1:]) for b in sample_wsfeat.biases]
-
-        total_params = get_inr_param_count_from_shapes(weight_shapes, bias_shapes)
-
-        # Create surrogate model
-        surrogate = I2IMLP(
-            in_features=c_out * side * side,
-            out_features=total_params,
-            hidden_features=512,
-            hidden_layers=3,
-        ).to(self.device)
-
-        # Try to load pre-trained surrogate
-        surrogate_dir = self.path_config.get_attack_checkpoint_dir(
-            attack_type="i2i-naive",
-            dataset=self.dataset_name,
-            victim_model=self.victim_model,
-            inr_params=self.inr_config,
-        )
-        surrogate_ckpt = os.path.join(surrogate_dir, "best_surrogate.pt")
-        if os.path.exists(surrogate_ckpt):
-            print(f"Loading surrogate for defense from {surrogate_ckpt}")
-            surrogate.load_state_dict(torch.load(surrogate_ckpt, weights_only=False, map_location=self.device))
-            surrogate.eval()
-            return surrogate, weight_shapes, bias_shapes
-        else:
-            print(f"Warning: Surrogate not found at {surrogate_ckpt}")
-            print("Cannot use surrogate defense mode without trained surrogate.")
-            print("Falling back to denoise_only mode (using pre-computed INR weights).")
-            return None, None, None
+    #     # Try to load pre-trained surrogate
+    #     surrogate_dir = self.path_config.get_attack_checkpoint_dir(
+    #         attack_type="i2i-naive",
+    #         dataset=self.dataset_name,
+    #         victim_model=self.victim_model,
+    #         inr_params=self.inr_config,
+    #     )
+    #     surrogate_ckpt = os.path.join(surrogate_dir, "best_surrogate.pt")
+    #     if os.path.exists(surrogate_ckpt):
+    #         print(f"Loading surrogate for defense from {surrogate_ckpt}")
+    #         surrogate.load_state_dict(torch.load(surrogate_ckpt, weights_only=False, map_location=self.device))
+    #         surrogate.eval()
+    #         return surrogate, weight_shapes, bias_shapes
+    #     else:
+    #         print(f"Warning: Surrogate not found at {surrogate_ckpt}")
+    #         print("Cannot use surrogate defense mode without trained surrogate.")
+    #         print("Falling back to denoise_only mode (using pre-computed INR weights).")
+    #         return None, None, None
 
 
     def get_result_dict(self, result: Any = None) -> Dict[str, Any]:
@@ -712,9 +279,6 @@ class Attacks:
 
         return standardized
 
-    # ------------------------------
-    # Training API
-    # ------------------------------
     def train_basemodel(
         self,
         model_type: str = None,
@@ -723,15 +287,10 @@ class Attacks:
     ) -> Dict[str, Any]:
         
         model_type = model_type or self.victim_model
-        # gpu_ids = gpu_ids or self.gpu_ids
-
-        # if model_type not in self.SUPPORTED_MODELS:
-        #     raise ValueError(f"Unsupported model_type: {model_type}. Choose from {self.SUPPORTED_MODELS}")
         is_main = self.ddp_info['rank'] == 0
         if is_main:
             print(f"\n{'='*60}")
             print(f"Training {model_type.upper()} on {self.dataset_name.upper()}")
-            # print(f"Using GPUs: {gpu_ids}")
             print(f"{'='*60}\n")
 
         training_func_map = {
@@ -759,7 +318,45 @@ class Attacks:
             else:
                 print(f"  Checkpoint: {result}")
             if is_main: print(f"{'='*60}\n")
+            return {"model_type": model_type, "checkpoint": result, "status": "success"}
 
+        except Exception as e:
+            if is_main: print(f"Training failed for {model_type}: {e}")
+            import traceback
+            traceback.print_exc()
+            return {"model_type": model_type, "error": str(e), "status": "failed"}
+        
+    def train_adversarial(
+        self,
+        model_type: str = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        kwargs['attack_space'] = 'image' if self.defense_type == "inr_at" else 'embedding'
+
+        model_type = model_type or self.victim_model
+        is_main = self.ddp_info['rank'] == 0
+        if is_main:
+            print(f"\n{'='*60}")
+            print(f"Training Adversarial {model_type.upper()} on {self.dataset_name.upper()}")
+            print(f"{'='*60}\n")
+
+        try:
+            result = adversarial_training(
+                dataset_name=self.dataset_name,
+                device=self.device,
+                at_type=self.defense_type,
+                params=self.defense_params,
+                **kwargs
+            )
+            if is_main:
+                print(f"\n{'='*60}")
+                print(f"Training completed for {model_type.upper()}")
+            if isinstance(result, dict):
+                for key, path in result.items():
+                    if is_main: print(f"  {key}: {path}")
+            else:
+                print(f"  Checkpoint: {result}")
+            if is_main: print(f"{'='*60}\n")
             return {"model_type": model_type, "checkpoint": result, "status": "success"}
 
         except Exception as e:
@@ -768,360 +365,360 @@ class Attacks:
             traceback.print_exc()
             return {"model_type": model_type, "error": str(e), "status": "failed"}
 
+    
+    # def train_defense(
+    #     self,
+    #     defense_type: str = None,
+    #     **kwargs: Any,
+    # ) -> Dict[str, Any]:
 
-    def train_defense(
-        self,
-        defense_type: str = None,
-        **kwargs: Any,
-    ) -> Dict[str, Any]:
+    #     if defense_type is None:
+    #         raise ValueError(
+    #             "defense_type must be specified. "
+    #             f"Supported types: 'adversarial', 'embedding_at', 'inr_at', 'diffusion'"
+    #         )
 
-        if defense_type is None:
-            raise ValueError(
-                "defense_type must be specified. "
-                f"Supported types: 'adversarial', 'embedding_at', 'inr_at', 'diffusion'"
-            )
+    #     print(f"\n{'='*60}")
+    #     print(f"Training defense: {defense_type.upper()}")
+    #     print(f"Dataset: {self.dataset_name.upper()}, Base model: {self.victim_model.upper()}")
+    #     print(f"{'='*60}\n")
 
-        print(f"\n{'='*60}")
-        print(f"Training defense: {defense_type.upper()}")
-        print(f"Dataset: {self.dataset_name.upper()}, Base model: {self.victim_model.upper()}")
-        print(f"{'='*60}\n")
+    #     kwargs['inr_config'] = self.inr_config
+    #     kwargs['siren_path'] = self.inr_config.get_inr_path(self.base_path, self.dataset_name)
+    #     kwargs['prefix'] = self.inr_config.prefix
 
-        kwargs['inr_config'] = self.inr_config
-        kwargs['siren_path'] = self.inr_config.get_inr_path(self.base_path, self.dataset_name)
-        kwargs['prefix'] = self.inr_config.prefix
+    #     # Pass wandb manager if available
+    #     if hasattr(self, 'wandb_manager') and self.wandb_manager is not None:
+    #         kwargs['wandb_manager'] = self.wandb_manager
 
-        # Pass wandb manager if available
-        if hasattr(self, 'wandb_manager') and self.wandb_manager is not None:
-            kwargs['wandb_manager'] = self.wandb_manager
+    #     try:
+    #         if defense_type in ('adversarial', 'embedding_at'):
+    #             result = self.train_adversarial(
+    #                 dataset_name=self.dataset_name,
+    #                 base_path=self.base_path,
+    #                 victim_model=self.victim_model,
+    #                 at_type='embedding',
+    #                 attack_type=self.attack_type,
+    #                 **kwargs
+    #             )
+    #         elif defense_type == 'inr_at':
+    #             result = self.train_adversarial(
+    #                 dataset_name=self.dataset_name,
+    #                 base_path=self.base_path,
+    #                 victim_model=self.victim_model,
+    #                 at_type='inr',
+    #                 attack_type=self.attack_type,
+    #                 **kwargs
+    #             )
+    #         elif defense_type == 'diffusion':
+    #             result = train_diffusion(
+    #                 dataset_name=self.dataset_name,
+    #                 base_path=self.base_path,
+    #                 **kwargs
+    #             )
+    #         else:
+    #             raise ValueError(
+    #                 f"Unknown defense_type: {defense_type}. "
+    #                 f"Supported: 'adversarial', 'embedding_at', 'inr_at', 'diffusion'"
+    #             )
 
-        try:
-            if defense_type in ('adversarial', 'embedding_at'):
-                result = self.train_adversarial(
-                    dataset_name=self.dataset_name,
-                    base_path=self.base_path,
-                    victim_model=self.victim_model,
-                    at_type='embedding',
-                    attack_type=self.attack_type,
-                    **kwargs
-                )
-            elif defense_type == 'inr_at':
-                result = self.train_adversarial(
-                    dataset_name=self.dataset_name,
-                    base_path=self.base_path,
-                    victim_model=self.victim_model,
-                    at_type='inr',
-                    attack_type=self.attack_type,
-                    **kwargs
-                )
-            elif defense_type == 'diffusion':
-                result = train_diffusion(
-                    dataset_name=self.dataset_name,
-                    base_path=self.base_path,
-                    **kwargs
-                )
-            else:
-                raise ValueError(
-                    f"Unknown defense_type: {defense_type}. "
-                    f"Supported: 'adversarial', 'embedding_at', 'inr_at', 'diffusion'"
-                )
+    #         print(f"\n{'='*60}")
+    #         print(f"Defense training completed: {defense_type.upper()}")
+    #         if isinstance(result, dict):
+    #             for key, value in result.items():
+    #                 print(f"  {key}: {value}")
+    #         print(f"{'='*60}\n")
 
-            print(f"\n{'='*60}")
-            print(f"Defense training completed: {defense_type.upper()}")
-            if isinstance(result, dict):
-                for key, value in result.items():
-                    print(f"  {key}: {value}")
-            print(f"{'='*60}\n")
+    #         return {"defense_type": defense_type, "result": result, "status": "success"}
 
-            return {"defense_type": defense_type, "result": result, "status": "success"}
+    #     except Exception as e:
+    #         print(f"Defense training failed for {defense_type}: {e}")
+    #         import traceback
+    #         traceback.print_exc()
+    #         return {"defense_type": defense_type, "error": str(e), "status": "failed"}
 
-        except Exception as e:
-            print(f"Defense training failed for {defense_type}: {e}")
-            import traceback
-            traceback.print_exc()
-            return {"defense_type": defense_type, "error": str(e), "status": "failed"}
+    # def evaluate_with_defense(
+    #     self,
+    #     defense_type: str,
+    #     defense_checkpoint: str = None,
+    #     attack_type: str = None,
+    #     **kwargs: Any,
+    # ) -> Dict[str, Any]:
 
-    def evaluate_with_defense(
-        self,
-        defense_type: str,
-        defense_checkpoint: str = None,
-        attack_type: str = None,
-        **kwargs: Any,
-    ) -> Dict[str, Any]:
+    #     from torch.utils.data import DataLoader
+    #     from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset
+    #     from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
 
-        from torch.utils.data import DataLoader
-        from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset
-        from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
+    #     attack_type = attack_type or self.attack_type
 
-        attack_type = attack_type or self.attack_type
+    #     print(f"\n{'='*60}")
+    #     print(f"Evaluating defense: {defense_type.upper()}")
+    #     print(f"Dataset: {self.dataset_name.upper()}, Attack: {attack_type.upper()}")
+    #     print(f"{'='*60}\n")
 
-        print(f"\n{'='*60}")
-        print(f"Evaluating defense: {defense_type.upper()}")
-        print(f"Dataset: {self.dataset_name.upper()}, Attack: {attack_type.upper()}")
-        print(f"{'='*60}\n")
+    #     # Setup test dataset
+    #     siren_path = self.get_siren_path()
+    #     data_path = os.path.join(self.base_path, "raw")
+    #     split_points = {"mnist": [55000, 60000], "fashion": [55000, 60000], "cifar": [45000, 50000]}
+    #     dataset_split_points = split_points.get(self.dataset_name, [55000, 60000])
+    #     siren_prefix = self.inr_config.prefix if self.inr_config else None
 
-        # Setup test dataset
-        siren_path = self.get_siren_path()
-        data_path = os.path.join(self.base_path, "raw")
-        split_points = {"mnist": [55000, 60000], "fashion": [55000, 60000], "cifar": [45000, 50000]}
-        dataset_split_points = split_points.get(self.dataset_name, [55000, 60000])
-        siren_prefix = self.inr_config.prefix if self.inr_config else None
+    #     test_dataset = get_SirenAdnOriginalDataset(
+    #         siren_path=siren_path,
+    #         siren_prefix=siren_prefix,
+    #         data_path=data_path,
+    #         split="test",
+    #         split_points=dataset_split_points,
+    #     )
 
-        test_dataset = get_SirenAdnOriginalDataset(
-            siren_path=siren_path,
-            siren_prefix=siren_prefix,
-            data_path=data_path,
-            split="test",
-            split_points=dataset_split_points,
-        )
+    #     batch_size = kwargs.get('batch_size', 64)
+    #     test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False, num_workers=4)
 
-        batch_size = kwargs.get('batch_size', 64)
-        test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False, num_workers=4)
+    #     # Load defended model based on defense type
+    #     if defense_type in ('adversarial', 'embedding_at', 'inr_at'):
+    #         # Load adversarially trained model
+    #         if defense_checkpoint is None:
+    #             at_type = 'embedding' if defense_type in ('adversarial', 'embedding_at') else 'inr'
+    #             defense_checkpoint = os.path.join(
+    #                 self.path_config.get_basemodel_dir(
+    #                     model=self.victim_model, dataset=self.dataset_name, inr_config=self.inr_config, at_type=at_type
+    #                 ),
+    #                 "best.pt"
+    #             )
 
-        # Load defended model based on defense type
-        if defense_type in ('adversarial', 'embedding_at', 'inr_at'):
-            # Load adversarially trained model
-            if defense_checkpoint is None:
-                at_type = 'embedding' if defense_type in ('adversarial', 'embedding_at') else 'inr'
-                defense_checkpoint = os.path.join(
-                    self.path_config.get_basemodel_dir(
-                        model=self.victim_model, dataset=self.dataset_name, inr_config=self.inr_config, at_type=at_type
-                    ),
-                    "best.pt"
-                )
+    #         if not os.path.exists(defense_checkpoint):
+    #             raise FileNotFoundError(f"Defense checkpoint not found: {defense_checkpoint}")
 
-            if not os.path.exists(defense_checkpoint):
-                raise FileNotFoundError(f"Defense checkpoint not found: {defense_checkpoint}")
+    #         ckpt = torch.load(defense_checkpoint, weights_only=False)
 
-            ckpt = torch.load(defense_checkpoint, weights_only=False)
+    #         # Reconstruct the model based on saved info
+    #         if ckpt.get('at_type') == 'embedding' or defense_type in ('adversarial', 'embedding_at'):
+    #             # Load NFT components
+    #             victim_dict = load_victim_model(   
+    #                 victim_model=self.victim_model,
+    #                 dataset_name=self.dataset_name,
+    #                 base_path=self.base_path,
+    #                 device=self.device,
+    #                 inr_config=self.inr_config,
+    #                 path_config=self.path_config,
+    #                 train_loader=test_loader,
+    #                 at_type="embedding"
+    #             )
 
-            # Reconstruct the model based on saved info
-            if ckpt.get('at_type') == 'embedding' or defense_type in ('adversarial', 'embedding_at'):
-                # Load NFT components
-                victim_dict = load_victim_model(   
-                    victim_model=self.victim_model,
-                    dataset_name=self.dataset_name,
-                    base_path=self.base_path,
-                    device=self.device,
-                    inr_config=self.inr_config,
-                    path_config=self.path_config,
-                    train_loader=test_loader,
-                    at_type="embedding"
-                )
+    #             # Load saved weights
+    #             if 'encoder' in ckpt and ckpt['encoder'] is not None:
+    #                 victim_dict['nfnet'].load_state_dict(ckpt['encoder'])
+    #             if 'classifier' in ckpt and ckpt['classifier'] is not None:
+    #                 victim_dict['clf'].load_state_dict(ckpt['classifier'])
 
-                # Load saved weights
-                if 'encoder' in ckpt and ckpt['encoder'] is not None:
-                    victim_dict['nfnet'].load_state_dict(ckpt['encoder'])
-                if 'classifier' in ckpt and ckpt['classifier'] is not None:
-                    victim_dict['clf'].load_state_dict(ckpt['classifier'])
+    #             victim_wrapper = VictimWrapper(
+    #                 model_type=self.victim_model,
+    #                 model_dict=victim_dict,
+    #                 device=self.device
+    #             )
+    #         else:
+    #             # INR-space AT - load victim wrapper
+    #             victim_dict = load_victim_model(
+    #                 victim_model=self.victim_model,
+    #                 dataset_name=self.dataset_name,
+    #                 base_path=self.base_path,
+    #                 device=self.device,
+    #                 inr_config=self.inr_config,
+    #                 path_config=self.path_config,
+    #                 train_loader=test_loader,
+    #                 at_type="embedding"
+    #             )
 
-                victim_wrapper = VictimWrapper(
-                    model_type=self.victim_model,
-                    model_dict=victim_dict,
-                    device=self.device
-                )
-            else:
-                # INR-space AT - load victim wrapper
-                victim_dict = load_victim_model(
-                    victim_model=self.victim_model,
-                    dataset_name=self.dataset_name,
-                    base_path=self.base_path,
-                    device=self.device,
-                    inr_config=self.inr_config,
-                    path_config=self.path_config,
-                    train_loader=test_loader,
-                    at_type="embedding"
-                )
+    #             victim_wrapper = VictimWrapper(
+    #                 model_type=self.victim_model,
+    #                 model_dict=victim_dict,
+    #                 device=self.device
+    #             )
 
-                victim_wrapper = VictimWrapper(
-                    model_type=self.victim_model,
-                    model_dict=victim_dict,
-                    device=self.device
-                )
+    #             if 'victim_wrapper' in ckpt:
+    #                 victim_wrapper.load_state_dict(ckpt['victim_wrapper'])
 
-                if 'victim_wrapper' in ckpt:
-                    victim_wrapper.load_state_dict(ckpt['victim_wrapper'])
+    #         defended_model = victim_wrapper.eval()
 
-            defended_model = victim_wrapper.eval()
+    #     elif defense_type == 'gaussian_noise':
+    #         # Gaussian noise defense
+    #         sigma = kwargs.get('sigma', 0.25)
 
-        elif defense_type == 'gaussian_noise':
-            # Gaussian noise defense
-            sigma = kwargs.get('sigma', 0.25)
+    #         # Load base victim model
+    #         victim_dict = load_victim_for_at(
+    #             victim_model=self.victim_model,
+    #             dataset_name=self.dataset_name,
+    #             base_path=self.base_path,
+    #             device=self.device,
+    #             inr_config=self.inr_config,
+    #             path_config=self.path_config,
+    #             train_loader=test_loader,
+    #         )
 
-            # Load base victim model
-            victim_dict = load_victim_for_at(
-                victim_model=self.victim_model,
-                dataset_name=self.dataset_name,
-                base_path=self.base_path,
-                device=self.device,
-                inr_config=self.inr_config,
-                path_config=self.path_config,
-                train_loader=test_loader,
-            )
+    #         victim_wrapper = VictimWrapper(
+    #             model_type=self.victim_model,
+    #             model_dict=victim_dict,
+    #             device=self.device
+    #         ).eval()
 
-            victim_wrapper = VictimWrapper(
-                model_type=self.victim_model,
-                model_dict=victim_dict,
-                device=self.device
-            ).eval()
+    #         defended_model = create_defended_model(
+    #             model=victim_wrapper,
+    #             model_type=self.victim_model,
+    #             sigma=sigma,
+    #         )
 
-            defended_model = create_defended_model(
-                model=victim_wrapper,
-                model_type=self.victim_model,
-                sigma=sigma,
-            )
+    #     elif defense_type == 'diffusion':
+    #         # Diffusion denoising defense
+    #         timestep = kwargs.get('timestep', 100)
 
-        elif defense_type == 'diffusion':
-            # Diffusion denoising defense
-            timestep = kwargs.get('timestep', 100)
+    #         # Load base victim model
+    #         victim_dict = load_victim_for_at(
+    #             victim_model=self.victim_model,
+    #             dataset_name=self.dataset_name,
+    #             base_path=self.base_path,
+    #             device=self.device,
+    #             inr_config=self.inr_config,
+    #             path_config=self.path_config,
+    #             train_loader=test_loader,
+    #         )
 
-            # Load base victim model
-            victim_dict = load_victim_for_at(
-                victim_model=self.victim_model,
-                dataset_name=self.dataset_name,
-                base_path=self.base_path,
-                device=self.device,
-                inr_config=self.inr_config,
-                path_config=self.path_config,
-                train_loader=test_loader,
-            )
+    #         victim_wrapper = VictimWrapper(
+    #             model_type=self.victim_model,
+    #             model_dict=victim_dict,
+    #             device=self.device
+    #         ).eval()
 
-            victim_wrapper = VictimWrapper(
-                model_type=self.victim_model,
-                model_dict=victim_dict,
-                device=self.device
-            ).eval()
+    #         diffusion_config = DiffusionConfig(
+    #             timestep=timestep,
+    #             model_path=defense_checkpoint,
+    #         )
 
-            diffusion_config = DiffusionConfig(
-                timestep=timestep,
-                model_path=defense_checkpoint,
-            )
+    #         defended_model = create_diffusion_defense(
+    #             dataset=self.dataset_name,
+    #             config=diffusion_config,
+    #             classifier=victim_wrapper,
+    #             mode='denoise_only',
+    #         )
 
-            defended_model = create_diffusion_defense(
-                dataset=self.dataset_name,
-                config=diffusion_config,
-                classifier=victim_wrapper,
-                mode='denoise_only',
-            )
+    #     else:
+    #         raise ValueError(f"Unknown defense_type: {defense_type}")
 
-        else:
-            raise ValueError(f"Unknown defense_type: {defense_type}")
+    #     # Evaluate against attacks
+    #     eps = kwargs.get('eps', DEFAULT_EPS[self.dataset_name])
+    #     steps = kwargs.get('steps', 20)
 
-        # Evaluate against attacks
-        eps = kwargs.get('eps', DEFAULT_EPS[self.dataset_name])
-        steps = kwargs.get('steps', 20)
+    #     clean_correct, adv_correct, total = 0, 0, 0
 
-        clean_correct, adv_correct, total = 0, 0, 0
+    #     for batch in tqdm(test_loader, desc=f"Evaluating {defense_type}"):
+    #         params, img, label = batch
+    #         wsfeat = WeightSpaceFeatures(*params).to(self.device)
+    #         label = label.to(self.device)
 
-        for batch in tqdm(test_loader, desc=f"Evaluating {defense_type}"):
-            params, img, label = batch
-            wsfeat = WeightSpaceFeatures(*params).to(self.device)
-            label = label.to(self.device)
+    #         # Clean evaluation
+    #         with torch.no_grad():
+    #             if defense_type == 'diffusion':
+    #                 # Diffusion defense works on images
+    #                 img = img.to(self.device)
+    #                 clean_logits = defended_model(img, wsfeat)
+    #             else:
+    #                 clean_logits = defended_model(wsfeat)
 
-            # Clean evaluation
-            with torch.no_grad():
-                if defense_type == 'diffusion':
-                    # Diffusion defense works on images
-                    img = img.to(self.device)
-                    clean_logits = defended_model(img, wsfeat)
-                else:
-                    clean_logits = defended_model(wsfeat)
+    #         clean_pred = clean_logits.argmax(dim=1)
+    #         clean_correct += (clean_pred == label).sum().item()
 
-            clean_pred = clean_logits.argmax(dim=1)
-            clean_correct += (clean_pred == label).sum().item()
+    #         # For now, we evaluate clean accuracy only
+    #         # Full adversarial evaluation would require attack generation
+    #         total += label.numel()
 
-            # For now, we evaluate clean accuracy only
-            # Full adversarial evaluation would require attack generation
-            total += label.numel()
+    #     clean_acc = clean_correct / max(total, 1)
 
-        clean_acc = clean_correct / max(total, 1)
+    #     print(f"\n{'='*60}")
+    #     print(f"Defense Evaluation Results")
+    #     print(f"  Defense: {defense_type}")
+    #     print(f"  Clean Accuracy: {clean_acc:.4f}")
+    #     print(f"{'='*60}\n")
 
-        print(f"\n{'='*60}")
-        print(f"Defense Evaluation Results")
-        print(f"  Defense: {defense_type}")
-        print(f"  Clean Accuracy: {clean_acc:.4f}")
-        print(f"{'='*60}\n")
+    #     return {
+    #         "defense_type": defense_type,
+    #         "clean_acc": clean_acc,
+    #         "total": total,
+    #         "status": "success"
+    #     }
 
-        return {
-            "defense_type": defense_type,
-            "clean_acc": clean_acc,
-            "total": total,
-            "status": "success"
-        }
+    # def _apply_at_defense_to_dict(
+    #     self,
+    #     victim_dict: Dict[str, Any],
+    #     dataset_name: str,
+    #     victim_model: str,
+    # ) -> Dict[str, Any]:
+    #     """Apply adversarial training defense weights to victim model dict.
 
-    def _apply_at_defense_to_dict(
-        self,
-        victim_dict: Dict[str, Any],
-        dataset_name: str,
-        victim_model: str,
-    ) -> Dict[str, Any]:
-        """Apply adversarial training defense weights to victim model dict.
+    #     This is used for gaussian/transfer attacks that work with model dicts
+    #     instead of VictimWrapper.
 
-        This is used for gaussian/transfer attacks that work with model dicts
-        instead of VictimWrapper.
+    #     Args:
+    #         victim_dict: Dictionary containing model components
+    #         dataset_name: Dataset name
+    #         victim_model: Victim model type
 
-        Args:
-            victim_dict: Dictionary containing model components
-            dataset_name: Dataset name
-            victim_model: Victim model type
+    #     Returns:
+    #         Updated victim_dict with AT defense weights if enabled
+    #     """
+    #     if not self.defense_enabled:
+    #         return victim_dict
 
-        Returns:
-            Updated victim_dict with AT defense weights if enabled
-        """
-        if not self.defense_enabled:
-            return victim_dict
+    #     if self.defense_type not in ("embedding_at", "inr_at", "adversarial"):
+    #         return victim_dict
 
-        if self.defense_type not in ("embedding_at", "inr_at", "adversarial"):
-            return victim_dict
+    #     # Determine AT checkpoint path
+    #     at_type = 'embedding' if self.defense_type in ('adversarial', 'embedding_at') else 'inr'
+    #     defense_checkpoint = self.defense_params.get("checkpoint")
 
-        # Determine AT checkpoint path
-        at_type = 'embedding' if self.defense_type in ('adversarial', 'embedding_at') else 'inr'
-        defense_checkpoint = self.defense_params.get("checkpoint")
+    #     if defense_checkpoint is None:
+    #         defense_checkpoint = os.path.join(
+    #             self.path_config.get_basemodel_dir(
+    #                 model=victim_model, dataset=dataset_name, inr_config=self.inr_config, at_type=at_type
+    #             ),
+    #             "best.pt"
+    #         )
 
-        if defense_checkpoint is None:
-            defense_checkpoint = os.path.join(
-                self.path_config.get_basemodel_dir(
-                    model=victim_model, dataset=dataset_name, inr_config=self.inr_config, at_type=at_type
-                ),
-                "best.pt"
-            )
+    #     if not os.path.exists(defense_checkpoint):
+    #         print(f"Warning: AT defense checkpoint not found: {defense_checkpoint}")
+    #         print("Running with base model (no AT defense applied)")
+    #         return victim_dict
 
-        if not os.path.exists(defense_checkpoint):
-            print(f"Warning: AT defense checkpoint not found: {defense_checkpoint}")
-            print("Running with base model (no AT defense applied)")
-            return victim_dict
+    #     print(f"Loading adversarial training defense from: {defense_checkpoint}")
+    #     ckpt = torch.load(defense_checkpoint, weights_only=False, map_location=self.device)
 
-        print(f"Loading adversarial training defense from: {defense_checkpoint}")
-        ckpt = torch.load(defense_checkpoint, weights_only=False, map_location=self.device)
+    #     # The checkpoint contains 'victim_wrapper' state dict with keys like 'nfnet.xxx', 'clf.xxx', etc.
+    #     # We need to extract each model's state by filtering by prefix
+    #     if 'victim_wrapper' in ckpt:
+    #         wrapper_state = ckpt['victim_wrapper']
+    #         for key, model in victim_dict.items():
+    #             if model is not None and hasattr(model, 'load_state_dict'):
+    #                 prefix = f"{key}."
+    #                 model_state = {k[len(prefix):]: v for k, v in wrapper_state.items() if k.startswith(prefix)}
+    #                 if model_state:
+    #                     model.load_state_dict(model_state)
+    #                     print(f"  Loaded AT weights -> {key}")
+    #         print(f"AT defense loaded successfully (type={at_type})")
+    #     else:
+    #         # Legacy format: try old keys for backward compatibility
+    #         if at_type == 'embedding':
+    #             if 'encoder' in ckpt and ckpt['encoder'] is not None:
+    #                 if 'nfnet' in victim_dict and victim_dict['nfnet'] is not None:
+    #                     victim_dict['nfnet'].load_state_dict(ckpt['encoder'])
+    #                     print("  Loaded AT encoder weights -> nfnet")
+    #                 elif 'encoder' in victim_dict and victim_dict['encoder'] is not None:
+    #                     victim_dict['encoder'].load_state_dict(ckpt['encoder'])
+    #                     print("  Loaded AT encoder weights -> encoder")
+    #             if 'classifier' in ckpt and ckpt['classifier'] is not None:
+    #                 if 'clf' in victim_dict and victim_dict['clf'] is not None:
+    #                     victim_dict['clf'].load_state_dict(ckpt['classifier'])
+    #                     print("  Loaded AT classifier weights -> clf")
+    #         print(f"AT defense loaded (legacy format, type={at_type})")
 
-        # The checkpoint contains 'victim_wrapper' state dict with keys like 'nfnet.xxx', 'clf.xxx', etc.
-        # We need to extract each model's state by filtering by prefix
-        if 'victim_wrapper' in ckpt:
-            wrapper_state = ckpt['victim_wrapper']
-            for key, model in victim_dict.items():
-                if model is not None and hasattr(model, 'load_state_dict'):
-                    prefix = f"{key}."
-                    model_state = {k[len(prefix):]: v for k, v in wrapper_state.items() if k.startswith(prefix)}
-                    if model_state:
-                        model.load_state_dict(model_state)
-                        print(f"  Loaded AT weights -> {key}")
-            print(f"AT defense loaded successfully (type={at_type})")
-        else:
-            # Legacy format: try old keys for backward compatibility
-            if at_type == 'embedding':
-                if 'encoder' in ckpt and ckpt['encoder'] is not None:
-                    if 'nfnet' in victim_dict and victim_dict['nfnet'] is not None:
-                        victim_dict['nfnet'].load_state_dict(ckpt['encoder'])
-                        print("  Loaded AT encoder weights -> nfnet")
-                    elif 'encoder' in victim_dict and victim_dict['encoder'] is not None:
-                        victim_dict['encoder'].load_state_dict(ckpt['encoder'])
-                        print("  Loaded AT encoder weights -> encoder")
-                if 'classifier' in ckpt and ckpt['classifier'] is not None:
-                    if 'clf' in victim_dict and victim_dict['clf'] is not None:
-                        victim_dict['clf'].load_state_dict(ckpt['classifier'])
-                        print("  Loaded AT classifier weights -> clf")
-            print(f"AT defense loaded (legacy format, type={at_type})")
-
-        return victim_dict
+    #     return victim_dict
 
     SURROGATE_TRAIN_FUNC = {
         "i2i-hypernet": run_train_hypernet,
@@ -1150,9 +747,12 @@ class Attacks:
         kwargs["attack_space"] = self.attack_space
         kwargs["wandb_manager"] = self.wandb
         kwargs["ddp_info"] = self.ddp_info
+        kwargs['defense_type'] = self.defense_type
+
         is_main = self.ddp_info['rank'] == 0
-        
-        if not self.ensure_basemodel_trained(**kwargs):
+        basemodel_ckpt_path = self.ensure_basemodel_trained(**kwargs)
+
+        if basemodel_ckpt_path is None:
             raise RuntimeError(
                 f"Base model training failed for {self.victim_model} on {self.dataset_name}. "
                 f"Cannot proceed with attack."
@@ -1180,6 +780,7 @@ class Attacks:
                                         device=self.device, 
                                         load_state=True, 
                                         return_wrapped=True,
+                                        ckpt_path=basemodel_ckpt_path,
                                         **kwargs)
                                         
         # Apply AT defense if enabled
@@ -1201,6 +802,7 @@ class Attacks:
         )
 
         kwargs["builder"] = builder
+        kwargs["renderer"] = get_batch_inr(self.dataset_name)[0]
 
         # Build dataloaders
         dataloader_kwargs = {"siren_path": self.inr_config.get_inr_path(base_path=self.base_path, dataset=self.dataset_name),
@@ -1221,18 +823,19 @@ class Attacks:
             res = run_evaluate_classifiers(**kwargs)
             if is_main: print(f"Classifier accuracy on {self.dataset_name}: {res['cls_acc']:.4f}")
             result = result | res
-        
+
+        kwargs['dataloader'] = _build_dataloader(loader_type="embedding" if "i2e" in self.attack_type else "inr")
+
         if self.attack_space == "image":
             assert self.attack_type in ("gaussian", "transfer", "e2e", "i2i-hypernet", "i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive", "inr2vec", "mlp")
             if self.attack_type == "gaussian":
                 kwargs['dataloader'] = _build_dataloader(loader_type="inr", split=["test"])
-                return run_image_gaussian_attack(self, **kwargs)
+                return run_image_gaussian_attack(self, basemodel_ckpt_path=basemodel_ckpt_path, **kwargs)
             
             if self.attack_type == "e2e":
                 assert self.victim_model == "mwt", "e2e attack only supports MWT victim model"
                 return run_end_to_end_attack(base_path=self.base_path, **kwargs)
 
-            kwargs['dataloader'] = _build_dataloader(loader_type="embedding" if "i2e" in self.attack_type else "inr")
             kwargs['surrogate'] = self.SURROGATE_TRAIN_FUNC[self.attack_type](
                 dataset_name=self.dataset_name,
                 type="FD" if "fd" in self.attack_type else "Naive",
@@ -1259,10 +862,13 @@ class Attacks:
 
         elif self.attack_space == "inr":
             if self.attack_type in ('gaussian', 'transfer'):
-                return run_inr_perturbation_attack(self, **kwargs)
+                return run_inr_perturbation_attack(self, basemodel_ckpt_path=basemodel_ckpt_path, **kwargs)
             elif self.attack_type in ("i2i-hypernet", "i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive"):
-                if is_main: print(kwargs)
-                return run_inr_pgd(self, **kwargs)
+                # if is_main: print(kwargs)
+                return run_inr_pgd(
+                                dataset_name=self.dataset_name,
+                                **kwargs
+                                )
             else:
                 raise ValueError(f"Unsupported attack_type for inr space: {self.attack_type}")
 

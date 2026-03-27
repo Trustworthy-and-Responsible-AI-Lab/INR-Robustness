@@ -62,7 +62,7 @@ def get_attacker(surrogate, dataset_name, kwargs):
         "alpha": gamma,
     }
     if type == "inr":
-        attack_args['renderer'] = kwargs.get("builder")
+        attack_args['renderer'] = kwargs.get("renderer")
         attack_args['eps_img'] = target_eps
 
     else:
@@ -293,7 +293,7 @@ def run_pgd_against_surrogate(
 
 
 
-def run_image_gaussian_attack(ctx, **kwargs: Any) -> Dict[str, Any]:
+def run_image_gaussian_attack(ctx, basemodel_ckpt_path: Optional[str], **kwargs: Any) -> Dict[str, Any]:
 
     # if ctx.attack_type not in ("gaussian", "transfer"):
     #     raise ValueError(f"run_image_perturbation_attack only supports gaussian/transfer, got: {ctx.attack_type}")
@@ -309,7 +309,11 @@ def run_image_gaussian_attack(ctx, **kwargs: Any) -> Dict[str, Any]:
 
     victim = load_victim_model(
         dataset_name=ctx.dataset_name, 
-        device=ctx.device, testloader=testloader, return_wrapped=True, **kwargs,
+        device=ctx.device, 
+        testloader=testloader, 
+        return_wrapped=True, 
+        ckpt_path=basemodel_ckpt_path, 
+        **kwargs,
     )
 
     sidelen = 32 if ctx.dataset_name == "cifar" else 28
@@ -469,6 +473,7 @@ def run_inr_perturbation_attack(
     ctx,
     eps: float | None = None,
     logging: bool = False,
+    basemodel_ckpt_path: Optional[str] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
     """Common pipeline for gaussian / transfer INR-space (weight-space) attacks.
@@ -506,6 +511,7 @@ def run_inr_perturbation_attack(
         inr_config=ctx.inr_config,
         device=ctx.device,
         testloader=inr_loader,
+        ckpt_path=basemodel_ckpt_path,
         **kwargs,
     )
 
@@ -635,42 +641,19 @@ def run_inr_perturbation_attack(
         "attack_type": ctx.attack_type,
     }
 
-#TODO
 def run_inr_pgd(
     dataset_name,
-    device='cuda', 
-    save_intermediate_results=False,
-    **kwargs):
-
-#     ctx,
-#     eps: float | None = None,
-#     steps: int | None = None,
-#     gamma: Optional[float] = None,
-#     logging: bool = False,
-#     **kwargs: Any,
-# ) -> Dict[str, Any]:
-    """PGD directly in INR (weight-space) using siren parameters as inputs.
-
-    Supports ``victim_model`` in ``('nfn', 'nft', 'dws', 'scalegmn', 'inr2vec')``.
-
-    Args:
-        ctx: The :class:`Attacks` instance.
-        eps: L-inf perturbation budget (``None`` = dataset default).
-        steps: Number of PGD steps (``None`` = 20).
-        gamma: Step size (``None`` = ``2*eps/steps``).
-        logging: Save visualisation plots.
-        **kwargs: Forwarded to model loading helpers.
-    """
+    device='cuda',
+    **kwargs,
+):
     victim = kwargs["victim_wrapped"]
     victim.eval()
-    attack_emb = True if kwargs['attack_space'] == "embedding" else False
+    attack_emb = kwargs['attack_space'] == "embedding"
 
     _, _, testloader = kwargs['dataloader']
-
     builder = kwargs['builder']
-
     n_restarts = kwargs.get("n_restarts", 5)
-    attack = get_attacker(victim, dataset_name, kwargs)  # to validate attack config early
+    attack = get_attacker(victim, dataset_name, kwargs)
 
     clean_correct, adv_correct, total = 0, 0, 0
 
@@ -679,44 +662,69 @@ def run_inr_pgd(
             inrs, init_params, imgs, embs, labels = batch
         else:
             inrs, init_params, imgs, labels = batch
-            embs = None
 
         with torch.no_grad():
             labels = labels.to(device, non_blocking=True)
-            srcs = embs.to(device, non_blocking=True) if attack_emb else imgs.to(device, non_blocking=True)
+            srcs = WeightSpaceFeatures(inrs[0], inrs[1]).to(device)
 
-        # Multi-restart PGD: run n_restarts times, keep per-sample worst case
-        best_adv_srcs = srcs.clone()
-        best_loss = torch.full((srcs.shape[0],), -float('inf'), device=device)
-        expand_shape = [-1] + [1] * (srcs.dim() - 1)
+        B = srcs.weights[0].shape[0]
 
+        # ---- multi-restart PGD ----
+        best_adv_srcs = srcs.map(lambda x: x.clone())
+        best_loss = torch.full((B,), -float('inf'), device=device)
 
         for _ in range(n_restarts):
             with torch.enable_grad():
                 adv_srcs_r = attack(srcs, labels)
+
             with torch.no_grad():
                 per_sample_loss = nn.CrossEntropyLoss(reduction='none')(
                     victim(adv_srcs_r), labels
                 )
-            update_mask = per_sample_loss > best_loss
-            best_adv_srcs = torch.where(update_mask.view(*expand_shape), adv_srcs_r, best_adv_srcs)
+
+            update_mask = per_sample_loss > best_loss  # (B,)
+
+            if update_mask.any():
+                new_weights = tuple(
+                    torch.where(
+                        update_mask.view(-1, *([1] * (w_best.dim() - 1))),
+                        w_new, w_best,
+                    )
+                    for w_best, w_new in zip(best_adv_srcs.weights, adv_srcs_r.weights)
+                )
+                new_biases = tuple(
+                    torch.where(
+                        update_mask.view(-1, *([1] * (b_best.dim() - 1))),
+                        b_new, b_best,
+                    )
+                    for b_best, b_new in zip(best_adv_srcs.biases, adv_srcs_r.biases)
+                )
+                best_adv_srcs = WeightSpaceFeatures(new_weights, new_biases)
+
             best_loss = torch.where(update_mask, per_sample_loss, best_loss)
 
         adv_srcs = best_adv_srcs
 
+        # ---- eval ----
         with torch.no_grad():
-            clean_logits = victim(srcs)
-            adv_logits = victim(adv_srcs)
-
-            clean_pred = clean_logits.argmax(dim=1)
-            adv_pred = adv_logits.argmax(dim=1)
+            clean_pred = victim(srcs).argmax(dim=1)
+            adv_pred = victim(adv_srcs).argmax(dim=1)
 
             clean_correct += (clean_pred == labels).sum().item()
             adv_correct += (adv_pred == labels).sum().item()
             total += labels.numel()
 
         if (i % 10 == 1) and not attack_emb:
-            builder.visualize_reconstruction(wts_and_bs=(srcs.weights, srcs.biases), wts_and_bs_adv=(adv_srcs.weights, adv_srcs.biases), x=imgs, x_adv=adv_srcs, eps=attack.eps, steps=attack.steps, norm=kwargs.get('norm', 'linf'), plot_dir=kwargs['exp_plot_path'], object="Perturbed", title=f"attack_{i}")
+            builder.visualize_reconstruction(
+                wts_and_bs=srcs,
+                wts_and_bs_adv=adv_srcs,
+                x=imgs, 
+                eps=attack.eps, steps=attack.steps,
+                norm=kwargs.get('norm', 'linf'),
+                plot_dir=kwargs['exp_plot_path'],
+                object="Perturbed",
+                title=f"attack_{i}",
+            )
 
     return {
         "clean_acc": clean_correct / max(total, 1),
