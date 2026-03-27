@@ -10,7 +10,8 @@ from torch.amp import autocast
 from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
 from .utils import get_inr_param_count_from_shapes, unflatten_to_wsfeat, SurrogateAttacker
 from utils.wandb_manager import WandbManager
-
+from basemodels.inr2vec.pcd_retrieval_and_classification.pcd import compute_udf_from_pcd, farthest_point_sampling, random_point_sampling, shuffle_pcd
+from basemodels.inr2vec.utils import mlp_batched_forward
 
 class MLP(nn.Module):
     def __init__(self, in_features, out_features, hidden_features, hidden_layers):
@@ -62,8 +63,10 @@ class SurrogateTrainer:
         self.patience = patience
         self.wandb_manager = wandb_manager
         self.device = device
-        self.if_FD = type == 'FD'
-        self.if_i2i = kwargs['attack_type'].startswith("i2i")
+        self.is_FD = type == 'FD'
+        self.is_i2i = kwargs['attack_type'].startswith("i2i")
+        self.is_3d = self.dataset_name == "shapenet"
+
         self.exp_plot_path = kwargs['exp_plot_path']
         self.n_aug = n_aug
         if self.n_aug > 0:
@@ -77,17 +80,22 @@ class SurrogateTrainer:
         if self.pgd_aug:
             from attacks.attack_methods import get_attacker
             print(f"[Surrogate Training] Using PGD augmentation with norm={kwargs.get('norm', 'linf')}")
-            self.surr_attacker = SurrogateAttacker(if_i2i=self.if_i2i, surrogate=self.surrogate, victim=self.victim, weight_shapes=self.weight_shapes, bias_shapes=self.bias_shapes)
+            self.surr_attacker = SurrogateAttacker(is_i2i=self.is_i2i, surrogate=self.surrogate, victim=self.victim, weight_shapes=self.weight_shapes, bias_shapes=self.bias_shapes, is_3d=self.is_3d)
             self.attack = get_attacker(self.surr_attacker, self.dataset_name, kwargs={"steps": kwargs.get("surr_train_steps", 5), "norm": kwargs.get("norm", "linf"), "attack_space": kwargs['attack_space']})
 
-        self.log_image_interval = log_image_interval if self.if_i2i else 0
-        self.step = self.step_i2i if self.if_i2i else self.step_i2e
+        self.log_image_interval = log_image_interval if self.is_i2i else 0
+        self.step = self.step_i2i if self.is_i2i else self.step_i2e
+        
+        if self.is_3d:
+            self.num_queries_on_surface = kwargs.get('num_queries_on_surface', 1000)
+            self.stds = kwargs.get('stds', [0.003, 0.01, 0.05, 0.1])
+            self.num_points_per_std = kwargs.get('num_points_per_std', [1000, 500, 500, 500])
 
     def init_surrogate(self):
         c_out = 3 if self.dataset_name == "cifar" else 1
         size = 32 if self.dataset_name == "cifar" else 28
 
-        if self.if_i2i:
+        if self.is_i2i:
             sample_batch = next(iter(self.trainloader))
             sample_wsfeat = WeightSpaceFeatures(*sample_batch[0]).to("cpu")
             self.weight_shapes = [tuple(w.shape[1:]) for w in sample_wsfeat.weights]
@@ -101,12 +109,33 @@ class SurrogateTrainer:
             out_features = self.victim.get_embedding_dim()
 
         self.surrogate = MLP(
-            in_features=c_out * size * size,
+            in_features=2048 * 3 if self.is_3d else c_out * size * size,
             out_features=out_features,
             hidden_features=512,
             hidden_layers=3,
         ).cuda()
 
+    def evaluate_inr_on_coords(self, wsfeat, coords):
+        """Evaluate INR (from wsfeat) on query coordinates using siren_batched_forward.
+        
+        Args:
+            wsfeat: WeightSpaceFeatures
+            coords: (B, N, 3) query points
+        Returns:
+            (B, N) UDF predictions (logits)
+        """
+        # Convert wsfeat to [w0, b0, w1, b1, ...] format
+        batched_params = []
+        for w, b in zip(wsfeat.weights, wsfeat.biases):
+            # Remove channel dim if present: (B, 1, H, W) -> (B, H, W)
+            if w.dim() == 4 and w.shape[1] == 1:
+                w = w.squeeze(1)
+            if b.dim() == 3 and b.shape[1] == 1:
+                b = b.squeeze(1)
+            batched_params.append(w)
+            batched_params.append(b)
+        
+        return mlp_batched_forward(batched_params, coords)
 
     def flatten_wsfeat(self, wsfeat: WeightSpaceFeatures) -> torch.Tensor:
         """Flatten WeightSpaceFeatures to (batch, total_params) tensor."""
@@ -126,11 +155,11 @@ class SurrogateTrainer:
 
 
     def step_i2e(self, batch, celoss, device='cuda', eval=False):
-        params, init_params, imgs, embs, labels = batch
+        params, init_params, src, embs, labels = batch
 
         device = torch.device("cuda")
         labels = labels.to(device)
-        imgs = imgs.to(device)   
+        src = src.to(device)   
         # embs = embs.to(device)   
         params = tuple([[i.to(device) for i in inr] for inr in params])
         batch_size = labels.shape[0]
@@ -138,7 +167,11 @@ class SurrogateTrainer:
         # Detach to prevent unnecessary gradient computation through the frozen victim encoder.
         embs = self.victim.encode(WeightSpaceFeatures(*params)).detach()
         flat_embs = embs.view(batch_size, -1)
-        flat_x = imgs.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+        if self.is_3d:
+            pcd = farthest_point_sampling(src, 2048)
+            flat_x = pcd.reshape(batch_size, -1)  # (3072,)
+        else:
+            flat_x = src.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
         pred_embs = self.surrogate(flat_x)                       # (B, E)
         
         loss_emb = (pred_embs - flat_embs).pow(2).mean()
@@ -148,7 +181,7 @@ class SurrogateTrainer:
 
         loss = self.lam_emb * loss_emb + self.lam_cls * loss_cls
 
-        if self.if_FD:
+        if self.is_FD:
             # Weight-space perturbation
             params = WeightSpaceFeatures(*params).to(device)
             perturbed_params = params.map(lambda w: self.perturb_weight(w, alpha=self.alpha))
@@ -156,6 +189,11 @@ class SurrogateTrainer:
 
             with torch.no_grad():
                 perturbed_embs = self.victim.encode(perturbed_params)  # h' (B, E)
+
+            if self.is_3d:
+                delta_emb = ((perturbed_embs - flat_embs) / self.alpha).detach()
+                flat_delta_x = torch.randn_like(flat_x)
+            else:
                 # Render BOTH original and perturbed INR to correctly compute delta_x.
                 # Using imgs directly as the baseline introduces SIREN reconstruction error
                 # (|render(θ*) - imgs| / alpha), which gets amplified by 1/alpha.
@@ -163,12 +201,12 @@ class SurrogateTrainer:
                 perturbed_imgs_recon = self.builder.build_img_from_wts_and_bs((perturbed_params.weights, perturbed_params.biases))
                 x_orig_recon = torch.permute(original_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0
                 x_p = torch.permute(perturbed_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0 # x'
+                    
+                delta_x = ((x_p - x_orig_recon) / self.alpha).detach()              # (B,C,H,W)
+                delta_emb = ((perturbed_embs - flat_embs) / self.alpha).detach()   # (B, E) 
 
-            # Pure J_render * Δθ, no reconstruction noise
-            delta_x = ((x_p - x_orig_recon) / self.alpha).detach()              # (B,C,H,W)
-            delta_emb = ((perturbed_embs - flat_embs) / self.alpha).detach()   # (B, E) 
-
-            flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+            
             with fwAD.dual_level():
                 dual_input = fwAD.make_dual(flat_x, flat_delta_x)
                 _, d_hat = fwAD.unpack_dual(self.surrogate(dual_input))  # (B, E)
@@ -179,14 +217,18 @@ class SurrogateTrainer:
             if not eval:
                 if (self.n_aug > 0 and self.aug_eps > 0.0) or self.pgd_aug:
                     if self.pgd_aug:
-                        imgs_aug = self.attack(imgs, labels)
+                        src_aug = self.attack(src, labels)
                         self.victim.eval()
                     else:
-                        noise = torch.empty(self.n_aug, *imgs.shape, device=imgs.device).uniform_(-self.aug_eps, self.aug_eps)
-                        imgs_aug = (imgs.unsqueeze(0) + noise).clamp(-1.0, 1.0).flatten(0, 1)  # (n_aug*B, C, H, W)
+                        noise = torch.empty(self.n_aug, *src.shape, device=src.device).uniform_(-self.aug_eps, self.aug_eps)
+                        src_aug = (src.unsqueeze(0) + noise).clamp(-1.0, 1.0).flatten(0, 1)  # (n_aug*B, C, H, W)
 
                     n = 1 if self.pgd_aug else self.n_aug
-                    flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(-1, flat_x.shape[-1])
+
+                    if self.is_3d:
+                        flat_x_aug = farthest_point_sampling(src_aug, 2048).reshape(-1, flat_x.shape[-1])
+                    else:
+                        flat_x_aug = src_aug.permute(0, 2, 3, 1).contiguous().view(-1, flat_x.shape[-1])
 
                     with fwAD.dual_level():
                         dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x.repeat(n, 1))
@@ -200,7 +242,7 @@ class SurrogateTrainer:
             "loss": float(loss.item()),
             "emb": float(loss_emb.item()),
             "cls": float(loss_cls.item()),
-            "der": float(loss_der.item()) if self.if_FD else 0.0,
+            "der": float(loss_der.item()) if self.is_FD else 0.0,
             "acc": float((y_pred.argmax(dim=1) == labels).float().mean().item()),
         }
         return loss, metrics
@@ -213,9 +255,9 @@ class SurrogateTrainer:
             + lam_der * ||d_pred/d_x - d_target/d_x||^2  (FD only)
             + lam_cls * CrossEntropy(clf(embed(pred_inr)), label)
         """
-        params, init_params, imgs, labels = batch
+        params, init_params, src, labels = batch
         labels = labels.to(device)
-        imgs = imgs.to(device)  # (B, C, H, W) in [-1, 1]
+        src = src.to(device)  # (B, C, H, W) in [-1, 1]
         params = tuple([[i.to(device) for i in inr] for inr in params])
         # init_params = tuple([[i.to(device) for i in inr] for inr in init_params])
         batch_size = labels.shape[0]
@@ -225,7 +267,11 @@ class SurrogateTrainer:
         flat_target_inr = self.flatten_wsfeat(target_wsfeat)  # (B, total_params)
 
         # Surrogate prediction: Image -> INR weights
-        flat_x = imgs.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+        if self.is_3d:
+            pcd = farthest_point_sampling(src, 2048)
+            flat_x = pcd.reshape(batch_size, -1)  # (B, 2048*3)
+        else:
+            flat_x = src.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
         pred_inr_flat = self.surrogate(flat_x)  # (B, total_params)
 
         # INR reconstruction loss
@@ -236,40 +282,62 @@ class SurrogateTrainer:
         y_pred = self.victim(pred_wsfeat)
         loss_cls = celoss(y_pred, labels)
         
-        # with torch.no_grad():
-        pred_imgs = self.builder.build_img_from_wts_and_bs(pred_wsfeat, if_wsfeat=True, requires_grad=True)
-        pred_imgs = pred_imgs.permute(0, 3, 1, 2) * 2.0 - 1.0  # [-1, 1] 범위
-        loss_img_recon = torch.nn.functional.mse_loss(pred_imgs, imgs)
+        if self.is_3d:
+            # Generate UDF query points from PCD (same as inr2vec training)
+            coords_list, labels_list = [], []
+            for j in range(batch_size):
+                c, l = compute_udf_from_pcd(
+                    src[j], self.num_queries_on_surface,
+                    self.stds, self.num_points_per_std,
+                    coords_range=(-1, 1), convert_to_bce_labels=True,
+                )
+                coords_list.append(c)
+                labels_list.append(l)
+            query_coords = torch.stack(coords_list, dim=0).to(device)  # (B, N, 3)
+            gt_labels = torch.stack(labels_list, dim=0).to(device)     # (B, N)
+            
+            pred_udf = self.evaluate_inr_on_coords(pred_wsfeat, query_coords)  # (B, N)
+            loss_img_recon = torch.nn.functional.binary_cross_entropy_with_logits(pred_udf, gt_labels)
+        else:
+            pred_imgs = self.builder.build_img_from_wts_and_bs(pred_wsfeat, if_wsfeat=True, requires_grad=True)
+            pred_imgs = pred_imgs.permute(0, 3, 1, 2) * 2.0 - 1.0
+            loss_img_recon = torch.nn.functional.mse_loss(pred_imgs, src)
 
         loss = self.lam_inr * loss_inr + self.lam_cls * loss_cls + self.lam_recon * loss_img_recon
 
         loss_der = torch.tensor(0.0, device=device)
         
-        if self.if_FD:
+        if self.is_FD:
             # Weight-space perturbation for finite difference
             perturbed_wsfeat = target_wsfeat.map(lambda w: self.perturb_weight(w, alpha=self.alpha))
             perturbed_wsfeat = perturbed_wsfeat.to(device)
             flat_perturbed_inr = self.flatten_wsfeat(perturbed_wsfeat)
 
-            with torch.no_grad():
-                # Render BOTH original and perturbed INR to correctly compute delta_x.
-                # Using imgs directly as the baseline introduces SIREN reconstruction error
-                # (|render(θ*) - imgs| / alpha), which gets amplified by 1/alpha.
-                original_imgs_recon = self.builder.build_img_from_wts_and_bs(
-                    (target_wsfeat.weights, target_wsfeat.biases)
-                )
-                perturbed_imgs_recon = self.builder.build_img_from_wts_and_bs(
-                    (perturbed_wsfeat.weights, perturbed_wsfeat.biases)
-                )
-                x_orig_recon = torch.permute(original_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0
-                x_p = torch.permute(perturbed_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0
+            if self.is_3d:
+                # PCD space: no rendering needed for FD
+                # delta_x is in PCD input space, use random direction
+                delta_inr = ((flat_perturbed_inr - flat_target_inr) / self.alpha).detach()
+                flat_delta_x = torch.randn_like(flat_x)
+            else:
+                with torch.no_grad():
+                    # Render BOTH original and perturbed INR to correctly compute delta_x.
+                    # Using src directly as the baseline introduces SIREN reconstruction error
+                    # (|render(θ*) - src| / alpha), which gets amplified by 1/alpha.
+                    original_imgs_recon = self.builder.build_img_from_wts_and_bs(
+                        (target_wsfeat.weights, target_wsfeat.biases)
+                    )
+                    perturbed_imgs_recon = self.builder.build_img_from_wts_and_bs(
+                        (perturbed_wsfeat.weights, perturbed_wsfeat.biases)
+                    )
+                    x_orig_recon = torch.permute(original_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0
+                    x_p = torch.permute(perturbed_imgs_recon, (0, 3, 1, 2)).to(device) * 2.0 - 1.0
 
-            # Finite difference targets: pure J_render * Δθ, no reconstruction noise
-            delta_x = ((x_p - x_orig_recon) / self.alpha).detach()  # (B, C, H, W)
-            delta_inr = ((flat_perturbed_inr - flat_target_inr) / self.alpha).detach()  # (B, total_params)
+                # Finite difference targets: pure J_render * Δθ, no reconstruction noise
+                delta_x = ((x_p - x_orig_recon) / self.alpha).detach()  # (B, C, H, W)
+                delta_inr = ((flat_perturbed_inr - flat_target_inr) / self.alpha).detach()  # (B, total_params)
 
-            # Forward-mode AD to compute Jacobian-vector product
-            flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+                # Forward-mode AD to compute Jacobian-vector product
+                flat_delta_x = delta_x.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
             with fwAD.dual_level():
                 dual_input = fwAD.make_dual(flat_x, flat_delta_x)
                 _, d_hat = fwAD.unpack_dual(self.surrogate(dual_input))  # (B, total_params)
@@ -281,14 +349,17 @@ class SurrogateTrainer:
             if not eval:
                 if (self.n_aug > 0 and self.aug_eps > 0.0) or self.pgd_aug:
                     if self.pgd_aug:
-                        imgs_aug = self.attack(imgs, labels)
+                        src_aug = self.attack(src, labels)
                         self.victim.eval()
                     else:
-                        noise = torch.empty(self.n_aug, *imgs.shape, device=imgs.device).uniform_(-self.aug_eps, self.aug_eps)
-                        imgs_aug = (imgs.unsqueeze(0) + noise).clamp(-1.0, 1.0).flatten(0, 1)
+                        noise = torch.empty(self.n_aug, *src.shape, device=src.device).uniform_(-self.aug_eps, self.aug_eps)
+                        src_aug = (src.unsqueeze(0) + noise).clamp(-1.0, 1.0).flatten(0, 1)
 
                     n = 1 if self.pgd_aug else self.n_aug
-                    flat_x_aug = imgs_aug.permute(0, 2, 3, 1).contiguous().view(-1, flat_x.shape[-1])
+                    if self.is_3d:
+                        flat_x_aug = farthest_point_sampling(src_aug, 2048).reshape(-1, flat_x.shape[-1])
+                    else:
+                        flat_x_aug = src_aug.permute(0, 2, 3, 1).contiguous().view(-1, flat_x.shape[-1])
                     with fwAD.dual_level():
                         dual_aug = fwAD.make_dual(flat_x_aug, flat_delta_x.repeat(n, 1))
                         _, d_hat_aug = fwAD.unpack_dual(self.surrogate(dual_aug))
@@ -301,7 +372,7 @@ class SurrogateTrainer:
             "loss": float(loss.item()),
             "inr": float(loss_inr.item()),
             "cls": float(loss_cls.item()),
-            "der": float(loss_der.item()) if self.if_FD else 0.0,
+            "der": float(loss_der.item()) if self.is_FD else 0.0,
             "recon": float(loss_img_recon.item()),
             "acc": float((y_pred.argmax(dim=1) == labels).float().mean().item()),
         }
@@ -333,7 +404,7 @@ class SurrogateTrainer:
                 epoch_loss += float(loss.item())
                 global_step += 1
 
-                if self.log_image_interval > 0 and (global_step % self.log_image_interval == 0):
+                if self.log_image_interval > 0 and (global_step % self.log_image_interval == 0) and not self.is_3d:
                     # Log some reconstructed images
                     self.surrogate.eval()
                     with torch.no_grad():
@@ -427,6 +498,6 @@ def main(
                 "best_val/loss": best_val_loss,
             })
 
-    surrogate = SurrogateAttacker(if_i2i=trainer.if_i2i, surrogate=trainer.surrogate, victim=trainer.victim, weight_shapes=trainer.weight_shapes, bias_shapes=trainer.bias_shapes)
+    surrogate = SurrogateAttacker(is_i2i=trainer.is_i2i, surrogate=trainer.surrogate, victim=trainer.victim, weight_shapes=trainer.weight_shapes, bias_shapes=trainer.bias_shapes, is_3d=trainer.is_3d)
     return surrogate
 

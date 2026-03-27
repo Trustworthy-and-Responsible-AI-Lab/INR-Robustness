@@ -21,11 +21,7 @@ from attacks.torchattacks.attacks.pgdl1 import PGDL1
 from attacks.torchattacks.attacks.pgdl2 import PGDL2
 
 from .train_hypernet.meta_modules import ConvolutionalNeuralProcessImplicit2DHypernet
-from basemodels.utils.nfn.nfn.common import network_spec_from_wsfeat, WeightSpaceFeatures, state_dict_to_tensors
-# from basemodels.nft import TransformerClassifier
-# from basemodels.utils.nfn.data_utils import SirenOriginalAndEmbeddingDataset
-# from basemodels.inr2array import AutoEncoder
-# from ..gaussian_perturb.make_gaussian_perturbed_samples import assert_within_eps
+from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures, state_dict_to_tensors
 
 class MLP(nn.Module):
     def __init__(self, in_features, out_features, hidden_features=512, hidden_layers=3):
@@ -127,7 +123,6 @@ def main(surrogate=None,
         split="test",
         split_points=dataset_split_points,
     )
-    # testset: SirenOriginalAndEmbeddingDataset = hydra.utils.instantiate(cfg.dset, split="test")
     testloader = DataLoader(testset, batch_size=128, shuffle=False, num_workers=8, drop_last=False)
 
     # surrogate model

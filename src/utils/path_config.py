@@ -243,9 +243,8 @@ class PathConfig:
         latent_dim: Optional[int] = None,
     ) -> str:
         if model.split("_")[0] in ["nft", "inr2vec"]:
-            return os.path.join(
-                self.get_basemodel_dir(model, dataset, inr_config, latent_dim), "embeddings", "embeddings.pt"
-            )
+            dir = os.path.join(self.get_basemodel_dir(model, dataset, inr_config, latent_dim), "embeddings")
+            return dir if dataset == "shapenet" else os.path.join(dir, "embeddings.pt")
         else: 
             return None
 

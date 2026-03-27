@@ -10,19 +10,18 @@ from matplotlib import pyplot as plt
 from tqdm import tqdm
 
 from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
-from basemodels.utils.nfn.siren_utils import get_batch_inr
 from basemodels.inr2array import AutoEncoder
-from basemodels.utils.nfn.data_utils import SirenOriginalAndEmbeddingDataset
 
 from attacks.utils import BatchedINRBuilder, wsfeat_to_dws, DEFAULT_EPS, DEFAULT_EPS_STD, assert_within_eps
 # from attacks.surrogate.train_surrogate import I2ISurrogateAttack, surrogate_attack
 from attacks.torchattacks.attacks.pgd import PGD
+from attacks.torchattacks.attacks.pgd3d import PGD3D
 from attacks.torchattacks.attacks.pgdl1 import PGDL1
 from attacks.torchattacks.attacks.pgdl2 import PGDL2
 from attacks.torchattacks.attacks.pgdwsfeat import PGDWSFeat
 from attacks.torchattacks.attacks.pgdembedding import PGDEmbedding, compute_embedding_stats
-from attacks.scalegmn_utils import ScaleGMNINRWrapper, wsfeat_to_pyg_batch, get_scalegmn_batch_params
-from basemodels.model_loading import load_victim_model, NFTINRWrapper, DWSINRWrapper, INR2VecWrapper, load_testloader
+from attacks.scalegmn_utils import wsfeat_to_pyg_batch, get_scalegmn_batch_params
+from basemodels.model_loading import load_victim_model, load_testloader
 
 
 def get_target_eps(norm, eps, dataset_name):
@@ -43,7 +42,8 @@ def get_attacker(surrogate, dataset_name, kwargs):
                 "l2": PGDL2,
                 "l1": PGDL1,
                 "inr": PGDWSFeat,
-                "embedding": PGDEmbedding,}
+                "embedding": PGDEmbedding,
+                "3d": PGD3D,}
     # Set PGD
     eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
     steps = kwargs.get("steps", 20)

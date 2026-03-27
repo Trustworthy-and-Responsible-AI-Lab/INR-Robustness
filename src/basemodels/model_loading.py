@@ -137,8 +137,8 @@ def load_testloader(
 ) -> DataLoader:
     
     if embedding_path:
-        from basemodels.utils.nfn.data_utils import SirenOriginalAndEmbeddingDataset
-        dset = SirenOriginalAndEmbeddingDataset(siren_path=siren_path,
+        from basemodels.utils.nfn.data_utils import get_SirenOriginalAndEmbeddingDataset
+        dset = get_SirenOriginalAndEmbeddingDataset(siren_path=siren_path,
                                         siren_prefix=siren_prefix,
                                         data_path=data_path,
                                         embedding_path=embedding_path,
@@ -481,7 +481,6 @@ def load_victim_model(
             matrix_feat_dim = hidden_dim + 1
         else:
             matrix_feat_dim = 33
-
         encoder_ckpt_path, classifier_ckpt_path = ckpt_path['basemodel'], ckpt_path['classifier']
         encoder_hidden_dims = [128, 256, 512]
         embedding_dim = kwargs.get("latent_dim", 256)
@@ -489,11 +488,19 @@ def load_victim_model(
         if os.path.exists(encoder_ckpt_path):
             ckpt = torch.load(encoder_ckpt_path, weights_only=False, map_location=device)
             if "config" in ckpt:
-                encoder_cfg = ckpt["config"].get("encoder", {})
+                from basemodels.training import unwrap_nested_dictconfig
+                saved_config = unwrap_nested_dictconfig(ckpt["config"])
+
+                encoder_cfg = saved_config.get("encoder", {})
                 encoder_hidden_dims = encoder_cfg.get("hidden_dims", encoder_hidden_dims)
                 embedding_dim = encoder_cfg.get("embedding_dim", embedding_dim)
 
-        encoder = Encoder(input_dim=matrix_feat_dim, hidden_dims=encoder_hidden_dims, embed_dim=embedding_dim).to(device)
+                if dataset_name == 'shapenet':
+                    matrix_feat_dim = saved_config['mlp']['hidden_dim']
+
+        encoder = Encoder(input_dim=matrix_feat_dim, 
+                          hidden_dims=encoder_hidden_dims, 
+                          embed_dim=embedding_dim).to(device)
 
         if load_state and os.path.exists(encoder_ckpt_path):
             encoder.load_state_dict(ckpt["encoder"])
@@ -524,7 +531,7 @@ def load_victim_model(
             print(f"No INR2Vec classifier checkpoint found {classifier_ckpt_path}")
             classifier.train()
 
-        model_dict = {"encoder": encoder, "classifier": classifier, "hidden_dim": hidden_dim}
+        model_dict = {"encoder": encoder, "classifier": classifier, "hidden_dim": hidden_dim, "is_3d": dataset_name == 'shapenet'}
         return VictimWrapper("inr2vec", model_dict, device=device, attack_space=kwargs['attack_space']) if return_wrapped else model_dict
 
     raise ValueError(f"Unsupported victim_model: {victim_model}")

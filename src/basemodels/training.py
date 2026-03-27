@@ -605,6 +605,22 @@ def train_dws(dataset_name: str, base_path: str,
 
     return os.path.join(save_dir, "best.pt")
 
+def unwrap_nested_dictconfig(cfg):
+    from utils.config_utils import DictConfig
+    if isinstance(cfg, DictConfig):
+        # _data 안에 _data가 있으면 unwrap
+        if '_data' in cfg._data:
+            return unwrap_nested_dictconfig(cfg._data['_data'])
+        # 정상적인 DictConfig면 내부 값들도 재귀적으로 처리
+        result = {}
+        for key, value in cfg._data.items():
+            result[key] = unwrap_nested_dictconfig(value)
+        return DictConfig(result)
+    elif isinstance(cfg, list):
+        return [unwrap_nested_dictconfig(item) for item in cfg]
+    else:
+        return cfg
+
 
 def train_inr2vec(dataset_name: str, base_path: str,
                   train_encoder: bool = True, train_classifier: bool = True, **kwargs) -> Dict[str, str]:
@@ -658,40 +674,12 @@ def train_inr2vec(dataset_name: str, base_path: str,
 
     results = {}
 
-    # Get INR architecture params
-    # if inr_config is not None:
-    #     mlp_hidden_dim = inr_config.width
-    # else:
-    #     mlp_hidden_dim = 32
-
-    # Stage 1: Train Encoder-Decoder
     if train_encoder:
-        # Prepare config for inr2vec trainer
-        # encoder_config = {
-        #     "dataset_name": dataset_name,
-        #     "siren_path": siren_path,
-        #     "siren_prefix": inr_config.prefix,
-        #     "split_points": SPLIT_POINTS.get(dataset_name),
-        #     "data_path": path_config.data_path,
-        #     "mlp_hidden_dim": mlp_hidden_dim,
-        #     "train_bs": kwargs.get("batch_size", 64),
-        #     "val_bs": kwargs.get("batch_size", 64),
-        #     "encoder": {
-        #         "hidden_dims": kwargs.get("encoder_hidden_dims", [128, 256, 512]),
-        #         "embedding_dim": kwargs.get("latent_dim", 256),
-        #     },
-        #     "decoder": {
-        #         "hidden_dim": kwargs.get("decoder_hidden_dim", 256),
-        #         "num_hidden_layers_before_skip": kwargs.get("decoder_layers_before", 3),
-        #         "num_hidden_layers_after_skip": kwargs.get("decoder_layers_after", 3),
-        #     },
-        #     "lr": kwargs.get("lr", 1e-4),
-        #     "wd": kwargs.get("wd", 1e-5),
-        #     "num_epochs": kwargs.get("num_epochs", 100),
-        #     "log_interval": kwargs.get("log_interval", 50),
-        #     "out_dir": encoder_dir,
-        # }
+
         encoder_config = load_config(os.path.join(config_path, "inr2vec.yaml"))
+        if hasattr(encoder_config, '_data'):
+            encoder_config = unwrap_nested_dictconfig(encoder_config)
+
         encoder_config["siren_path"] = siren_path
         encoder_config['mlp']['hidden_dim'] = inr_config.width
         encoder_config['mlp']['num_hidden_layers'] = inr_config.depth
@@ -709,26 +697,40 @@ def train_inr2vec(dataset_name: str, base_path: str,
         trainer = Inr2vecTrainer(encoder_config, wandb_manager=wandb_manager)
         trainer.train()
 
-        results["encoder"] = os.path.join(encoder_dir, "best.pt")
-
-        # Export embeddings after encoder training
-        export_config = load_config(os.path.join(config_path, "export_embeddings.yaml"))
-        export_config['ckpt_path'] = results["encoder"]
-        export_config['out_path'] = embeddings_dir
-        export_config['extra_aug'] = inr_config.extra_aug
-
-        if inr_config.extra_aug:
-            export_config['n_extra_aug'] = 20 if dataset_name == 'cifar' else 10
-        else: 
-            export_config['n_extra_aug'] = 0 
-
-        export_embeddings(export_config)
-        results["embeddings"] = export_config["out_path"]
+    results["encoder"] = os.path.join(encoder_dir, "best.pt")
 
     # Stage 2: Train Classifier
     if train_classifier:
-        embeddings_path = results.get("embeddings", os.path.join(embeddings_dir, "embeddings.pt"))
+        make_embedding = False
+        if dataset_name == "shapenet":
+            embeddings_path = embeddings_dir
+            make_embedding = not os.path.join(embeddings_dir, "train")
+        else:
+            embeddings_path = results.get("embeddings", os.path.join(embeddings_dir, "embeddings.pt"))
+            make_embedding = not os.path.exists(embeddings_path)
+
+        if make_embedding:
+            # Export embeddings after encoder training
+            export_config = load_config(os.path.join(config_path, "export_embeddings.yaml"))
+            if hasattr(export_config, '_data'):
+                export_config = unwrap_nested_dictconfig(export_config)
+
+            export_config['ckpt_path'] = results["encoder"]
+            export_config['out_path'] = embeddings_dir
+            export_config['extra_aug'] = inr_config.extra_aug
+
+            if inr_config.extra_aug:
+                export_config['n_extra_aug'] = 20 if dataset_name == 'cifar' else 10
+            else: 
+                export_config['n_extra_aug'] = 0 
+
+            export_embeddings(export_config)
+        results["embeddings"] = embeddings_dir
+
         classifier_config = load_config(os.path.join(config_path, "classifier.yaml"))
+        if hasattr(classifier_config, '_data'):
+            classifier_config = unwrap_nested_dictconfig(classifier_config)
+
         classifier_config["embeddings_path"] = embeddings_path
         classifier_config["out_dir"] = classifier_dir
 

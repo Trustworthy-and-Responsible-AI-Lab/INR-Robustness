@@ -161,10 +161,10 @@ class ShapeNetSirenDataset(Dataset):
         self.inrs_root = Path(siren_path) / siren_prefix / split
         self.h5_paths = sorted(self.inrs_root.glob("*.h5"), key=lambda x: int(x.stem))
 
-        init_path = Path(siren_path) / siren_prefix / "inits" / "in3_out1_h128_l1.pt"
-        self.shared_init = init_path.exists()
+        init_dir = Path(siren_path) / siren_prefix / "inits"
+        init_path = next((p for p in [init_dir / "in3_out1_h128_l1.pt", init_dir / "in3_out1_h512_l4.pt"] if p.exists()), None)
+        self.shared_init = init_path is not None
         # self.num_query_points = num_query_points
-
 
         if self.shared_init:
             init_sd = torch.load(init_path, map_location="cpu")
@@ -321,6 +321,10 @@ class SirenAndOriginalDataset(Dataset):
         assert siren_label == data_label
         return params, init_params, img, siren_label
 
+def get_SirenOriginalAndEmbeddingDataset(siren_path, siren_prefix="init_pool", data_path=None, embedding_path=None, split="all", split_points=None, **kwargs):
+    if "shapenet" in str(siren_path):
+        return ShapeNetSirenOriginalAndEmbeddingDataset(siren_path=siren_path, siren_prefix=siren_prefix, embedding_path=embedding_path, split=split)
+    return SirenOriginalAndEmbeddingDataset(siren_path=siren_path, siren_prefix=siren_prefix, data_path=data_path, embedding_path=embedding_path, split=split, split_points=split_points, **kwargs)
 
 class SirenOriginalAndEmbeddingDataset(SirenAndOriginalDataset):
     def __init__(self, siren_path, siren_prefix, data_path,
@@ -336,6 +340,20 @@ class SirenOriginalAndEmbeddingDataset(SirenAndOriginalDataset):
         params, init_params, img, label = super().__getitem__(idx)
         embedding = self.embeddings[idx]
         return params, init_params, img, embedding, label
+
+class ShapeNetSirenOriginalAndEmbeddingDataset(ShapeNetSirenAndOriginalDataset):
+    def __init__(self, siren_path, siren_prefix, embedding_path, split="train"):
+        super().__init__(siren_path=siren_path, siren_prefix=siren_prefix, split=split)
+        self.emb_root = Path(embedding_path) / split
+        self.emb_paths = sorted(self.emb_root.glob("*.h5"), key=lambda x: int(x.stem))
+        assert len(self.emb_paths) == len(self.h5_paths), \
+            f"Embedding count ({len(self.emb_paths)}) != INR count ({len(self.h5_paths)})"
+
+    def __getitem__(self, idx):
+        params, init_params, pcd, label = super().__getitem__(idx)
+        with h5py.File(self.emb_paths[idx], "r") as f:
+            embedding = torch.from_numpy(np.array(f["embedding"])).float()
+        return params, init_params, pcd, embedding, label
 
 
 class AlignedSampler(Sampler):

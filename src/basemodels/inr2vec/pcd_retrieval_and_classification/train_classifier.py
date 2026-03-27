@@ -32,7 +32,7 @@ class EmbeddingDataset(Dataset):
     def __init__(self, root: Path, split: str) -> None:
         super().__init__()
 
-        self.root = root / split
+        self.root = Path(root) / split
         self.item_paths = sorted(self.root.glob("*.h5"), key=lambda x: int(x.stem))
 
     def __len__(self) -> int:
@@ -53,16 +53,16 @@ class EmbeddingClassifier:
         self.config = config
         self.wandb_manager = wandb_manager
 
-        embeddings_path = config["embeddings_path"]
+        embeddings_path = config.get("embeddings_path")
 
         train_dset = EmbeddingDataset(embeddings_path, "train")
-        self.train_loader = DataLoader(train_dset, batch_size=config("train_bs", 16), num_workers=8, shuffle=True)
+        self.train_loader = DataLoader(train_dset, batch_size=config.get("train_bs", 16), num_workers=8, shuffle=True)
 
         val_dset = EmbeddingDataset(embeddings_path, "val")
-        self.val_loader = DataLoader(val_dset, batch_size=config("val_bs", 16), num_workers=8)
+        self.val_loader = DataLoader(val_dset, batch_size=config.get("val_bs", 16), num_workers=8)
 
         test_dset = EmbeddingDataset(embeddings_path, "test")
-        self.test_loader = DataLoader(test_dset, batch_size=config("val_bs", 16), num_workers=8)
+        self.test_loader = DataLoader(test_dset, batch_size=config.get("test_bs", 16), num_workers=8)
         print(f'Dataset size: train: {len(train_dset)}, val: {len(val_dset)}, test: {len(test_dset)}')
 
         sample_emb, _ = train_dset[0]
@@ -74,15 +74,15 @@ class EmbeddingClassifier:
             config["layers_dim"] = layers_dim
 
         # layers_dim = config("layers_dim", List[int])
-        self.num_classes = config("num_classes", 10)
+        self.num_classes = config.get("num_classes", 10)
         net = FcClassifier(layers_dim, self.num_classes)
         self.net = net.cuda()
         print(net)
 
-        lr = config("lr", float)
-        wd = config("wd", float)
+        lr = config.get("lr", float)
+        wd = config.get("wd", float)
         self.optimizer = AdamW(self.net.parameters(), lr, weight_decay=wd)
-        num_steps = config("num_epochs", int) * len(self.train_loader)
+        num_steps = config.get("num_epochs", int) * len(self.train_loader)
         self.scheduler = OneCycleLR(self.optimizer, lr, total_steps=num_steps)
 
         self.epoch = 0
@@ -91,13 +91,13 @@ class EmbeddingClassifier:
 
         self.ckpts_path = Path(config.get("out_dir", "outputs/pcd_classifier"))
 
-        if self.ckpts_path.exists():
-            self.restore_from_last_ckpt()
-
+        # if self.ckpts_path.exists():
+        # if (self.ckpts_path / "last.pt").exists():
+        #     self.restore_from_last_ckpt()
         self.ckpts_path.mkdir(exist_ok=True)
 
     def logfn(self, values: Dict[str, Any]) -> None:
-        wandb.log(values, step=self.global_step, commit=False)
+        self.wandb_manager.log(values, step=self.global_step, commit=False)
 
     def interpolate(self, params: Tensor, labels: Tensor) -> Tuple[Tensor, Tensor]:
         new_params = []
@@ -133,7 +133,7 @@ class EmbeddingClassifier:
         return final_params, final_labels
 
     def train(self) -> None:
-        num_epochs = self.config("num_epochs", int)
+        num_epochs = self.config.get("num_epochs", 150)
         start_epoch = self.epoch
 
         for epoch in range(start_epoch, num_epochs):
@@ -143,6 +143,7 @@ class EmbeddingClassifier:
 
             t0 = time.time()
             for i, batch in enumerate(self.train_loader):
+                print(i)
                 embeddings, labels = batch
                 embeddings = embeddings.cuda()
                 labels = labels.cuda()
@@ -225,10 +226,10 @@ class EmbeddingClassifier:
         return torch.cat(predictions, dim=0), torch.cat(true_labels, dim=0)
 
     def log_confusion_matrix(self, predictions: Tensor, labels: Tensor) -> None:
-        conf_matrix = wandb.plot.confusion_matrix(
+        conf_matrix = self.wandb_manager.plot.confusion_matrix(
             probs=predictions.cpu().numpy(),
             y_true=labels.cpu().numpy(),
-            class_names=[str(i) for i in range(self.config("num_classes"))],
+            class_names=[str(i) for i in range(self.config.get("num_classes", 10))],
         )
         self.logfn({"conf_matrix": conf_matrix})
 

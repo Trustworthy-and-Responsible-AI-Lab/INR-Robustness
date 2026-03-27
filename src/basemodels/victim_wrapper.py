@@ -34,7 +34,7 @@ class VictimWrapper(nn.Module):
             self.model = model_dict["encoder"]  # INR2Vec Encoder for INR -> embedding
             self.clf = model_dict["classifier"]  # FC classifier for embedding -> logits
             self.hidden_dim = model_dict.get("hidden_dim", 256)  # Embedding dimension
-            self.mlp_hidden_dim = model_dict.get("mlp_hidden_dim", 32)  # INR width for matrix conversion
+            self.is_3d = model_dict.get("is_3d", False)
         elif model_type.startswith("mlp"):
             self.model = model_dict["classifier"]
         else:
@@ -56,8 +56,17 @@ class VictimWrapper(nn.Module):
         if self.model_type.startswith("nft"):
             embedding = self.model.encode(wsfeat)
             batch_size = embedding.shape[0]
-            logits = self.clf(embedding.view(batch_size, 16, -1))
-            return logits
+            if len(embedding.shape) == 2:  # reduce=True
+                n_latent = self.model.latent_shape[0] if len(self.model.latent_shape) == 2 else 1
+                logits = self.clf(embedding.view(batch_size, n_latent, -1))
+            else:
+                logits = self.clf(embedding)
+                
+        # if self.model_type.startswith("nft"):
+        #     embedding = self.model.encode(wsfeat)
+        #     batch_size = embedding.shape[0]
+        #     logits = self.clf(embedding.view(batch_size, 16, -1))
+        #     return logits
 
         elif self.model_type.startswith("nfn"):
             logits = self.model(wsfeat)
@@ -79,17 +88,7 @@ class VictimWrapper(nn.Module):
             return logits
 
         elif self.model_type.startswith("inr2vec"):
-            from basemodels.inr2vec.image_classification.train_inr2vec import get_mlp_params_as_matrix_from_wsfeat
-            weights = wsfeat.weights
-            biases = wsfeat.biases
-            batch_size = weights[0].shape[0]
-            matrices = []
-            for i in range(batch_size):
-                w_tuple = tuple(w[i] for w in weights)
-                b_tuple = tuple(b[i] for b in biases)
-                matrix = get_mlp_params_as_matrix_from_wsfeat(w_tuple, b_tuple, self.mlp_hidden_dim)
-                matrices.append(matrix)
-            matrices = torch.stack(matrices, dim=0).to(self.device)
+            matrices = self._inr2vec_to_matrices(wsfeat)
             embedding = self.model(matrices)
             logits = self.clf(embedding)
             return logits
@@ -127,23 +126,49 @@ class VictimWrapper(nn.Module):
             return embedding.view(embedding.shape[0], -1)  # Flatten to (B, 4096)
 
         elif self.model_type.startswith("inr2vec"):
-            # INR2Vec: Convert WSFeat to matrix, encode
+            matrices = self._inr2vec_to_matrices(wsfeat)
+            embedding = self.model(matrices)
+            return embedding
+
+        else:
+            raise ValueError(f"encode() not supported for model_type: {self.model_type}")
+        
+    def _inr2vec_to_matrices(self, wsfeat):
+        """Convert wsfeat to matrices for inr2vec encoder."""
+        weights = wsfeat.weights
+        biases = wsfeat.biases
+        batch_size = weights[0].shape[0]
+        
+        if self.is_3d:
+            # PCD inr2vec: get_mlp_params_as_matrix (weight only, no bias concat)
+            matrices = []
+            for i in range(batch_size):
+                middle_weights = []
+                for layer_idx in range(1, len(weights) - 1):
+                    w = weights[layer_idx][i]
+                    if w.dim() == 3:
+                        w = w.squeeze(0)
+                    middle_weights.append(w)
+                if middle_weights:
+                    matrix = torch.cat(middle_weights, dim=0)
+                else:
+                    parts = []
+                    for w, b in zip(weights, biases):
+                        parts.append(w[i].reshape(-1))
+                        parts.append(b[i].reshape(-1))
+                    matrix = torch.cat(parts).reshape(-1, self.mlp_hidden_dim)
+                matrices.append(matrix)
+        else:
+            # 2D: weight + bias concat
             from basemodels.inr2vec.image_classification.train_inr2vec import get_mlp_params_as_matrix_from_wsfeat
-            weights = wsfeat.weights
-            biases = wsfeat.biases
-            batch_size = weights[0].shape[0]
             matrices = []
             for i in range(batch_size):
                 w_tuple = tuple(w[i] for w in weights)
                 b_tuple = tuple(b[i] for b in biases)
-                matrix = get_mlp_params_as_matrix_from_wsfeat(w_tuple, b_tuple, self.hidden_dim)
+                matrix = get_mlp_params_as_matrix_from_wsfeat(w_tuple, b_tuple, self.mlp_hidden_dim)
                 matrices.append(matrix)
-            matrices = torch.stack(matrices, dim=0).to(self.device)
-            embedding = self.model(matrices)
-            return embedding  # (B, embed_dim)
-
-        else:
-            raise ValueError(f"encode() not supported for model_type: {self.model_type}")
+        
+        return torch.stack(matrices, dim=0).to(self.device)
 
     def classify_embedding(self, embedding: torch.Tensor) -> torch.Tensor:
         """
@@ -157,7 +182,8 @@ class VictimWrapper(nn.Module):
         """
         if self.model_type.startswith("nft"):
             batch_size = embedding.shape[0]
-            return self.clf(embedding.view(batch_size, 16, -1))
+            n_latent = getattr(self, 'n_latent', 16)
+            return self.clf(embedding.view(batch_size, n_latent, -1))
 
         elif self.model_type.startswith("inr2vec"):
             return self.clf(embedding)
@@ -173,7 +199,7 @@ class VictimWrapper(nn.Module):
             Embedding dimension (flat)
         """
         if self.model_type.startswith("nft"):
-            return self.model.encoder[-1].latent_dim * 16
+            return self.model.encoder[-1].latent_dim * getattr(self, 'n_latent', 16)
 
         elif self.model_type.startswith("inr2vec"):
             return self.model.embed_dim

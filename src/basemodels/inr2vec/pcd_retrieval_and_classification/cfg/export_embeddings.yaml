@@ -1,6 +1,8 @@
-inrs_root: "/path/to/inrs"
-ckpt_path: "/inr2vec/ckpt/path"
-out_root: "/path/to/out/root"
+ckpt_path: null
+out_path: null
+save_h5: false 
+extra_aug: false
+n_extra_aug: 0
 
 encoder:
   hidden_dims: [512, 512, 1024, 1024]

@@ -1,6 +1,7 @@
 import torch
 import numpy as np
 from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
+from basemodels.inr2vec.pcd_retrieval_and_classification.pcd import compute_udf_from_pcd, farthest_point_sampling, random_point_sampling, shuffle_pcd
 
 
 def get_inr_param_count_from_shapes(weight_shapes, bias_shapes) -> int:
@@ -41,23 +42,31 @@ def unflatten_to_wsfeat(flat, weight_shapes, bias_shapes, device='cuda') -> Weig
 
 
 class SurrogateAttacker(torch.nn.Module):
-    def __init__(self, if_i2i, victim, surrogate, weight_shapes=None, bias_shapes=None):
+    def __init__(self, is_i2i, victim, surrogate, weight_shapes=None, bias_shapes=None, is_3d=False):
         super(SurrogateAttacker, self).__init__()
         self.surrogate = surrogate
         self.victim = victim
         self.weight_shapes = weight_shapes
         self.bias_shapes = bias_shapes
-        self.if_i2i = if_i2i
+        self.is_3d = is_3d
+        self.is_i2i = is_i2i
 
-    def forward(self, imgs):
-        batch_size = imgs.shape[0]
+    def forward(self, src):
+        batch_size = src.shape[0]
 
-        flat_imgs = imgs.permute(0, 2, 3, 1).contiguous()
-        flat_imgs = flat_imgs.view(batch_size, -1)
+        # flat_imgs = imgs.permute(0, 2, 3, 1).contiguous()
+        # flat_imgs = flat_imgs.view(batch_size, -1)
 
-        hid = self.surrogate(flat_imgs)
+        if self.is_3d:
+            pcd = farthest_point_sampling(src, 2048)
+            flat_x = pcd.reshape(batch_size, -1)
+        else:
+            flat_x = src.permute(0, 2, 3, 1).contiguous().view(batch_size, -1)
+
+
+        hid = self.surrogate(flat_x)
         
-        if self.if_i2i:
+        if self.is_i2i:
             wsfeat = unflatten_to_wsfeat(
                 hid,
                 self.weight_shapes,
