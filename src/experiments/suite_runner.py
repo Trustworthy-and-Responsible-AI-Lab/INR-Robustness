@@ -125,7 +125,7 @@ class ExperimentSuite:
         # Setup paths: CLI override takes precedence over YAML defaults
         defaults = self.config.get("defaults", {})
         self.base_path = base_path_override if base_path_override is not None else defaults.get("base_path", ".")
-        print(defaults, base_path_override)
+        if self.is_main: print(defaults, base_path_override)
 
         # Initialize centralized path configuration
         self.path_config = PathConfig(base_path=self.base_path)
@@ -146,7 +146,7 @@ class ExperimentSuite:
             enabled=wandb_enabled,
             suite_name=self.suite_name,
         )
-        if wandb_enabled:
+        if wandb_enabled and self.is_main:
             print(f"[WandB] Experiment tracking enabled for suite '{self.suite_name}'")
 
         # Generate experiments
@@ -162,7 +162,6 @@ class ExperimentSuite:
 
         # Check INR type from config (default to siren)
         inr_config_dict = self.config.get("inr_config", {})
-        inr_type = inr_config_dict.get("inr_type", "siren")
 
         # Check if this is an INR ablation suite
         if "inr_ablations" in self.config:
@@ -173,12 +172,12 @@ class ExperimentSuite:
             experiments = self._generate_defense_experiments()
         elif "embedding_dims" in self.config:
             experiments = self._generate_embedding_dim_ablation_experiments()
-        elif inr_type == "ffn":
-            experiments = self._generate_ffn_experiments()
         else:
             experiments = self._generate_standard_experiments()
 
-        print(f"Generated {len(experiments)} experiments for suite '{self.suite_name}'")
+
+        if self.is_main:
+            print(f"Generated {len(experiments)} experiments for suite '{self.suite_name}'")
         return experiments
 
     def _generate_standard_experiments(self) -> List[ExperimentConfig]:
@@ -452,10 +451,10 @@ class ExperimentSuite:
         return experiments
 
     def run_suite(self) -> Dict[str, Any]:
-
-        print(f"\n{'='*80}")
-        print(f"Running Experiment Suite: {self.suite_name}")
-        print(f"{'='*80}\n")
+        if self.is_main: 
+            print(f"\n{'='*80}")
+            print(f"Running Experiment Suite: {self.suite_name}")
+            print(f"{'='*80}\n")
 
         # Execute experiments
         results = {
@@ -465,11 +464,12 @@ class ExperimentSuite:
         }
 
         for i, exp in enumerate(self.experiments, 1):
-            print(f"\n[{i}/{len(self.experiments)}] Running: {exp.experiment_id}")
-            print(f"  Dataset: {exp.dataset}, Model: {exp.victim_model}, Attack: {exp.attack_type}")
-            print(f"  INR Config: {exp.inr_config}")
+            if self.is_main: 
+                print(f"\n[{i}/{len(self.experiments)}] Running: {exp.experiment_id}")
+                print(f"  Dataset: {exp.dataset}, Model: {exp.victim_model}, Attack: {exp.attack_type}")
+                print(f"  INR Config: {exp.inr_config}")
             if exp.defense_config is not None and exp.defense_config.type != "none":
-                print(f"  Defense: {exp.defense_config.name} ({exp.defense_config.type})")
+                if self.is_main:  print(f"  Defense: {exp.defense_config.name} ({exp.defense_config.type})")
 
             try:
                 result = self._run_single_experiment(exp)
@@ -477,17 +477,18 @@ class ExperimentSuite:
             except Exception as e:
                 import traceback
                 error_msg = f"{str(e)}\n{traceback.format_exc()}"
-                print(f"  ERROR: {error_msg}")
+                if self.is_main: print(f"  ERROR: {error_msg}")
                 results["failed"] += 1
                 continue
 
         # Print summary
-        print(f"\n{'='*80}")
-        print(f"Suite Completed: {self.suite_name}")
-        print(f"  Completed: {results['completed']}")
-        print(f"  Failed: {results['failed']}")
-        print(f"  Results saved to: {self.results_db_path}")
-        print(f"{'='*80}\n")
+        if self.is_main:
+            print(f"\n{'='*80}")
+            print(f"Suite Completed: {self.suite_name}")
+            print(f"  Completed: {results['completed']}")
+            print(f"  Failed: {results['failed']}")
+            print(f"  Results saved to: {self.results_db_path}")
+            print(f"{'='*80}\n")
 
         return results
 
@@ -545,6 +546,7 @@ class ExperimentSuite:
                 "local_rank": self.local_rank,
             }
             
+
             # Set INR config
             mgr.inr_config = exp.inr_config
 
@@ -600,7 +602,7 @@ class ExperimentSuite:
                 exp_config=exp.to_dict(),
                 attack_result=standardized_result
             )
-            print(f"Suite result: {standardized_result}")
+            if self.is_main:  print(f"Suite result: {standardized_result}")
             # print(f"  Clean Acc: {standardized_result.get('clean_acc', 'N/A'):.4f}, "
             #       f"Adv Acc: {standardized_result.get('adv_acc', 'N/A'):.4f}")
 

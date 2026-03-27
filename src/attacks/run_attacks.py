@@ -727,11 +727,12 @@ class Attacks:
 
         # if model_type not in self.SUPPORTED_MODELS:
         #     raise ValueError(f"Unsupported model_type: {model_type}. Choose from {self.SUPPORTED_MODELS}")
-
-        print(f"\n{'='*60}")
-        print(f"Training {model_type.upper()} on {self.dataset_name.upper()}")
-        # print(f"Using GPUs: {gpu_ids}")
-        print(f"{'='*60}\n")
+        is_main = self.ddp_info['rank'] == 0
+        if is_main:
+            print(f"\n{'='*60}")
+            print(f"Training {model_type.upper()} on {self.dataset_name.upper()}")
+            # print(f"Using GPUs: {gpu_ids}")
+            print(f"{'='*60}\n")
 
         training_func_map = {
             "nfn": train_nfn,
@@ -749,20 +750,20 @@ class Attacks:
                 base_path=self.base_path,
                 **kwargs
             )
-
-            print(f"\n{'='*60}")
-            print(f"Training completed for {model_type.upper()}")
+            if is_main:
+                print(f"\n{'='*60}")
+                print(f"Training completed for {model_type.upper()}")
             if isinstance(result, dict):
                 for key, path in result.items():
-                    print(f"  {key}: {path}")
+                    if is_main: print(f"  {key}: {path}")
             else:
                 print(f"  Checkpoint: {result}")
-            print(f"{'='*60}\n")
+            if is_main: print(f"{'='*60}\n")
 
             return {"model_type": model_type, "checkpoint": result, "status": "success"}
 
         except Exception as e:
-            print(f"Training failed for {model_type}: {e}")
+            if is_main: print(f"Training failed for {model_type}: {e}")
             import traceback
             traceback.print_exc()
             return {"model_type": model_type, "error": str(e), "status": "failed"}
@@ -1149,7 +1150,8 @@ class Attacks:
         kwargs["attack_space"] = self.attack_space
         kwargs["wandb_manager"] = self.wandb
         kwargs["ddp_info"] = self.ddp_info
-            
+        is_main = self.ddp_info['rank'] == 0
+        
         if not self.ensure_basemodel_trained(**kwargs):
             raise RuntimeError(
                 f"Base model training failed for {self.victim_model} on {self.dataset_name}. "
@@ -1214,10 +1216,10 @@ class Attacks:
 
         result = {}
         if kwargs.get("evaluate_classifier", False):
-            print("Evaluating classifier accuracy on clean test set")
+            if is_main: print("Evaluating classifier accuracy on clean test set")
             kwargs["dataloader"] = (None, None, _build_dataloader(loader_type="inr", split=["test"])[0])
             res = run_evaluate_classifiers(**kwargs)
-            print(f"Classifier accuracy on {self.dataset_name}: {res['cls_acc']:.4f}")
+            if is_main: print(f"Classifier accuracy on {self.dataset_name}: {res['cls_acc']:.4f}")
             result = result | res
         
         if self.attack_space == "image":
@@ -1259,7 +1261,7 @@ class Attacks:
             if self.attack_type in ('gaussian', 'transfer'):
                 return run_inr_perturbation_attack(self, **kwargs)
             elif self.attack_type in ("i2i-hypernet", "i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive"):
-                print(kwargs)
+                if is_main: print(kwargs)
                 return run_inr_pgd(self, **kwargs)
             else:
                 raise ValueError(f"Unsupported attack_type for inr space: {self.attack_type}")

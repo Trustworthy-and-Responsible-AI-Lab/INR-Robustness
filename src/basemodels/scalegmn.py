@@ -5,6 +5,9 @@ import wandb
 import random
 import torch_geometric
 import torch.nn.functional as F
+import time
+from datetime import timedelta
+
 from torch.utils.data import ConcatDataset
 
 from typing import Optional
@@ -16,12 +19,25 @@ from basemodels.utils.scalegmn.utils.helpers import count_parameters, set_seed, 
 from basemodels.utils.scalegmn.utils.setup_arg_parser import setup_arg_parser
 from utils.wandb_manager import WandbManager
 
+class SimpleTimer:
+    def __init__(self, total_steps, start_step=0):
+        self.total = total_steps
+        self.start_step = start_step
+        self.start = time.time()
+
+    def get_eta(self, current_step):
+        elapsed = time.time() - self.start
+        steps_done = current_step - self.start_step
+        speed = steps_done / elapsed if elapsed > 0 and steps_done > 0 else 0
+        eta = (self.total - current_step) / speed if speed > 0 else 0
+        return str(timedelta(seconds=int(eta)))
+
 
 def main(conf, wandb_manager: Optional[WandbManager] = None):
 
     torch.set_float32_matmul_precision('high')
 
-    print(yaml.dump(conf, default_flow_style=False))
+    # print(yaml.dump(conf, default_flow_style=False))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     # Initialize wandb manager if not provided
@@ -131,7 +147,7 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
     #   DEFINE MODEL
     # =============================================================================================
     net = ScaleGMN(conf['scalegmn_args'])
-    print(net)
+    # print(net)
 
     cnt_p = count_parameters(net=net)
     wandb_manager.log({'number of parameters': cnt_p}, step=0)
@@ -160,6 +176,8 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
     last_val_accs = []
     patience = conf['train_args']['patience']
 
+    total_steps = conf['train_args']['num_epochs'] * len(train_loader)
+    timer = SimpleTimer(total_steps, start_step=0)
     for epoch in range(conf['train_args']['num_epochs']):
         net.train()
         curr_loss = 0
@@ -188,6 +206,8 @@ def main(conf, wandb_manager: Optional[WandbManager] = None):
 
             wandb_manager.log(log, step=step)
 
+            if i % 100 == 0 and i > 0:
+                print(f"Epoch {epoch}/{conf['train_args']['num_epochs']}, Step {i}/{len_dataloader} | ETA: {timer.get_eta(i)} | train_loss: {loss.item():.3f}", flush=True)
         #############################################
         # VALIDATION
         #############################################

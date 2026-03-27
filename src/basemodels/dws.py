@@ -296,7 +296,8 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
             # epoch_iter.set_description(
             #     f"[{epoch} {i+1}], train loss: {loss.item():.3f}, test_loss: {test_loss:.3f}, test_acc: {test_acc:.3f}"
             # )
-
+            if (i + 1) % 100 == 0 and i > 0:
+                print(f"epoch {epoch} iter {i+1}/{len(train_loader)}, train_loss: {loss.item():.4f}")
         if (epoch + 1) % eval_every == 0:
             val_loss_dict = evaluate(model, val_loader, device)
             test_loss_dict = evaluate(model, test_loader, device)
