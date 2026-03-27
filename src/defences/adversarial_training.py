@@ -104,6 +104,9 @@ def adversarial_training(
 
     for epoch in range(num_epochs):
         at_trainer.train()
+        if encoder_based:
+            victim_wrapped.model.eval()
+
         epoch_metrics = {'total_loss': 0, 'clean_loss': 0, 'adv_loss': 0, 'clean_acc': 0, 'adv_acc': 0}
         num_batches = 0
 
@@ -146,28 +149,29 @@ def adversarial_training(
         if epoch_metrics['adv_acc'] > best_adv_acc:
             best_adv_acc = epoch_metrics['adv_acc']
             save_dict = {
-                'config': at_config,
+                'at_config': at_config,
                 'epoch': epoch,
                 'adv_acc': best_adv_acc,
                 'at_type': at_type,
                 'victim_model': victim_model,
             }
             for name, model in model_to_save.items():
-                save_dict[name] = model.state_dict()
+                save_dict['basemodel'] = model.model.state_dict()
+                if encoder_based:
+                    save_dict['classifier'] = model.clf.state_dict()
             torch.save(save_dict, os.path.join(defense_dir, "best.pt"))
 
     # Save final model
     save_dict = {
-        'config': at_config,
+        'at_config': at_config,
         'epoch': num_epochs - 1,
         'at_type': at_type,
         'victim_model': victim_model,
     }
     for name, model in model_to_save.items():
+        save_dict['basemodel'] = model.model.state_dict()
         if encoder_based:
-            save_dict[name] = model.clf.state_dict()
-        else:
-            save_dict[name] = model.state_dict()
+            save_dict['classifier'] = model.clf.state_dict()
     torch.save(save_dict, os.path.join(defense_dir, "last.pt"))
 
     print(f"Adversarial training completed. Best adv acc: {best_adv_acc:.4f}")

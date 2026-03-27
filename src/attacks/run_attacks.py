@@ -29,13 +29,7 @@ from attacks.attack_methods import (
 )
 
 # Defense imports
-from defences import (
-    # create_defended_model,
-    # DiffusionDenoiser,
-    # DiffusionConfig,
-    # create_diffusion_defense,
-    adversarial_training
-)
+from defences.adversarial_training import adversarial_training
 
 class Attacks:
 
