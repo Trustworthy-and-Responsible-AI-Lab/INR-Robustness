@@ -280,6 +280,84 @@ class BatchedINRBuilder:
         
         return imgs
     
+    def build_wts_and_bs_from_pcd(self, pcds, init_params=None,
+                               num_queries_on_surface=10000,
+                               stds=[0.003, 0.01, 0.1],
+                               num_points_per_std=[5000, 4000, 500, 500],
+                               num_points_fitting=10000):
+        from basemodels.inr2vec.pcd_retrieval_and_classification.pcd import compute_udf_from_pcd
+        """
+        pcds: [B, N, 3] point clouds in [-1, 1]
+        Returns batched wts_and_bs (same format as build_wts_and_bs_from_img)
+        """
+        device = self.device
+        batch_size = pcds.shape[0]
+        pcds = pcds.to(device)
+
+        # Generate UDF query points for each PCD
+        coords_list, labels_list = [], []
+        for j in range(batch_size):
+            c, l = compute_udf_from_pcd(
+                pcds[j], num_queries_on_surface, stds, num_points_per_std,
+                coords_range=(-1, 1), convert_to_bce_labels=True,
+            )
+            coords_list.append(c)
+            labels_list.append(l)
+        
+        all_coords = torch.stack(coords_list, dim=0).to(device)    # (B, M, 3)
+        all_labels = torch.stack(labels_list, dim=0).to(device)     # (B, M)
+
+        # Build model template (3D SIREN)
+        model_template = Siren(
+            in_features=3, out_features=1,
+            hidden_features=self.hidden_features,
+            hidden_layers=self.hidden_layers,
+            outermost_linear=True,
+            first_omega_0=self.first_omega_0,
+            hidden_omega_0=self.hidden_omega_0,
+        ).to(device)
+
+        keys = list(dict(model_template.named_parameters()).keys())
+
+        if init_params is not None:
+            base_params, buffers = params_to_state_dicts(keys, init_params), {}
+            param_dicts = [{k: v.to(device).clone().requires_grad_(True) for k, v in p.items()} for p in base_params]
+            batched_params = self._stack_param_dicts(param_dicts)
+        else:
+            single_params, buffers = self._extract_params_buffers(model_template)
+            batched_params = {k: v.unsqueeze(0).expand(batch_size, *v.shape).clone().requires_grad_(True)
+                            for k, v in single_params.items()}
+
+        # BCE loss for UDF
+        def single_bce_loss(model, params, buffers, coords, labels):
+            pred = functional_call(model, (params, buffers), (coords,))[0].squeeze(-1)  # (M,)
+            return F.binary_cross_entropy_with_logits(pred, labels)
+
+        batched_grad_fn = vmap(grad(single_bce_loss, argnums=1), in_dims=(None, 0, None, 0, 0))
+        adam_state = self._adam_init_state(batched_params)
+
+        for step in range(self.steps):
+            # Random subsample query points per step
+            if num_points_fitting < all_coords.shape[1]:
+                idx = torch.randint(0, all_coords.shape[1], (num_points_fitting,), device=device)
+                coords_batch = all_coords[:, idx]
+                labels_batch = all_labels[:, idx]
+            else:
+                coords_batch = all_coords
+                labels_batch = all_labels
+
+            grads = batched_grad_fn(model_template, batched_params, buffers, coords_batch, labels_batch)
+            with torch.no_grad():
+                batched_params, adam_state = self._adam_update_batched(batched_params, grads, adam_state, self.lr)
+
+        # Convert to wts_and_bs format
+        state_dicts = [{k: v[i].detach().clone() for k, v in batched_params.items()} for i in range(batch_size)]
+        wts_and_bs = []
+        for sd in state_dicts:
+            weights, biases = state_dict_to_tensors(sd)
+            wts_and_bs.append((weights, biases))
+        wts_and_bs = torch.utils.data.default_collate(wts_and_bs)
+        return wts_and_bs, state_dicts
 
     @torch.no_grad()
     def visualize_reconstruction(self, wts_and_bs, x, wts_and_bs_adv=None, x_adv=None, eps=None, steps=None, norm=None, plot_dir=".", object="Perturbed", title="Reconstruction"):

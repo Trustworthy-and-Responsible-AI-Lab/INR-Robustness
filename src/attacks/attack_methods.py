@@ -128,7 +128,8 @@ def run_pgd(
 
     n_restarts = kwargs.get("n_restarts", 5)
     attack = get_attacker(surrogate, dataset_name, kwargs)
-
+    is_3d = dataset_name == "shapenet"
+    
     # Set builder
     builder = kwargs['builder']
     def build_image(init_params, imgs):
