@@ -140,7 +140,10 @@ def make_embeddings(inr2array_cfg):
         if inr2array_cfg['extra_aug']:
             split_points = [inr2array_cfg['dset']['split_points'][0] * inr2array_cfg['n_extra_aug'], inr2array_cfg['dset']['split_points'][0]*inr2array_cfg['n_extra_aug'] + 5000]
         else: 
-            split_points = inr2array_cfg['dset']['split_points']
+            if inr2array_cfg['dset']['split_points'] is None:
+                split_points = [len(traindset), len(traindset) + len(valdset)]
+            else:
+                split_points = inr2array_cfg['dset']['split_points']
             
         torch.save({
             "embeddings": embeddings,
