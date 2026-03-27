@@ -5,6 +5,7 @@ import argparse
 import random
 
 import torch
+from torch import Tensor
 from torch import nn
 from tqdm import tqdm
 from torch.utils._pytree import tree_map
@@ -186,6 +187,8 @@ def flat_to_params_dict(flat_vector, param_shapes, device='cpu'):
     offset = 0
     for k, shape in param_shapes:
         numel = 1
+        if isinstance(shape, Tensor):
+            shape = shape.shape
         for s in shape:
             numel *= s
         params[k] = flat_vector[offset:offset+numel].reshape(shape).to(device)

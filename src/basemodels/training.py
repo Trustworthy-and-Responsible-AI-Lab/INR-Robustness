@@ -183,10 +183,10 @@ def train_nft(dataset_name: str, base_path: str,
         
     if train_encoder:
         # Create wandb manager
-        wandb_manager = WandbManager(enabled=kwargs.get('use_wandb', False))
+        # wandb_manager = WandbManager(enabled=kwargs.get('use_wandb', False))
 
         # Run training
-        train_inr2array(cfg, wandb_manager=wandb_manager, **kwargs.get('ddp_info', {}))
+        train_inr2array(cfg, wandb_manager=kwargs.get('wandb_manager'), **kwargs.get('ddp_info', {}))
         results["encoder"] = os.path.join(encoder_dir, "best.pt")
         import torch.distributed as dist
         dist.barrier()  # 모든 rank 동기화
@@ -195,7 +195,7 @@ def train_nft(dataset_name: str, base_path: str,
     # Stage 2: Train Classifier
     if train_classifier:
         # Create wandb manager
-        wandb_manager = WandbManager(enabled=kwargs.get('use_wandb', False))
+        # wandb_manager = WandbManager(enabled=kwargs.get('use_wandb', False))
 
         # Load classifier config
         config_path = os.path.join(SRC_DIR, "basemodels", "configs", "nft.yaml")
@@ -214,7 +214,7 @@ def train_nft(dataset_name: str, base_path: str,
             clf_cfg.lr = kwargs['lr']
 
         # Run training
-        train_nft_classifier(clf_cfg, wandb_manager=wandb_manager)
+        train_nft_classifier(clf_cfg, wandb_manager=kwargs.get('wandb_manager'))
         results["classifier"] = os.path.join(classifier_dir, "best.pt")
 
     return results

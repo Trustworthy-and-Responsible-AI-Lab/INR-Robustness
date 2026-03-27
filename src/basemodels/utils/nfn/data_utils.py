@@ -162,11 +162,11 @@ class ShapeNetSirenDataset(Dataset):
         self.h5_paths = sorted(self.inrs_root.glob("*.h5"), key=lambda x: int(x.stem))
 
         init_dir = Path(siren_path) / siren_prefix / "inits"
-        init_path = next((p for p in [init_dir / "in3_out1_h128_l1.pt", init_dir / "in3_out1_h512_l4.pt"] if p.exists()), None)
-        self.shared_init = init_path is not None
+        self.shared_init = not siren_prefix.startswith("diff_init")
         # self.num_query_points = num_query_points
 
         if self.shared_init:
+            init_path = next((p for p in [init_dir / "in3_out1_h512_l4.pt"] if p.exists()), None)
             init_sd = torch.load(init_path, map_location="cpu")
             self.init_weights, self.init_biases = state_dict_to_tensors(init_sd)
             self.param_shapes = [(k, v.shape) for k, v in init_sd.items()]
