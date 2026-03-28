@@ -301,7 +301,10 @@ def load_victim_model(
         nfn_ckpt = ckpt_path['basemodel']
         if load_state and os.path.exists(nfn_ckpt):
             state = torch.load(nfn_ckpt, weights_only=False)
-            state_dict = {k.replace("_orig_mod.", ""): v for k, v in state.items()}
+            if "victim_wrapped" in state: # at checkpoint
+                state_dict = {k.replace("model.", ""): v for k, v in state['victim_wrapped'].items()}
+            else:
+                state_dict = {k.replace("_orig_mod.", ""): v for k, v in state.items()}
             nfnet.load_state_dict(state_dict)
             nfnet.eval()
         else:
@@ -456,6 +459,8 @@ def load_victim_model(
         basemodel = ckpt_path['basemodel']
         if load_state and os.path.exists(basemodel):
             state_dict = torch.load(basemodel, weights_only=False, map_location=device)
+            if "victim_wrapped" in state_dict: # at checkpoint
+                state_dict = {k.replace("model.", ""): v for k, v in state_dict['victim_wrapped'].items()}
             model.load_state_dict(state_dict)
             model.eval()
             print(f"Loaded DWS checkpoint from {basemodel}")
