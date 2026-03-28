@@ -292,8 +292,79 @@ def run_pgd_against_surrogate(
         "surrogate_clean_acc": final_clean_acc,
         "surrogate_adv_acc": final_adv_acc,
     }
+from autoattack.square import SquareAttack
 
-
+def run_square_attack(
+        dataset_name,
+        device='cuda',
+        **kwargs):
+    
+    victim = kwargs["victim_wrapped"]
+    victim.eval()
+    _, _, testloader = kwargs['dataloader']
+    builder = kwargs['builder']
+    
+    eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
+    eps_scaled = eps * 2
+    norm = kwargs.get("norm", "Linf")
+    n_queries = kwargs.get("n_queries", 100)
+    
+    class INRPipelineWrapper(nn.Module):
+        def __init__(self, builder, victim):
+            super().__init__()
+            self.builder = builder
+            self.victim = victim
+            self.current_init_params = None
+            
+        def forward(self, imgs):
+            wts_and_bs, _ = self.builder.build_wts_and_bs_from_img(
+                imgs, self.current_init_params
+            )
+            inp = WeightSpaceFeatures(*wts_and_bs).to(imgs.device)
+            return self.victim(inp)
+    
+    pipeline = INRPipelineWrapper(builder, victim)
+    
+    square = SquareAttack(
+        pipeline, p_init=.8, n_queries=n_queries,
+        eps=eps_scaled, norm=norm, n_restarts=1,
+        verbose=False
+    )
+    
+    clean_correct, adv_correct, total = 0, 0, 0
+    
+    for i, batch in tqdm(enumerate(testloader)):
+        if len(batch) == 5:
+            inrs, init_params, imgs, embs, labels = batch
+        else:
+            inrs, init_params, imgs, labels = batch
+        
+        labels = labels.to(device, non_blocking=True)
+        srcs = imgs.to(device, non_blocking=True)
+        pipeline.current_init_params = WeightSpaceFeatures(*init_params).to(device)
+        
+        with torch.no_grad():
+            clean_pred = pipeline(srcs).argmax(dim=1)
+            clean_correct += (clean_pred == labels).sum().item()
+        
+        # Square Attack on this batch
+        adv_srcs = square.perturb(srcs, labels)
+        
+        with torch.no_grad():
+            adv_pred = pipeline(adv_srcs).argmax(dim=1)
+            adv_correct += (adv_pred == labels).sum().item()
+        
+        total += labels.numel()
+        print(
+            f"BATCH {i} | Clean acc: {clean_correct/max(total,1):.4f} | "
+            f"Adv acc (Square): {adv_correct/max(total,1):.4f}"
+        )
+    
+    return {
+        "clean_acc": clean_correct / max(total, 1),
+        "adv_acc": adv_correct / max(total, 1),
+        "total": total,
+    }
 
 def run_image_gaussian_attack(ctx, basemodel_ckpt_path: Optional[str], **kwargs: Any) -> Dict[str, Any]:
 
