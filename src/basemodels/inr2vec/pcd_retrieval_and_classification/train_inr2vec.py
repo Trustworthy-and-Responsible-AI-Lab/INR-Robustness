@@ -32,9 +32,9 @@ os.environ["WANDB_SILENT"] = "true"
 
 
 class InrDataset(Dataset):
-    def __init__(self, inrs_root, split, sample_sd):
+    def __init__(self, inrs_root, split, siren_prefix, sample_sd):
         super().__init__()
-        self.inrs_root = Path(inrs_root) / split
+        self.inrs_root = Path(inrs_root) / siren_prefix / split
         self.mlps_paths = sorted(self.inrs_root.glob("*.h5"), key=lambda x: int(x.stem))
         self.sample_sd = sample_sd
 
@@ -65,10 +65,10 @@ class Inr2vecTrainer:
         mlp = SIREN(3, mlp_hdim, num_hidden_layers, 1)
         sample_sd = mlp.state_dict()
 
-        train_dset = InrDataset(inrs_root, "train", sample_sd)
+        train_dset = InrDataset(inrs_root, "train", config["siren_prefix"], sample_sd)
         self.train_loader = DataLoader(train_dset, batch_size=config.get("train_bs", 16), num_workers=8, shuffle=True)
 
-        val_dset = InrDataset(inrs_root, "val", sample_sd)
+        val_dset = InrDataset(inrs_root, "val", config["siren_prefix"], sample_sd)
         self.val_loader = DataLoader(val_dset, batch_size=config.get("val_bs", 16), num_workers=8)
 
         print(f"Dataset sizes: train={len(train_dset)}, val={len(val_dset)}")

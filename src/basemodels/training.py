@@ -680,6 +680,7 @@ def train_inr2vec(dataset_name: str, base_path: str,
             encoder_config = unwrap_nested_dictconfig(encoder_config)
 
         encoder_config["siren_path"] = siren_path
+        encoder_config["siren_prefix"] = inr_config.prefix
         encoder_config['mlp']['hidden_dim'] = inr_config.width
         encoder_config['mlp']['num_hidden_layers'] = inr_config.depth
         encoder_config['extra_aug'] = inr_config.extra_aug
@@ -717,6 +718,7 @@ def train_inr2vec(dataset_name: str, base_path: str,
             export_config['ckpt_path'] = results["encoder"]
             export_config['out_path'] = embeddings_dir
             export_config['extra_aug'] = inr_config.extra_aug
+            export_config['siren_prefix'] = inr_config.prefix
 
             if inr_config.extra_aug:
                 export_config['n_extra_aug'] = 20 if dataset_name == 'cifar' else 10
@@ -733,6 +735,7 @@ def train_inr2vec(dataset_name: str, base_path: str,
         classifier_config["embeddings_path"] = embeddings_path
         classifier_config["out_dir"] = classifier_dir
 
+        classifier_config['siren_prefix'] = inr_config.prefix
         classifier_config['extra_aug'] = inr_config.extra_aug
         if inr_config.extra_aug:
             classifier_config['n_extra_aug'] = 20 if dataset_name == 'cifar' else 10

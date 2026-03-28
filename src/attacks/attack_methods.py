@@ -129,7 +129,7 @@ def run_pgd(
     n_restarts = kwargs.get("n_restarts", 5)
     attack = get_attacker(surrogate, dataset_name, kwargs)
     is_3d = dataset_name == "shapenet"
-    
+
     # Set builder
     builder = kwargs['builder']
     def build_image(init_params, imgs):
@@ -170,8 +170,9 @@ def run_pgd(
 
         adv_srcs = best_adv_srcs
         with torch.no_grad():
-            inp, wts_and_bs = build_image(init_params, srcs)
-            adv_inp, wts_and_bs_adv = build_image(init_params, adv_srcs)
+            if not is_3d:
+                inp, wts_and_bs = build_image(init_params, srcs)
+                adv_inp, wts_and_bs_adv = build_image(init_params, adv_srcs)
 
             clean_pred = victim(inp).argmax(dim=1)
             clean_correct += (clean_pred == labels).sum().item()

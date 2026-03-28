@@ -86,9 +86,11 @@ class SurrogateTrainer:
         self.is_3d = self.dataset_name == "shapenet"
         self.verbose = kwargs.get('verbose', False)
         self.use_precomputed_embs = kwargs.get('use_precomputed_embs', False)
-
+        self.resume_epoch = 0
         self.exp_plot_path = kwargs['exp_plot_path']
         self.n_aug = n_aug
+        self.kwargs = kwargs
+
         if self.n_aug > 0:
             from attacks.run_attacks import DEFAULT_EPS
             self.aug_eps = DEFAULT_EPS[self.dataset_name]  # image-space noise augmentation for OOD robustness
@@ -134,6 +136,11 @@ class SurrogateTrainer:
             hidden_features=512,
             hidden_layers=3,
         ).cuda()
+
+    def load_surrogate(self, path):
+        self.surrogate.load_state_dict(torch.load(path, weights_only=True, map_location=self.device))
+        self.resume_epoch = self.kwargs.get('resume_epoch', 0)
+        print(f"Resumed surrogate training from {path}. Starting at epoch {self.resume_epoch}")
 
     def evaluate_inr_on_coords(self, wsfeat, coords):
         """Evaluate INR (from wsfeat) on query coordinates using siren_batched_forward.
@@ -417,8 +424,8 @@ class SurrogateTrainer:
         best_val_loss = float('inf')
         epochs_without_improvement = 0
         self.surrogate.train()
-        timer = SimpleTimer(total_steps=len(self.trainloader)*self.epochs, start_step=global_step)
-        for epoch in range(self.epochs):
+        timer = SimpleTimer(total_steps=len(self.trainloader)*(self.epochs - self.resume_epoch), start_step=global_step)
+        for epoch in range(self.resume_epoch, self.epochs):
             epoch_loss = 0
             for b_idx, batch in enumerate(self.trainloader):
                 opt.zero_grad(set_to_none=True)
@@ -511,11 +518,18 @@ def main(
     trainer = SurrogateTrainer(**kwargs, type=type, wandb_manager=wandb_manager)
 
     exp_ckpt_path = kwargs['exp_ckpt_path']
-    if os.path.exists(os.path.join(exp_ckpt_path, "best.pt")):
+    has_final = os.path.exists(os.path.join(exp_ckpt_path, "final.pt"))
+    has_best = os.path.exists(os.path.join(exp_ckpt_path, "best.pt"))
+    resume = kwargs.get('surrogate_resume_training', False)
+
+    if has_final and not resume:
         trainer.surrogate.load_state_dict(torch.load(os.path.join(exp_ckpt_path, "best.pt"), weights_only=False))
         print(f"Loaded surrogate from {os.path.join(exp_ckpt_path, 'best.pt')}")
     else:
         print(f"Model will be saved to {exp_ckpt_path}")
+        print(f"{'Resuming' if has_final else 'Starting'} training. Model will be saved to {exp_ckpt_path}")
+        if has_final and resume:
+            trainer.load_surrogate(path=os.path.join(exp_ckpt_path, "final.pt"))
         best_val_accuracy, best_val_loss = trainer.train_surrogate()
         test_result = trainer.evaluate_surrogate(trainer.testloader)
 
@@ -531,6 +545,12 @@ def main(
                 "best_val/loss": best_val_loss,
             })
 
-    surrogate = SurrogateAttacker(is_i2i=trainer.is_i2i, surrogate=trainer.surrogate, victim=trainer.victim, weight_shapes=trainer.weight_shapes, bias_shapes=trainer.bias_shapes, is_3d=trainer.is_3d)
+    surrogate = SurrogateAttacker(is_i2i=trainer.is_i2i, 
+                                  surrogate=trainer.surrogate, 
+                                  victim=trainer.victim, 
+                                  weight_shapes=trainer.weight_shapes, 
+                                  bias_shapes=trainer.bias_shapes, 
+                                  is_3d=trainer.is_3d
+                                  )
     return surrogate
 
