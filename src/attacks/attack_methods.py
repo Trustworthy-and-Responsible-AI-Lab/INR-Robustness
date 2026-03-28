@@ -5,7 +5,7 @@ from typing import Any, Dict, Optional
 import math
 import torch
 from torch import nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 from matplotlib import pyplot as plt
 from tqdm import tqdm
 
@@ -64,7 +64,6 @@ def get_attacker(surrogate, dataset_name, kwargs):
     if type == "inr":
         attack_args['renderer'] = kwargs.get("renderer")
         attack_args['eps_img'] = target_eps
-
     else:
         attack_args["img_scale"] = [-1, 1]
     attack = PGD_MAP[type](**attack_args)
@@ -234,7 +233,7 @@ def run_pgd_against_surrogate(
     surrogate = kwargs['surrogate'] 
     surrogate.eval()
 
-    n_restarts = kwargs.get("n_restarts", 5)
+    n_restarts = kwargs.get("n_restarts", 1)
     attack = get_attacker(surrogate, dataset_name, kwargs)
     clean_correct, adv_correct, total = 0, 0, 0
 
@@ -298,10 +297,21 @@ def run_square_attack(
         dataset_name,
         device='cuda',
         **kwargs):
+<<<<<<< Updated upstream
+=======
+    from attacks.torchattacks.attacks.square_attack import SquareAttack
+>>>>>>> Stashed changes
     
     victim = kwargs["victim_wrapped"]
     victim.eval()
     _, _, testloader = kwargs['dataloader']
+<<<<<<< Updated upstream
+=======
+    indices = torch.randperm(len(testloader.dataset))[:1000].tolist()
+    subset = Subset(testloader.dataset, indices)
+    testloader = DataLoader(subset, batch_size=testloader.batch_size, shuffle=False)
+
+>>>>>>> Stashed changes
     builder = kwargs['builder']
     
     eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
@@ -325,6 +335,7 @@ def run_square_attack(
     
     pipeline = INRPipelineWrapper(builder, victim)
     
+<<<<<<< Updated upstream
     square = SquareAttack(
         pipeline, p_init=.8, n_queries=n_queries,
         eps=eps_scaled, norm=norm, n_restarts=1,
@@ -333,6 +344,9 @@ def run_square_attack(
     
     clean_correct, adv_correct, total = 0, 0, 0
     
+=======
+    clean_correct, adv_correct, total = 0, 0, 0
+>>>>>>> Stashed changes
     for i, batch in tqdm(enumerate(testloader)):
         if len(batch) == 5:
             inrs, init_params, imgs, embs, labels = batch
@@ -341,6 +355,7 @@ def run_square_attack(
         
         labels = labels.to(device, non_blocking=True)
         srcs = imgs.to(device, non_blocking=True)
+<<<<<<< Updated upstream
         pipeline.current_init_params = WeightSpaceFeatures(*init_params).to(device)
         
         with torch.no_grad():
@@ -355,6 +370,41 @@ def run_square_attack(
             adv_correct += (adv_pred == labels).sum().item()
         
         total += labels.numel()
+=======
+        full_init_params = WeightSpaceFeatures(*init_params).to(device)
+        
+        # Step 1: Find correctly classified samples
+        pipeline.current_init_params = full_init_params
+        with torch.no_grad():
+            clean_logits = pipeline(srcs)
+            clean_pred = clean_logits.argmax(dim=1)
+            correct_mask = (clean_pred == labels)
+        
+        clean_correct += correct_mask.sum().item()
+        total += labels.numel()
+        
+        if correct_mask.sum() == 0:
+            print(f"BATCH {i} | No correct samples, skipping attack")
+            continue
+        
+        # Step 2: Only attack correctly classified samples
+        square = SquareAttack(
+            predict=pipeline,
+            eps=eps_scaled,
+            norm='Linf',
+            n_queries=n_queries,
+            verbose=True,
+            device=device
+        )
+        adv_srcs = square.perturb(srcs, labels)
+
+        # Step 3: Evaluate adversarial samples
+        with torch.no_grad():
+            adv_pred = pipeline(adv_srcs).argmax(dim=1)
+            # Only count samples that were correctly classified AND survived attack
+            adv_correct += (adv_pred[correct_mask] == labels[correct_mask]).sum().item()
+
+>>>>>>> Stashed changes
         print(
             f"BATCH {i} | Clean acc: {clean_correct/max(total,1):.4f} | "
             f"Adv acc (Square): {adv_correct/max(total,1):.4f}"
@@ -740,6 +790,13 @@ def run_inr_pgd(
             labels = labels.to(device, non_blocking=True)
             srcs = WeightSpaceFeatures(inrs[0], inrs[1]).to(device)
 
+        # with torch.no_grad():
+        #     matrices = victim._inr2vec_to_matrices(srcs)
+        #     embedding = victim.model(matrices)
+        #     print(f"embedding shape: {embedding.shape}")
+        #     print(f"emb[0]: mean={embedding[0].mean():.4f}, std={embedding[0].std():.4f}")
+        #     print(f"emb[1]: mean={embedding[1].mean():.4f}, std={embedding[1].std():.4f}")
+        #     print(f"emb diff: {(embedding[0] - embedding[1]).abs().max():.6f}")
         B = srcs.weights[0].shape[0]
 
         # ---- multi-restart PGD ----

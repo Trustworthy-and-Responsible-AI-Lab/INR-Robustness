@@ -19,8 +19,8 @@ defenses:
   - name: inr_at
     type: inr_at
     params:
-      eps: 1.0
-      steps: 10
+      eps: 0.3
+      steps: 20
       alpha: 0.1
       lambda_adv: 0.5
       optim: adamw

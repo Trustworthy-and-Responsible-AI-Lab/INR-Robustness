@@ -239,7 +239,9 @@ def load_victim_model(
             nfnet.train()
 
         if load_state and os.path.exists(clf_ckpt) and not load_state_only_encoder:
-            clf.load_state_dict(torch.load(clf_ckpt, weights_only=False)['clf'])
+            ckpt = torch.load(clf_ckpt, weights_only=False)
+            state = ckpt["clf"] if "clf" in ckpt else ckpt["classifier"]
+            clf.load_state_dict(state)
             clf.eval()
         else:
             clf.train()
@@ -364,6 +366,8 @@ def load_victim_model(
         basemodel = ckpt_path['basemodel']
         if load_state and os.path.exists(basemodel):
             state_dict = torch.load(basemodel, weights_only=False, map_location=device)
+            if state_dict.get("victim_wrapped", None):
+                state_dict = {k.replace("model.", ""): v for k, v in state_dict['victim_wrapped'].items()}
             model.load_state_dict(state_dict)
             print(f"Loaded ScaleGMN checkpoint from {basemodel}")
             model.eval()
@@ -528,15 +532,15 @@ def load_victim_model(
         if os.path.exists(classifier_ckpt_path):
             clf_ckpt = torch.load(classifier_ckpt_path, weights_only=False, map_location=device)
             if "config" in clf_ckpt:
-                if isinstance(clf_ckpt['config'], ATConfig): # AT checkpoint
-                    encoder_state = {"encoder": {k.replace("model.", ""):v for k, v in clf_ckpt["victim_wrapped"].items() if k.startswith("model")}}
-                    encoder.load_state_dict(encoder_state["encoder"])
-
-                    clf_ckpt = {"net": {k.replace("clf.", ""):v for k, v in clf_ckpt["victim_wrapped"].items() if k.startswith("clf")}}
-                else:
-                    clf_cfg = clf_ckpt["config"]
-                    classifier_layers = clf_cfg.get("layers_dim", classifier_layers)
-                    num_classes = clf_cfg.get("num_classes", num_classes)
+                clf_cfg = clf_ckpt["config"]
+                classifier_layers = clf_cfg.get("layers_dim", classifier_layers)
+                num_classes = clf_cfg.get("num_classes", num_classes)
+            else: # AT checkpoint
+                encoder_state = {"encoder": {k.replace("model.", ""):v for k, v in clf_ckpt["basemodel"].items()}}
+                encoder.load_state_dict(encoder_state["encoder"])
+                # print(clf_ckpt.keys())
+                # exit()
+                clf_ckpt = {"net": {k.replace("clf.", ""):v for k, v in clf_ckpt["classifier"].items()}}
 
         classifier = FcClassifier(classifier_layers, num_classes).to(device)
 

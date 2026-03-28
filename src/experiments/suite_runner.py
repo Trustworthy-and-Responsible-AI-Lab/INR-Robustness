@@ -377,8 +377,8 @@ class ExperimentSuite:
             # Generate experiments for this defense x models x datasets x attacks
             for model, dataset, attack in itertools.product(models, datasets, attacks):
                 # Skip if defense not applicable to this model/dataset
-                if not defense_config.is_applicable(model, dataset):
-                    continue
+                # if not defense_config.is_applicable(model, dataset):
+                #     continue
 
                 attack_space = attack.get("attack_space", "image")
                 attack_type = attack.get("attack_type", "gaussian")

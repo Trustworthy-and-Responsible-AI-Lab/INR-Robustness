@@ -89,7 +89,11 @@ class SurrogateTrainer:
         self.resume_epoch = 0
         self.exp_plot_path = kwargs['exp_plot_path']
         self.n_aug = n_aug
+<<<<<<< Updated upstream
         self.amp = kwargs.get('amp', False)
+=======
+        self.test_only = kwargs.get('test_only', False)
+>>>>>>> Stashed changes
         self.kwargs = kwargs
 
         if self.n_aug > 0:
@@ -338,7 +342,7 @@ class SurrogateTrainer:
 
         loss_der = torch.tensor(0.0, device=device)
         
-        if self.is_FD:
+        if self.is_FD or self.test_only:
             # Weight-space perturbation for finite difference
             perturbed_wsfeat = target_wsfeat.map(lambda w: self.perturb_weight(w, alpha=self.alpha))
             perturbed_wsfeat = perturbed_wsfeat.to(device)
@@ -514,13 +518,16 @@ def main(
     trainer = SurrogateTrainer(**kwargs, type=type, wandb_manager=wandb_manager)
 
     exp_ckpt_path = kwargs['exp_ckpt_path']
+    test_only = kwargs.get('test_only', False)
     has_final = os.path.exists(os.path.join(exp_ckpt_path, "final.pt"))
-    has_best = os.path.exists(os.path.join(exp_ckpt_path, "best.pt"))
     resume = kwargs.get('surrogate_resume_training', False)
 
     if has_final and not resume:
         trainer.surrogate.load_state_dict(torch.load(os.path.join(exp_ckpt_path, "best.pt"), weights_only=False))
         print(f"Loaded surrogate from {os.path.join(exp_ckpt_path, 'best.pt')}")
+        if test_only:
+            test_result = trainer.evaluate_surrogate(trainer.testloader)
+            print(test_result)
     else:
         print(f"Model will be saved to {exp_ckpt_path}")
         print(f"{'Resuming' if has_final else 'Starting'} training. Model will be saved to {exp_ckpt_path}")

@@ -26,6 +26,7 @@ from attacks.attack_methods import (
     run_inr_pgd,
     run_embedding_pgd,
     run_evaluate_classifiers,
+    run_square_attack
 )
 
 from defences.adversarial_training import adversarial_training
@@ -417,6 +418,13 @@ class Attacks:
 
         kwargs["builder"] = builder
         kwargs["renderer"] = get_batch_inr(self.dataset_name)[0]
+        # def renderer_for_attack(wsfeat, if_wsfeat=True, requires_grad=False):
+        #     imgs = builder.build_img_from_wts_and_bs(wsfeat, if_wsfeat, requires_grad)
+        #     # [0,1] -> [-1,1] 로 되돌리기
+        #     return imgs * 2.0 - 1.0
+
+        # kwargs["renderer"] = builder.build_img_from_wts_and_bs
+        
 
         # Build dataloaders
         dataloader_kwargs = {"siren_path": self.inr_config.get_inr_path(base_path=self.base_path, dataset=self.dataset_name),
@@ -441,7 +449,6 @@ class Attacks:
         kwargs['dataloader'] = _build_dataloader(loader_type="embedding" if ("i2e" in self.attack_type) or (kwargs.get("use_precomputed_embs", False))  else "inr")
 
         if self.attack_space == "image":
-            assert self.attack_type in ("gaussian", "transfer", "e2e", "i2i-hypernet", "i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive", "inr2vec", "mlp")
             if self.attack_type == "gaussian":
                 kwargs['dataloader'] = _build_dataloader(loader_type="inr", split=["test"])
                 return run_image_gaussian_attack(self, basemodel_ckpt_path=basemodel_ckpt_path, **kwargs)
@@ -450,23 +457,29 @@ class Attacks:
                 assert self.victim_model == "mwt", "e2e attack only supports MWT victim model"
                 return run_end_to_end_attack(base_path=self.base_path, **kwargs)
 
+            # if kwargs.get('square_attack', False):
+            if self.attack_type == "square_attack":
+                return run_square_attack(dataset_name=self.dataset_name, **kwargs)
+                # result = result | res
+
             kwargs['surrogate'] = self.SURROGATE_TRAIN_FUNC[self.attack_type](
                 dataset_name=self.dataset_name,
                 type="FD" if "fd" in self.attack_type else "Naive",
                 **kwargs,
             )
+
             if kwargs.get('attack_against_surrogate', False):
                 res = run_pgd_against_surrogate(
                     dataset_name=self.dataset_name,
                     **kwargs)
                 result = result | res
-            else:
+
+            if kwargs.get('attack_against_victim', True):
                 res = run_pgd(
                     dataset_name=self.dataset_name,
                     **kwargs)
                 result = result | res
         
-                            
             self.wandb.log(result)
             return result
 
