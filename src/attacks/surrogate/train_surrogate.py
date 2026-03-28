@@ -89,6 +89,7 @@ class SurrogateTrainer:
         self.resume_epoch = 0
         self.exp_plot_path = kwargs['exp_plot_path']
         self.n_aug = n_aug
+        self.amp = kwargs.get('amp', False)
         self.kwargs = kwargs
 
         if self.n_aug > 0:
@@ -283,11 +284,7 @@ class SurrogateTrainer:
             + lam_der * ||d_pred/d_x - d_target/d_x||^2  (FD only)
             + lam_cls * CrossEntropy(clf(embed(pred_inr)), label)
         """
-        if self.use_precomputed_embs:
-            params, init_params, src, embs, labels = batch
-            embs = embs.to(device)
-        else:
-            params, init_params, src, labels = batch
+        params, init_params, src, labels = batch
         labels = labels.to(device)
         src = src.to(device)  # (B, C, H, W) in [-1, 1]
         params = tuple([[i.to(device) for i in inr] for inr in params])
@@ -311,10 +308,7 @@ class SurrogateTrainer:
         loss_inr = torch.nn.functional.mse_loss(pred_inr_flat, flat_target_inr)
         pred_wsfeat = unflatten_to_wsfeat(pred_inr_flat, self.weight_shapes, self.bias_shapes)
 
-        if self.use_precomputed_embs:
-            y_pred = self.victim.classify_embedding(embs)
-        else:
-            y_pred = self.victim(pred_wsfeat)
+        y_pred = self.victim(pred_wsfeat)
         loss_cls = celoss(y_pred, labels)
 
         if self.lam_recon > 0:
@@ -429,7 +423,7 @@ class SurrogateTrainer:
             epoch_loss = 0
             for b_idx, batch in enumerate(self.trainloader):
                 opt.zero_grad(set_to_none=True)
-                with autocast('cuda', enabled=False):
+                with autocast('cuda', enabled=self.amp):
                     loss, metrics = self.step( batch=batch, celoss=celoss, )
                 loss.backward()
                 opt.step()
@@ -455,9 +449,11 @@ class SurrogateTrainer:
 
                         self.builder.visualize_reconstruction(wts_and_bs=target_wsfeat, wts_and_bs_adv=pred_wsfeat, x=img, plot_dir=self.exp_plot_path, object="Predicted", title=f"train_{global_step}")
                     self.surrogate.train()
+
                 if b_idx % 100 == 0 and b_idx > 0 and self.verbose:
                     eta = timer.get_eta(global_step)
                     print(f"Epoch {epoch} | Batch {b_idx}/{len(self.trainloader)} | Loss: {loss.item():.4f} | ETA: {eta}", flush=True)
+
             val_result = self.evaluate_surrogate(self.valloader)
             val_str = {k: f"{v:.4f}" for k, v in val_result.items()}
             print(
