@@ -2,7 +2,8 @@ import os
 import torch
 import torch.autograd.forward_ad as fwAD
 
-from tqdm import tqdm
+import time
+from datetime import timedelta
 from torch import nn
 from typing import Optional
 from torch.amp import autocast
@@ -12,6 +13,21 @@ from .utils import get_inr_param_count_from_shapes, unflatten_to_wsfeat, Surroga
 from utils.wandb_manager import WandbManager
 from basemodels.inr2vec.pcd_retrieval_and_classification.pcd import compute_udf_from_pcd, farthest_point_sampling, random_point_sampling, shuffle_pcd
 from basemodels.inr2vec.utils import mlp_batched_forward
+
+
+class SimpleTimer:
+    def __init__(self, total_steps, start_step=0):
+        self.total = total_steps
+        self.start_step = start_step
+        self.start = time.time()
+
+    def get_eta(self, current_step):
+        elapsed = time.time() - self.start
+        steps_done = current_step - self.start_step
+        speed = steps_done / elapsed if elapsed > 0 and steps_done > 0 else 0
+        eta = (self.total - current_step) / speed if speed > 0 else 0
+        return str(timedelta(seconds=int(eta)))
+
 
 class MLP(nn.Module):
     def __init__(self, in_features, out_features, hidden_features, hidden_layers):
@@ -50,6 +66,7 @@ class SurrogateTrainer:
         self.victim = victim_wrapped
         self.builder = builder
         self.trainloader, self.valloader, self.testloader = dataloader
+        print(f"Trainloader length: {len(self.trainloader)}, Valloader length: {len(self.valloader)}, Testloader length: {len(self.testloader)}")
         self.exp_ckpt_path = exp_ckpt_path
         self.lam_inr = lam_inr
         self.lam_der = lam_der
@@ -61,11 +78,14 @@ class SurrogateTrainer:
         self.lr = lr
         self.type = type
         self.patience = patience
+        self.early_stop_from = kwargs.get('early_stop_from', 0)
         self.wandb_manager = wandb_manager
         self.device = device
         self.is_FD = type == 'FD'
         self.is_i2i = kwargs['attack_type'].startswith("i2i")
         self.is_3d = self.dataset_name == "shapenet"
+        self.verbose = kwargs.get('verbose', False)
+        self.use_precomputed_embs = kwargs.get('use_precomputed_embs', False)
 
         self.exp_plot_path = kwargs['exp_plot_path']
         self.n_aug = n_aug
@@ -165,7 +185,8 @@ class SurrogateTrainer:
         batch_size = labels.shape[0]
 
         # Detach to prevent unnecessary gradient computation through the frozen victim encoder.
-        embs = self.victim.encode(WeightSpaceFeatures(*params)).detach()
+        if not self.use_precomputed_embs:
+            embs = self.victim.encode(WeightSpaceFeatures(*params)).detach()
         flat_embs = embs.view(batch_size, -1)
         if self.is_3d:
             pcd = farthest_point_sampling(src, 2048)
@@ -255,7 +276,11 @@ class SurrogateTrainer:
             + lam_der * ||d_pred/d_x - d_target/d_x||^2  (FD only)
             + lam_cls * CrossEntropy(clf(embed(pred_inr)), label)
         """
-        params, init_params, src, labels = batch
+        if self.use_precomputed_embs:
+            params, init_params, src, embs, labels = batch
+            embs = embs.to(device)
+        else:
+            params, init_params, src, labels = batch
         labels = labels.to(device)
         src = src.to(device)  # (B, C, H, W) in [-1, 1]
         params = tuple([[i.to(device) for i in inr] for inr in params])
@@ -279,30 +304,35 @@ class SurrogateTrainer:
         loss_inr = torch.nn.functional.mse_loss(pred_inr_flat, flat_target_inr)
         pred_wsfeat = unflatten_to_wsfeat(pred_inr_flat, self.weight_shapes, self.bias_shapes)
 
-        y_pred = self.victim(pred_wsfeat)
-        loss_cls = celoss(y_pred, labels)
-        
-        if self.is_3d:
-            # Generate UDF query points from PCD (same as inr2vec training)
-            coords_list, labels_list = [], []
-            for j in range(batch_size):
-                c, l = compute_udf_from_pcd(
-                    src[j], self.num_queries_on_surface,
-                    self.stds, self.num_points_per_std,
-                    coords_range=(-1, 1), convert_to_bce_labels=True,
-                )
-                coords_list.append(c)
-                labels_list.append(l)
-            query_coords = torch.stack(coords_list, dim=0).to(device)  # (B, N, 3)
-            gt_labels = torch.stack(labels_list, dim=0).to(device)     # (B, N)
-            
-            pred_udf = self.evaluate_inr_on_coords(pred_wsfeat, query_coords)  # (B, N)
-            loss_img_recon = torch.nn.functional.binary_cross_entropy_with_logits(pred_udf, gt_labels)
+        if self.use_precomputed_embs:
+            y_pred = self.victim.classify_embedding(embs)
         else:
-            pred_imgs = self.builder.build_img_from_wts_and_bs(pred_wsfeat, if_wsfeat=True, requires_grad=True)
-            pred_imgs = pred_imgs.permute(0, 3, 1, 2) * 2.0 - 1.0
-            loss_img_recon = torch.nn.functional.mse_loss(pred_imgs, src)
+            y_pred = self.victim(pred_wsfeat)
+        loss_cls = celoss(y_pred, labels)
 
+        if self.lam_recon > 0:
+            if self.is_3d:
+                # Generate UDF query points from PCD (same as inr2vec training)
+                coords_list, labels_list = [], []
+                for j in range(batch_size):
+                    c, l = compute_udf_from_pcd(
+                        src[j], self.num_queries_on_surface,
+                        self.stds, self.num_points_per_std,
+                        coords_range=(-1, 1), convert_to_bce_labels=True,
+                    )
+                    coords_list.append(c)
+                    labels_list.append(l)
+                query_coords = torch.stack(coords_list, dim=0).to(device)  # (B, N, 3)
+                gt_labels = torch.stack(labels_list, dim=0).to(device)     # (B, N)
+                
+                pred_udf = self.evaluate_inr_on_coords(pred_wsfeat, query_coords)  # (B, N)
+                loss_img_recon = torch.nn.functional.binary_cross_entropy_with_logits(pred_udf, gt_labels)
+            else:
+                pred_imgs = self.builder.build_img_from_wts_and_bs(pred_wsfeat, if_wsfeat=True, requires_grad=True)
+                pred_imgs = pred_imgs.permute(0, 3, 1, 2) * 2.0 - 1.0
+                loss_img_recon = torch.nn.functional.mse_loss(pred_imgs, src)
+        else: 
+            loss_img_recon = torch.tensor(0.0, device=device)
         loss = self.lam_inr * loss_inr + self.lam_cls * loss_cls + self.lam_recon * loss_img_recon
 
         loss_der = torch.tensor(0.0, device=device)
@@ -376,7 +406,6 @@ class SurrogateTrainer:
             "recon": float(loss_img_recon.item()),
             "acc": float((y_pred.argmax(dim=1) == labels).float().mean().item()),
         }
-
         return loss, metrics
     
     def train_surrogate(self):
@@ -388,7 +417,7 @@ class SurrogateTrainer:
         best_val_loss = float('inf')
         epochs_without_improvement = 0
         self.surrogate.train()
-
+        timer = SimpleTimer(total_steps=len(self.trainloader)*self.epochs, start_step=global_step)
         for epoch in range(self.epochs):
             epoch_loss = 0
             for b_idx, batch in enumerate(self.trainloader):
@@ -419,11 +448,14 @@ class SurrogateTrainer:
 
                         self.builder.visualize_reconstruction(wts_and_bs=target_wsfeat, wts_and_bs_adv=pred_wsfeat, x=img, plot_dir=self.exp_plot_path, object="Predicted", title=f"train_{global_step}")
                     self.surrogate.train()
-
+                if b_idx % 100 == 0 and b_idx > 0 and self.verbose:
+                    eta = timer.get_eta(global_step)
+                    print(f"Epoch {epoch} | Batch {b_idx}/{len(self.trainloader)} | Loss: {loss.item():.4f} | ETA: {eta}", flush=True)
             val_result = self.evaluate_surrogate(self.valloader)
+            val_str = {k: f"{v:.4f}" for k, v in val_result.items()}
             print(
-                f"Epoch {epoch} | Train Loss: {epoch_loss:.4f} | "
-                f"Val Result: {dict(val_result)}",
+                f"Epoch {epoch} | Train Loss: {epoch_loss/len(self.trainloader):.4f} | "
+                f"Val Result: {val_str}",
                 flush=True
             )
 
@@ -440,7 +472,8 @@ class SurrogateTrainer:
                 best_val_loss = val_result['loss']
                 epochs_without_improvement = 0
                 torch.save(self.surrogate.state_dict(), os.path.join(self.exp_ckpt_path, "best.pt"))
-            else:
+                
+            elif epoch >= self.early_stop_from:
                 epochs_without_improvement += 1
                 print(f"No improvement for {epochs_without_improvement} epoch(s) (patience={self.patience})", flush=True)
                 if epochs_without_improvement >= self.patience:

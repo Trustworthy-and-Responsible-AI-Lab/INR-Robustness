@@ -350,10 +350,10 @@ def load_victim_model(
             conf = yaml.safe_load(f)
 
         if inr_config is not None:
-            layer_layout = [2] + [inr_config.width] * (inr_config.depth + 1) + [1 if dataset_name != 'cifar' else 3]
+            layer_layout = [2 if dataset_name != "shapenet" else 3] + [inr_config.width] * (inr_config.depth + 1) + [1 if dataset_name != 'cifar' else 3]
             conf['data']['layer_layout'] = layer_layout
 
-        conf['scalegmn_args']['layer_layout'] = conf['data'].get('layer_layout', [2, 32, 32, 1])
+        conf['scalegmn_args']['layer_layout'] = conf['data']['layer_layout']
         conf = update_common_args(conf)
 
         model = ScaleGMN(conf['scalegmn_args']).to(device)

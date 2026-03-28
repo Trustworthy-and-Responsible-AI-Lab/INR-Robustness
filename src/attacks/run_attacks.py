@@ -766,7 +766,7 @@ class Attacks:
                 attack_params=kwargs,
             )
 
-        if self.attack_type.startswith("i2e") and "embedding_path" not in kwargs:
+        if (self.attack_type.startswith("i2e") and "embedding_path" not in kwargs) or kwargs.get("use_precomputed_embs", False):
             kwargs["embedding_path"] = self.path_config.get_embedding_path(
                 model=self.victim_model,
                 dataset=self.dataset_name,
@@ -824,7 +824,7 @@ class Attacks:
             if is_main: print(f"Classifier accuracy on {self.dataset_name}: {res['cls_acc']:.4f}")
             result = result | res
 
-        kwargs['dataloader'] = _build_dataloader(loader_type="embedding" if "i2e" in self.attack_type else "inr")
+        kwargs['dataloader'] = _build_dataloader(loader_type="embedding" if ("i2e" in self.attack_type) or (kwargs.get("use_precomputed_embs", False))  else "inr")
 
         if self.attack_space == "image":
             assert self.attack_type in ("gaussian", "transfer", "e2e", "i2i-hypernet", "i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive", "inr2vec", "mlp")
@@ -846,11 +846,11 @@ class Attacks:
                     dataset_name=self.dataset_name,
                     **kwargs)
                 result = result | res
-
-            res = run_pgd(
-                dataset_name=self.dataset_name,
-                **kwargs)
-            result = result | res
+            else:
+                res = run_pgd(
+                    dataset_name=self.dataset_name,
+                    **kwargs)
+                result = result | res
         
                             
             self.wandb.log({

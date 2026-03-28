@@ -45,20 +45,20 @@ class VictimWrapper(nn.Module):
     
     def classify_inr(self, wsfeat: "WeightSpaceFeatures") -> torch.Tensor:
         
-        # if self.model_type.startswith("nft"):
-        #     embedding = self.model.encode(wsfeat)
-        #     batch_size = embedding.shape[0]
-        #     # if len(embedding.shape) == 2:  # reduce=True
-        #     n_latent = self.model.latent_shape[0] if len(self.model.latent_shape) == 2 else 1
-        #     logits = self.clf(embedding.view(batch_size, n_latent, -1))
-        #     # else:
-        #     #     logits = self.clf(embedding)
-        #     return logits
         if self.model_type.startswith("nft"):
             embedding = self.model.encode(wsfeat)
             batch_size = embedding.shape[0]
-            logits = self.clf(embedding.view(batch_size, 16, -1))
+            if len(embedding.shape) == 3:  # reduce=True
+                logits = self.clf(embedding)
+            else:
+                n_latent = self.model.latent_shape[0] if len(self.model.latent_shape) == 2 else 1
+                logits = self.clf(embedding.view(batch_size, n_latent, -1))
             return logits
+        # if self.model_type.startswith("nft"):
+        #     embedding = self.model.encode(wsfeat)
+        #     batch_size = embedding.shape[0]
+        #     logits = self.clf(embedding.view(batch_size, 16, -1))
+        #     return logits
 
         elif self.model_type.startswith("nfn"):
             logits = self.model(wsfeat)
@@ -174,8 +174,16 @@ class VictimWrapper(nn.Module):
         """
         if self.model_type.startswith("nft"):
             batch_size = embedding.shape[0]
-            n_latent = getattr(self, 'n_latent', 16)
-            return self.clf(embedding.view(batch_size, n_latent, -1))
+            if len(embedding.shape) == 3:  # reduce=True
+                logits = self.clf(embedding)
+            else:
+                n_latent = self.model.latent_shape[0] if len(self.model.latent_shape) == 2 else 1
+                logits = self.clf(embedding.view(batch_size, n_latent, -1))
+            return logits
+
+            # batch_size = embedding.shape[0]
+            # n_latent = getattr(self, 'n_latent', 16)
+            # return self.clf(embedding.view(batch_size, n_latent, -1))
 
         elif self.model_type.startswith("inr2vec"):
             return self.clf(embedding)

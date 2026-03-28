@@ -346,13 +346,24 @@ class ShapeNetSirenOriginalAndEmbeddingDataset(ShapeNetSirenAndOriginalDataset):
         super().__init__(siren_path=siren_path, siren_prefix=siren_prefix, split=split)
         self.emb_root = Path(embedding_path) / split
         self.emb_paths = sorted(self.emb_root.glob("*.h5"), key=lambda x: int(x.stem))
-        assert len(self.emb_paths) == len(self.h5_paths), \
-            f"Embedding count ({len(self.emb_paths)}) != INR count ({len(self.h5_paths)})"
+        self.sample_wise_embs = len(self.emb_paths) > 0
+        
+        if self.sample_wise_embs: 
+            assert len(self.emb_paths) == len(self.h5_paths), \
+                f"Embedding count ({len(self.emb_paths)}) != INR count ({len(self.h5_paths)})"
+        else:
+            ckpt = torch.load(Path(embedding_path)/"embeddings.pt", weights_only=False)
+            embeddings, split_points = ckpt["embeddings"], ckpt["split_points"]
+            self.idcs = _split_indices(len(embeddings), split, split_points)
+            self.embeddings = embeddings[self.idcs]
 
     def __getitem__(self, idx):
         params, init_params, pcd, label = super().__getitem__(idx)
-        with h5py.File(self.emb_paths[idx], "r") as f:
-            embedding = torch.from_numpy(np.array(f["embedding"])).float()
+        if self.sample_wise_embs:
+            with h5py.File(self.emb_paths[idx], "r") as f:
+                embedding = torch.from_numpy(np.array(f["embedding"])).float()
+        else:
+            embedding = self.embeddings[idx]
         return params, init_params, pcd, embedding, label
 
 
