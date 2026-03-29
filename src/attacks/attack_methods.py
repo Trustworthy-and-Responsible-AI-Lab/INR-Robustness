@@ -291,7 +291,6 @@ def run_pgd_against_surrogate(
         "surrogate_clean_acc": final_clean_acc,
         "surrogate_adv_acc": final_adv_acc,
     }
-from autoattack.square import SquareAttack
 
 def run_square_attack(
         dataset_name,
@@ -326,6 +325,17 @@ def run_square_attack(
     
     pipeline = INRPipelineWrapper(builder, victim)
     
+# <<<<<<< Updated upstream
+#     clean_correct, adv_correct, total = 0, 0, 0
+# =======
+#     square = SquareAttack(
+#         pipeline, p_init=.8, n_queries=n_queries,
+#         eps=eps_scaled, norm=norm, n_restarts=1,
+#         verbose=False
+#     )
+    
+    
+# >>>>>>> Stashed changes
     clean_correct, adv_correct, total = 0, 0, 0
     for i, batch in tqdm(enumerate(testloader)):
         if len(batch) == 5:

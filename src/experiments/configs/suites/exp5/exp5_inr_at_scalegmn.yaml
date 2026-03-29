@@ -27,13 +27,13 @@ defenses:
   - name: inr_at                                                                                                                                                         
     type: inr_at    # Maps to at_type='inr' in train_adversarial                                                                                                   
     params:                                                                                                                                                                    
-      eps: 1.0            # Perturbation bound in embedding space                                                                                                              
-      steps: 10           # PGD steps                                                                                                                                          
+      eps: 0.3            # Perturbation bound in embedding space                                                                                                              
+      steps: 20           # PGD steps                                                                                                                                          
       alpha: 0.1          # Step size (optional, default: 2*eps/steps)                                                                                                         
       lambda_adv: 0.5     # Adversarial loss weight                                                                                                                            
       optim: adamw
       epochs: 200
-      batch_size: 64
+      batch_size: 128
       lr: 0.001
       wd: 0.01
     requires_training: true                                                                                                                                                    
