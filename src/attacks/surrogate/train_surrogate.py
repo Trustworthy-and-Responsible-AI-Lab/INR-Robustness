@@ -89,11 +89,9 @@ class SurrogateTrainer:
         self.resume_epoch = 0
         self.exp_plot_path = kwargs['exp_plot_path']
         self.n_aug = n_aug
-<<<<<<< Updated upstream
-        self.amp = kwargs.get('amp', False)
-=======
         self.test_only = kwargs.get('test_only', False)
->>>>>>> Stashed changes
+        self.amp = kwargs.get('amp', False)
+        self.bigger_surr = kwargs.get('bigger_surr', False)
         self.kwargs = kwargs
 
         if self.n_aug > 0:
@@ -138,8 +136,8 @@ class SurrogateTrainer:
         self.surrogate = MLP(
             in_features=2048 * 3 if self.is_3d else c_out * size * size,
             out_features=out_features,
-            hidden_features=512,
-            hidden_layers=3,
+            hidden_features=1024 if self.is_3d and self.bigger_surr else 512,
+            hidden_layers=5 if self.is_3d and self.bigger_surr else 3,
         ).cuda()
 
     def load_surrogate(self, path):
@@ -520,9 +518,10 @@ def main(
     exp_ckpt_path = kwargs['exp_ckpt_path']
     test_only = kwargs.get('test_only', False)
     has_final = os.path.exists(os.path.join(exp_ckpt_path, "final.pt"))
+    has_best = os.path.exists(os.path.join(exp_ckpt_path, "best.pt"))
     resume = kwargs.get('surrogate_resume_training', False)
 
-    if has_final and not resume:
+    if has_best and not resume:
         trainer.surrogate.load_state_dict(torch.load(os.path.join(exp_ckpt_path, "best.pt"), weights_only=False))
         print(f"Loaded surrogate from {os.path.join(exp_ckpt_path, 'best.pt')}")
         if test_only:

@@ -30,13 +30,13 @@ datasets:
 
 attacks:
   # Image-space attacks
-  - attack_space: image
-    attack_type: gaussian
-    params: 
-      steps: 20
-      n_restarts: 1
-      batch_size: 128
-      norm: linf
+  # - attack_space: image
+  #   attack_type: gaussian
+  #   params: 
+  #     steps: 20
+  #     n_restarts: 1
+  #     batch_size: 128
+  #     norm: linf
     
 
   # - attack_space: image

@@ -297,24 +297,15 @@ def run_square_attack(
         dataset_name,
         device='cuda',
         **kwargs):
-<<<<<<< Updated upstream
-=======
     from attacks.torchattacks.attacks.square_attack import SquareAttack
->>>>>>> Stashed changes
     
     victim = kwargs["victim_wrapped"]
     victim.eval()
     _, _, testloader = kwargs['dataloader']
-<<<<<<< Updated upstream
-=======
     indices = torch.randperm(len(testloader.dataset))[:1000].tolist()
-    subset = Subset(testloader.dataset, indices)
-    testloader = DataLoader(subset, batch_size=testloader.batch_size, shuffle=False)
 
->>>>>>> Stashed changes
     builder = kwargs['builder']
     
-    eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
     eps_scaled = eps * 2
     norm = kwargs.get("norm", "Linf")
     n_queries = kwargs.get("n_queries", 100)
@@ -335,18 +326,7 @@ def run_square_attack(
     
     pipeline = INRPipelineWrapper(builder, victim)
     
-<<<<<<< Updated upstream
-    square = SquareAttack(
-        pipeline, p_init=.8, n_queries=n_queries,
-        eps=eps_scaled, norm=norm, n_restarts=1,
-        verbose=False
-    )
-    
     clean_correct, adv_correct, total = 0, 0, 0
-    
-=======
-    clean_correct, adv_correct, total = 0, 0, 0
->>>>>>> Stashed changes
     for i, batch in tqdm(enumerate(testloader)):
         if len(batch) == 5:
             inrs, init_params, imgs, embs, labels = batch
@@ -355,22 +335,6 @@ def run_square_attack(
         
         labels = labels.to(device, non_blocking=True)
         srcs = imgs.to(device, non_blocking=True)
-<<<<<<< Updated upstream
-        pipeline.current_init_params = WeightSpaceFeatures(*init_params).to(device)
-        
-        with torch.no_grad():
-            clean_pred = pipeline(srcs).argmax(dim=1)
-            clean_correct += (clean_pred == labels).sum().item()
-        
-        # Square Attack on this batch
-        adv_srcs = square.perturb(srcs, labels)
-        
-        with torch.no_grad():
-            adv_pred = pipeline(adv_srcs).argmax(dim=1)
-            adv_correct += (adv_pred == labels).sum().item()
-        
-        total += labels.numel()
-=======
         full_init_params = WeightSpaceFeatures(*init_params).to(device)
         
         # Step 1: Find correctly classified samples
@@ -404,7 +368,6 @@ def run_square_attack(
             # Only count samples that were correctly classified AND survived attack
             adv_correct += (adv_pred[correct_mask] == labels[correct_mask]).sum().item()
 
->>>>>>> Stashed changes
         print(
             f"BATCH {i} | Clean acc: {clean_correct/max(total,1):.4f} | "
             f"Adv acc (Square): {adv_correct/max(total,1):.4f}"
