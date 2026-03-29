@@ -169,7 +169,12 @@ def run_pgd(
 
         adv_srcs = best_adv_srcs
         with torch.no_grad():
-            if not is_3d:
+            if is_3d:
+                inp = WeightSpaceFeatures(*inrs).to(device)
+                adv_inp, _ = builder.build_wts_and_bs_from_pcd(adv_srcs, WeightSpaceFeatures(*init_params))
+                adv_inp = WeightSpaceFeatures(*adv_inp).to(device)
+
+            else:
                 inp, wts_and_bs = build_image(init_params, srcs)
                 adv_inp, wts_and_bs_adv = build_image(init_params, adv_srcs)
 
@@ -291,6 +296,7 @@ def run_pgd_against_surrogate(
         "surrogate_clean_acc": final_clean_acc,
         "surrogate_adv_acc": final_adv_acc,
     }
+from autoattack.square import SquareAttack
 
 def run_square_attack(
         dataset_name,
@@ -302,9 +308,12 @@ def run_square_attack(
     victim.eval()
     _, _, testloader = kwargs['dataloader']
     indices = torch.randperm(len(testloader.dataset))[:1000].tolist()
+    subset = Subset(testloader.dataset, indices)
+    testloader = DataLoader(subset, batch_size=testloader.batch_size, shuffle=False)
 
     builder = kwargs['builder']
     
+    eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
     eps_scaled = eps * 2
     norm = kwargs.get("norm", "Linf")
     n_queries = kwargs.get("n_queries", 100)
@@ -325,17 +334,6 @@ def run_square_attack(
     
     pipeline = INRPipelineWrapper(builder, victim)
     
-# <<<<<<< Updated upstream
-#     clean_correct, adv_correct, total = 0, 0, 0
-# =======
-#     square = SquareAttack(
-#         pipeline, p_init=.8, n_queries=n_queries,
-#         eps=eps_scaled, norm=norm, n_restarts=1,
-#         verbose=False
-#     )
-    
-    
-# >>>>>>> Stashed changes
     clean_correct, adv_correct, total = 0, 0, 0
     for i, batch in tqdm(enumerate(testloader)):
         if len(batch) == 5:

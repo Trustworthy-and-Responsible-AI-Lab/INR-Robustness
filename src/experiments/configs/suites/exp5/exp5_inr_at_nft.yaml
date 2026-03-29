@@ -33,7 +33,7 @@ defenses:
       lambda_adv: 0.5
       optim: adamw
       epochs: 200
-      batch_size: 8
+      batch_size: 155
       lr: 0.0001
       wd: 0.01
     requires_training: true                                                                                                                                                    
