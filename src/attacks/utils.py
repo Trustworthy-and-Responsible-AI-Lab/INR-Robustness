@@ -22,7 +22,7 @@ from basemodels.utils.nfn.train_utils import set_seed
 
 # Default eps_std for embedding-space PGD attack (std-normalized epsilon)
 # These values are calibrated to match image-space attack strength
-DEFAULT_EPS = {"cifar": 0.03, "mnist": 0.3, "fashion": 0.1, "shapenet": 0.05}
+DEFAULT_EPS = {"cifar": 0.03, "mnist": 0.3, "fashion": 0.1, "shapenet": 0.025}
 DEFAULT_EPS_STD = {"cifar": 0.12, "mnist": 0.97, "fashion": 0.28, "shapenet": 0.0}
 SPLIT_POINTS = {"cifar": [45000, 50000], "mnist": [55000, 60000], "fashion": [55000, 60000], "shapenet": None}  # Train/Val split at 55k for MNIST and FashionMNIST
 

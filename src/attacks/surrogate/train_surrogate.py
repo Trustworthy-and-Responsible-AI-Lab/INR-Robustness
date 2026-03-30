@@ -136,8 +136,8 @@ class SurrogateTrainer:
         self.surrogate = MLP(
             in_features=2048 * 3 if self.is_3d else c_out * size * size,
             out_features=out_features,
-            hidden_features=1024 if self.is_3d and self.bigger_surr else 512,
-            hidden_layers=5 if self.is_3d and self.bigger_surr else 3,
+            hidden_features=self.kwargs.get("surrogate_hidden_features", 512),
+            hidden_layers=self.kwargs.get("surrogate_hidden_layers", 3),
         ).cuda()
 
     def load_surrogate(self, path):
