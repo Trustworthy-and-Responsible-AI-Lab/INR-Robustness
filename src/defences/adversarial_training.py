@@ -58,7 +58,8 @@ def adversarial_training(
     if at_config.alpha is None:
         at_config.alpha = 2 * at_config.eps / at_config.steps
 
-    encoder_based = victim_model in ["nft", "inr2vec"]
+    encoder_based = victim_model.split("_")[0] in ["nft", "inr2vec"]
+    print(f"Adversarial Training Type: {at_type}, Encoder-based: {encoder_based}")
     victim_wrapped = load_victim_model(
                                     dataset_name=dataset_name,
                                     device=device, 
