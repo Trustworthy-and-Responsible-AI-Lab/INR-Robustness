@@ -250,7 +250,6 @@ def run_pgd_against_surrogate(
             inrs, init_params, imgs, embs, labels = batch
         else:
             inrs, init_params, imgs, labels = batch
-
         with torch.no_grad():
             labels = labels.to(device, non_blocking=True)
             srcs = imgs.to(device, non_blocking=True)

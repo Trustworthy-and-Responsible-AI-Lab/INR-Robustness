@@ -9,11 +9,11 @@ import time
 import numpy as np
 import matplotlib.pyplot as plt
 import torch.nn as nn
-import torch.nn.init as init
 from torch.func import functional_call, grad, vmap
 import torchvision
 import torchvision.transforms as transforms
 import torch
+import torch.nn.functional as F
 
 from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures, params_to_state_dicts
 from basemodels.utils.nfn.siren_utils import get_mgrid, Siren
