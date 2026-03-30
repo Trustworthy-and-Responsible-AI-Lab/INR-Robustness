@@ -529,8 +529,8 @@ def main(
             print(test_result)
     else:
         print(f"Model will be saved to {exp_ckpt_path}")
-        print(f"{'Resuming' if has_final else 'Starting'} training. Model will be saved to {exp_ckpt_path}")
-        if has_final and resume:
+        print(f"{'Resuming' if has_best else 'Starting'} training. Model will be saved to {exp_ckpt_path}")
+        if has_best and resume:
             trainer.load_surrogate(path=os.path.join(exp_ckpt_path, "final.pt"))
         best_val_accuracy, best_val_loss = trainer.train_surrogate()
         test_result = trainer.evaluate_surrogate(trainer.testloader)

@@ -296,13 +296,114 @@ def run_pgd_against_surrogate(
         "surrogate_clean_acc": final_clean_acc,
         "surrogate_adv_acc": final_adv_acc,
     }
-from autoattack.square import SquareAttack
+
+
+ 
+def run_autoattack_inr(
+        dataset_name,
+        device='cuda',
+        **kwargs):
+    """
+    Run AutoAttack in INR weight space.
+    Evaluates APGD-CE, APGD-DLR, and Square Attack sequentially.
+ 
+    Args:
+        dataset_name: 'mnist', 'fashion', 'cifar', etc.
+        device: torch device
+        **kwargs: must contain:
+            - victim_wrapped: classifier
+            - dataloader: (train, val, test) loaders
+            - renderer: INR renderer from get_batch_inr()
+ 
+    Returns:
+        dict with clean_acc, per-attack robust acc, final_robust_acc
+    """
+    from attacks.torchattacks.autoattack.inr_autoattack import AutoAttackINR
+
+    from attacks.utils import DEFAULT_EPS
+ 
+    victim = kwargs["victim_wrapped"]
+    victim.eval()
+    _, _, testloader = kwargs['dataloader']
+    renderer = kwargs.get("renderer")
+ 
+    eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
+    eps_scaled = eps * 2  # scale for [-1, 1] range
+    n_iter = kwargs.get("n_iter", 100)
+    n_restarts = kwargs.get("n_restarts", 5)
+    n_queries = kwargs.get("n_queries", 100)
+    attacks_to_run = kwargs.get("attacks_to_run", ['apgd-ce', 'apgd-dlr', 'square'])
+ 
+    aa = AutoAttackINR(
+        model=victim,
+        renderer=renderer,
+        eps=eps_scaled,
+        n_iter=n_iter,
+        n_restarts=n_restarts,
+        n_queries=n_queries,
+        attacks_to_run=attacks_to_run,
+        verbose=True,
+        device=device,
+    )
+ 
+    # Accumulate results across batches
+    all_results = {}
+    total_clean_correct = 0
+    total_robust = {attack: 0 for attack in attacks_to_run}
+    total_final_robust = 0
+    total_samples = 0
+ 
+    for i, batch in tqdm(enumerate(testloader)):
+        if len(batch) == 5:
+            inrs, init_params, imgs, embs, labels = batch
+        else:
+            inrs, init_params, imgs, labels = batch
+ 
+        labels = labels.to(device, non_blocking=True)
+        wsfeat = WeightSpaceFeatures(*inrs).to(device)
+ 
+        # Run AutoAttack on this batch
+        batch_results = aa.run_evaluation(wsfeat, labels)
+
+        B = labels.shape[0]
+        total_samples += B
+        total_clean_correct += int(batch_results['clean_acc'] * B)
+        total_final_robust += int(batch_results['final_robust_acc'] * B)
+ 
+        for attack in attacks_to_run:
+            if attack in batch_results:
+                total_robust[attack] += int(batch_results[attack] * B)
+ 
+        print(f"\n--- Batch {i} cumulative ---")
+        print(f"  Clean acc: {total_clean_correct/total_samples:.4f}")
+        for attack in attacks_to_run:
+            print(f"  After {attack}: {total_robust[attack]/total_samples:.4f}")
+        print(f"  Final robust acc: {total_final_robust/total_samples:.4f}")
+ 
+    final_results = {
+        'clean_acc': total_clean_correct / max(total_samples, 1),
+        'final_robust_acc': total_final_robust / max(total_samples, 1),
+        'total': total_samples,
+    }
+    for attack in attacks_to_run:
+        final_results[f'after_{attack}'] = total_robust[attack] / max(total_samples, 1)
+ 
+    print(f"\n{'='*60}")
+    print(f"AutoAttack-INR Final Results ({total_samples} samples)")
+    print(f"  Clean accuracy:       {final_results['clean_acc']:.4f}")
+    for attack in attacks_to_run:
+        print(f"  After {attack:12s}:  {final_results[f'after_{attack}']:.4f}")
+    print(f"  Final robust accuracy: {final_results['final_robust_acc']:.4f}")
+    print(f"{'='*60}")
+ 
+    return final_results
+ 
 
 def run_square_attack(
         dataset_name,
         device='cuda',
         **kwargs):
-    from attacks.torchattacks.attacks.square_attack import SquareAttack
+    from attacks.torchattacks.autoattack.square_attack import SquareAttack
     
     victim = kwargs["victim_wrapped"]
     victim.eval()
@@ -387,6 +488,70 @@ def run_square_attack(
         "total": total,
     }
 
+def run_inr_square_attack(
+        dataset_name,
+        device='cuda',
+        **kwargs):
+    """
+    Square Attack in INR weight space.
+    No surrogate needed, no init needed.
+    Attacks fitted INR weights directly.
+    """
+    from attacks.torchattacks.autoattack.inr_square_attack import SquareAttackINR
+    
+    victim = kwargs["victim_wrapped"]
+    victim.eval()
+    _, _, testloader = kwargs['dataloader']
+    
+    eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
+    eps_scaled = eps * 2  # for [-1, 1] range
+    n_queries = kwargs.get("n_queries", 1000)
+    renderer = kwargs.get("renderer")  # batched INR renderer
+    
+    square = SquareAttackINR(
+        model=victim,
+        renderer=renderer,
+        eps=eps_scaled,
+        n_queries=n_queries,
+        verbose=True,
+        device=device
+    )
+    
+    clean_correct, adv_correct, total = 0, 0, 0
+    
+    for i, batch in tqdm(enumerate(testloader)):
+        if len(batch) == 5:
+            inrs, init_params, imgs, embs, labels = batch
+        else:
+            inrs, init_params, imgs, labels = batch
+        
+        labels = labels.to(device, non_blocking=True)
+        wsfeat = WeightSpaceFeatures(*inrs).to(device)
+        
+        # Clean accuracy
+        with torch.no_grad():
+            clean_pred = victim(wsfeat).argmax(dim=1)
+            correct_mask = (clean_pred == labels)
+            clean_correct += correct_mask.sum().item()
+        
+        # Square Attack on INR weights
+        adv_wsfeat = square.perturb(wsfeat, labels)
+        
+        with torch.no_grad():
+            adv_pred = victim(adv_wsfeat).argmax(dim=1)
+            adv_correct += (adv_pred[correct_mask] == labels[correct_mask]).sum().item()
+        
+        total += labels.numel()
+        print(
+            f"BATCH {i} | Clean acc: {clean_correct/max(total,1):.4f} | "
+            f"Adv acc (Square INR): {adv_correct/max(total,1):.4f}"
+        )
+    
+    return {
+        "clean_acc": clean_correct / max(total, 1),
+        "adv_acc": adv_correct / max(total, 1),
+        "total": total,
+    }
 def run_image_gaussian_attack(ctx, basemodel_ckpt_path: Optional[str], **kwargs: Any) -> Dict[str, Any]:
 
     # if ctx.attack_type not in ("gaussian", "transfer"):

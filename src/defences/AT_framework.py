@@ -7,6 +7,7 @@ from attacks.torchattacks.attacks.pgd import PGD
 from attacks.torchattacks.attacks.pgdwsfeat import PGDWSFeat
 from attacks.torchattacks.attacks.pgdembedding import PGDEmbedding, compute_embedding_stats
 from attacks.utils import DEFAULT_EPS, DEFAULT_EPS_STD
+from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
 
 
 @dataclass
@@ -27,11 +28,13 @@ class AdversarialTraining(nn.Module):
         config: Optional[ATConfig] = None,
         mode: str = "inr",  # "inr" or "embedding"
         renderer: Callable = None,
+        device: str = "cuda",
     ):
         super().__init__()
         self.victim_wrapper = victim_wrapper
         self.config = config or ATConfig()
         self.mode = mode
+        self.device = device
 
         if mode == "embedding_at":
             self.classifier = victim_wrapper.clf
@@ -90,4 +93,41 @@ class AdversarialTraining(nn.Module):
             'adv_loss': adv_loss.item(),
             'clean_acc': clean_acc,
             'adv_acc': adv_acc,
+        }
+
+    def validation(self, dataloader) -> dict:
+        self.victim_wrapper.eval()
+        total_loss, total_clean_loss, total_adv_loss = 0, 0, 0
+        total_clean_acc, total_adv_acc = 0, 0
+
+        for batch in dataloader:
+            params, init_params, img, label = batch
+            wsfeat = WeightSpaceFeatures(*params).to(self.device)
+            label = label.to(self.device)
+
+            clean_logits, adv_logits = self.forward(wsfeat, label)
+
+            clean_loss = F.cross_entropy(clean_logits, label)
+            adv_loss = F.cross_entropy(adv_logits, label)
+
+            lam = self.config.lambda_adv
+            loss = (1 - lam) * clean_loss + lam * adv_loss
+
+            with torch.no_grad():
+                clean_acc = (clean_logits.argmax(1) == label).float().mean().item()
+                adv_acc = (adv_logits.argmax(1) == label).float().mean().item()
+
+            total_loss += loss.item()
+            total_clean_loss += clean_loss.item()
+            total_adv_loss += adv_loss.item()
+            total_clean_acc += clean_acc
+            total_adv_acc += adv_acc
+        self.victim_wrapper.train()
+
+        return {
+            'val_loss': total_loss / len(dataloader),
+            'val_clean_loss': total_clean_loss / len(dataloader),
+            'val_adv_loss': total_adv_loss / len(dataloader),
+            'val_clean_acc': total_clean_acc / len(dataloader),
+            'val_adv_acc': total_adv_acc / len(dataloader),
         }

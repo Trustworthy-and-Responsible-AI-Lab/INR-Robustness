@@ -42,8 +42,17 @@ def adversarial_training(
         split="train",
         split_points=SPLIT_POINTS[dataset_name],
     )
+
+    val_dataset = get_SirenAdnOriginalDataset(
+        siren_path=siren_path,
+        siren_prefix=inr_config.prefix,
+        data_path=path_config.data_path,
+        split="val",
+        split_points=SPLIT_POINTS[dataset_name],
+    )
     batch_size = params.get('batch_size', 64)
     train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=4)
+    val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=4)
 
     # AT Config
     at_config = ATConfig(
@@ -93,10 +102,11 @@ def adversarial_training(
     model_to_save = {'victim_wrapped': victim_wrapped}
 
     # Training loop
+    patience = 10 
     num_epochs = params.get('epochs', 100)
-    best_adv_acc = 0.0
+    best_val_adv_acc = 0.0
     total_batches = len(train_loader)
-
+    epochs_without_improvement = 0
     print(f"Starting adversarial training: {at_type} on {victim_model}")
     print(f"AT Config: eps={at_config.eps}, steps={at_config.steps}, lambda_adv={at_config.lambda_adv}")
     print(f"Training for {num_epochs} epochs, {total_batches} batches per epoch")
@@ -136,23 +146,29 @@ def adversarial_training(
                 print(f"  Batch {batch_idx+1}/{total_batches} - Loss: {avg_loss:.4f}, Clean: {avg_clean_acc:.4f}, Adv: {avg_adv_acc:.4f}")
                 sys.stdout.flush()
 
-        # Average metrics
         for k in epoch_metrics:
             epoch_metrics[k] /= num_batches
+        
+        val_metrics = at_trainer.validation(val_loader)
+        sys.stdout.flush()
+        epoch_metrics = epoch_metrics | val_metrics
+        # Average metrics
 
         if wandb_manager is not None:
             wandb_manager.log({f"at/{k}": v for k, v in epoch_metrics.items()})
         print(f"Epoch {epoch+1}/{num_epochs} Summary - Loss: {epoch_metrics['total_loss']:.4f}, "
-            f"Clean Acc: {epoch_metrics['clean_acc']:.4f}, Adv Acc: {epoch_metrics['adv_acc']:.4f}")
+            f"Clean Acc: {epoch_metrics['clean_acc']:.4f}, Adv Acc: {epoch_metrics['adv_acc']:.4f}"
+            f"Val Loss: {val_metrics['val_loss']:.4f}, Val Clean: {val_metrics['val_clean_acc']:.4f}, Val Adv: {val_metrics['val_adv_acc']:.4f}")
         sys.stdout.flush()
 
         # Save best model
-        if epoch_metrics['adv_acc'] > best_adv_acc:
-            best_adv_acc = epoch_metrics['adv_acc']
+        if epoch_metrics['val_adv_acc'] > best_val_adv_acc:
+            epochs_without_improvement = 0
+            best_val_adv_acc = epoch_metrics['val_adv_acc']
             save_dict = {
                 'at_config': at_config,
                 'epoch': epoch,
-                'adv_acc': best_adv_acc,
+                'adv_acc': best_val_adv_acc,
                 'at_type': at_type,
                 'victim_model': victim_model,
             }
@@ -161,6 +177,13 @@ def adversarial_training(
                 if encoder_based:
                     save_dict['classifier'] = model.clf.state_dict()
             torch.save(save_dict, os.path.join(defense_dir, "best.pt"))
+        else:
+            epochs_without_improvement += 1
+            print(f"  -> No improvement for {epochs_without_improvement}/{patience} epochs")
+
+        if epochs_without_improvement >= patience:
+            print(f"Early stopping at epoch {epoch+1}")
+            break
 
     # Save final model
     save_dict = {
@@ -175,5 +198,5 @@ def adversarial_training(
             save_dict['classifier'] = model.clf.state_dict()
     torch.save(save_dict, os.path.join(defense_dir, "last.pt"))
 
-    print(f"Adversarial training completed. Best adv acc: {best_adv_acc:.4f}")
+    print(f"Adversarial training completed. Best val adv acc: {best_val_adv_acc:.4f}")
     return os.path.join(defense_dir, "best.pt")

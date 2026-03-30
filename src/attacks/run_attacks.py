@@ -26,7 +26,9 @@ from attacks.attack_methods import (
     run_inr_pgd,
     run_embedding_pgd,
     run_evaluate_classifiers,
-    run_square_attack
+    run_square_attack,
+    run_inr_square_attack,
+    run_autoattack_inr
 )
 
 from defences.adversarial_training import adversarial_training
@@ -460,7 +462,6 @@ class Attacks:
             # if kwargs.get('square_attack', False):
             if self.attack_type == "square_attack":
                 return run_square_attack(dataset_name=self.dataset_name, **kwargs)
-                # result = result | res
 
             kwargs['surrogate'] = self.SURROGATE_TRAIN_FUNC[self.attack_type](
                 dataset_name=self.dataset_name,
@@ -484,14 +485,16 @@ class Attacks:
             return result
 
         elif self.attack_space == "inr":
+            
+            if self.attack_type == "inr_square_attack":
+                return run_inr_square_attack(dataset_name=self.dataset_name, **kwargs)
+            
+            if self.attack_type == "inr_autoattack":
+                return run_autoattack_inr(dataset_name=self.dataset_name, **kwargs)
             if self.attack_type in ('gaussian', 'transfer'):
                 return run_inr_perturbation_attack(self, basemodel_ckpt_path=basemodel_ckpt_path, **kwargs)
             elif self.attack_type in ("i2i-hypernet", "i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive"):
-                # if is_main: print(kwargs)
-                return run_inr_pgd(
-                                dataset_name=self.dataset_name,
-                                **kwargs
-                                )
+                return run_inr_pgd(dataset_name=self.dataset_name, **kwargs)
             else:
                 raise ValueError(f"Unsupported attack_type for inr space: {self.attack_type}")
 
