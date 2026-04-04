@@ -18,6 +18,7 @@ from attacks.torchattacks.attacks.pgd import PGD
 from attacks.torchattacks.attacks.pgd3d import PGD3D
 from attacks.torchattacks.attacks.pgdl1 import PGDL1
 from attacks.torchattacks.attacks.pgdl2 import PGDL2
+from attacks.torchattacks.attacks.deepfool import DeepFool
 from attacks.torchattacks.attacks.pgdwsfeat import PGDWSFeat
 from attacks.torchattacks.attacks.pgdembedding import PGDEmbedding, compute_embedding_stats
 from attacks.scalegmn_utils import wsfeat_to_pyg_batch, get_scalegmn_batch_params
@@ -38,12 +39,15 @@ def get_target_eps(norm, eps, dataset_name):
     return target_eps
 
 def get_attacker(surrogate, dataset_name, kwargs):
-    PGD_MAP = {"linf": PGD,
-                "l2": PGDL2,
-                "l1": PGDL1,
+    ATTACK_MAP = {"pgd": {
+                            "linf": PGD,
+                            "l2": PGDL2,
+                            "l1": PGDL1,
+                         },
                 "inr": PGDWSFeat,
                 "embedding": PGDEmbedding,
-                "3d": PGD3D,}
+                "3d": PGD3D,
+                "deepfool": DeepFool}
     # Set PGD
     eps = kwargs.get("eps", DEFAULT_EPS[dataset_name])
     steps = kwargs.get("steps", 20)
@@ -53,7 +57,6 @@ def get_attacker(surrogate, dataset_name, kwargs):
     target_eps = get_target_eps(norm, eps_scaled, dataset_name)
     gamma = 2 * target_eps / steps
 
-    type = kwargs['attack_space'] if kwargs['attack_space'] != "image" else norm
 
     attack_args = {
         "model": surrogate,
@@ -61,14 +64,15 @@ def get_attacker(surrogate, dataset_name, kwargs):
         "steps": steps,
         "alpha": gamma,
     }
-    if type == "inr":
+    if kwargs['attack_space'] == "inr":
         attack_args['renderer'] = kwargs.get("renderer")
         attack_args['eps_img'] = target_eps
     else:
         attack_args["img_scale"] = [-1, 1]
-    attack = PGD_MAP[type](**attack_args)
     
-    print(f"[PGD Attack] PGD attack initialized with eps={eps}, alpha={gamma}, steps={steps}, norm={norm}")
+    attack = ATTACK_MAP[kwargs['attack_type']](**attack_args) if kwargs['attack_type'] != "pgd" else ATTACK_MAP["pgd"][norm](**attack_args)
+    
+    print(f"[{kwargs['attack_type'].upper()} Attack] {kwargs['attack_type'].upper()} attack initialized with eps={eps}, alpha={gamma}, steps={steps}, norm={norm}")
     return attack
 
 
@@ -244,6 +248,7 @@ def run_pgd_against_surrogate(
 
     if save_intermediate_results:
         res = []
+    # torch.cuda.reset_peak_memory_stats()
 
     for i, batch in tqdm(enumerate(testloader)):
         if len(batch) == 5:
@@ -287,6 +292,8 @@ def run_pgd_against_surrogate(
         )
         if save_intermediate_results:
             res.append({"clean_img": srcs.cpu(), "adv_img": adv_srcs.cpu(), "label": labels.cpu()})
+        # print(f"Surrogate: {torch.cuda.max_memory_allocated() / 1e9:.1f} GB")
+        # return 
 
     final_clean_acc = clean_correct / max(total, 1)
     final_adv_acc = adv_correct / max(total, 1)
@@ -298,7 +305,7 @@ def run_pgd_against_surrogate(
 
 
  
-def run_autoattack_inr(
+def run_inr_autoattack(
         dataset_name,
         device='cuda',
         **kwargs):
@@ -551,6 +558,88 @@ def run_inr_square_attack(
         "adv_acc": adv_correct / max(total, 1),
         "total": total,
     }
+
+
+def run_deepfool_against_surrogate(
+        dataset_name,
+        device='cuda',
+        save_intermediate_results=False,
+        **kwargs):
+
+    from attacks.torchattacks.attacks.deepfool import DeepFool
+    from tqdm import tqdm
+    import torch
+    import torch.nn as nn
+
+    # Load victim
+    victim = kwargs["victim_wrapped"]
+    victim.eval()
+
+    # Load testset loader
+    _, _, testloader = kwargs['dataloader']
+
+    # Load surrogate
+    surrogate = kwargs['surrogate']
+    surrogate.eval()
+
+    # DeepFool params
+    steps = kwargs.get("deepfool_steps", 50)
+    overshoot = kwargs.get("deepfool_overshoot", 0.02)
+    img_scale = kwargs.get("img_scale", [-1, 1])
+
+    attack = DeepFool(model=surrogate, steps=steps, overshoot=overshoot, img_scale=img_scale)
+
+    clean_correct, adv_correct, total = 0, 0, 0
+
+    if save_intermediate_results:
+        res = []
+
+    for i, batch in tqdm(enumerate(testloader)):
+        if len(batch) == 5:
+            inrs, init_params, imgs, embs, labels = batch
+        else:
+            inrs, init_params, imgs, labels = batch
+        with torch.no_grad():
+            labels = labels.to(device, non_blocking=True)
+            srcs = imgs.to(device, non_blocking=True)
+
+        # DeepFool is deterministic — no multi-restart needed
+        with torch.enable_grad():
+            adv_srcs = attack(srcs, labels)
+
+        with torch.no_grad():
+            clean_pred = surrogate(srcs).argmax(dim=1)
+            clean_correct += (clean_pred == labels).sum().item()
+
+            adv_pred = surrogate(adv_srcs).argmax(dim=1)
+            adv_correct += (adv_pred == labels).sum().item()
+
+            total += labels.numel()
+
+        # Compute L2 perturbation stats
+        l2_norms = torch.norm(
+            (adv_srcs - srcs).reshape(srcs.shape[0], -1), p=2, dim=1
+        )
+        mean_l2 = l2_norms.mean().item()
+        max_l2 = l2_norms.max().item()
+
+        print(
+            f"BATCH {i} | Clean acc: {clean_correct / max(total, 1):.4f} | "
+            f"Adv acc against surrogate: {adv_correct / max(total, 1):.4f} ({adv_correct}) | "
+            f"L2 mean: {mean_l2:.4f} max: {max_l2:.4f}"
+        )
+        if save_intermediate_results:
+            res.append({"clean_img": srcs.cpu(), "adv_img": adv_srcs.cpu(), "label": labels.cpu()})
+
+    final_clean_acc = clean_correct / max(total, 1)
+    final_adv_acc = adv_correct / max(total, 1)
+    print(f"Final Clean Acc: {final_clean_acc:.4f}, Final Adv Acc against surrogate: {final_adv_acc:.4f}")
+    return {
+        "surrogate_clean_acc": final_clean_acc,
+        "surrogate_adv_acc": final_adv_acc,
+    }
+
+
 def run_image_gaussian_attack(ctx, basemodel_ckpt_path: Optional[str], **kwargs: Any) -> Dict[str, Any]:
 
     # if ctx.attack_type not in ("gaussian", "transfer"):

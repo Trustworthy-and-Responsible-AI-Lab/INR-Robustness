@@ -24,6 +24,7 @@ def train(model, train_dataloader, epochs, lr, steps_til_summary, epochs_til_che
                                   history_size=50, line_search_fn='strong_wolfe')
 
     total_steps = 0
+
     with tqdm(total=len(train_dataloader) * epochs) as pbar:
         train_losses = []
         for epoch in range(epochs):

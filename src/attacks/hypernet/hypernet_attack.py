@@ -139,7 +139,7 @@ def main(surrogate=None,
                                                                  ).to(device)
 
 
-        # surrogate_ckpt = path_config.get_attack_checkpoint_path(
+        # surrogate_ckpt = path_config.get_surrogate_checkpoint_path(
         #     attack_type="i2i-hypernet",
         #     dataset=dataset_name,
         #     victim_model=victim_model,

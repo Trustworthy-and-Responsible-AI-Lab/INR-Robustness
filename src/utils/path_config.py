@@ -34,12 +34,12 @@ class PathConfig:
         self.data_path = os.path.join(self.base_path, "assets", "raw")
 
     # =========================================================================
-    # Attack Checkpoint Paths
+    # Surrogate Checkpoint Paths
     # =========================================================================
 
-    def get_attack_checkpoint_dir(
+    def get_surrogate_checkpoint_dir(
         self,
-        attack_type: str,
+        surrogate_type: str,
         dataset: str,
         victim_model: Optional[str] = None,
         inr_params: Optional[Any] = None,
@@ -47,10 +47,10 @@ class PathConfig:
         **kwargs,
     ) -> str:
         """
-        Get checkpoint directory for a specific attack type.
+        Get checkpoint directory for a specific surrogate type.
 
         Args:
-            attack_type: Attack type (i2i-fd, i2i-naive, i2e-fd, i2e-naive,
+            surrogate_type: Surrogate type (i2i-fd, i2i-naive, i2e-fd, i2e-naive,
                         i2i-hypernet, gaussian, transfer, e2e)
             dataset: Dataset name (mnist, fashion, cifar)
             victim_model: Victim model name (nft, nfn, scalegmn, dws, mwt)
@@ -59,29 +59,29 @@ class PathConfig:
         Returns:
             Path to checkpoint directory
         """
-        # attack_type_lower = attack_type.lower()
+        # surrogate_type_lower = surrogate_type.lower()
         inr_name = f"depth{inr_params.depth}_width{inr_params.width}_scale{inr_params.scale}"
         
-        if attack_type in ['transfer', 'gaussian']:
+        if surrogate_type in ['transfer']:
             path = os.path.join(
-                self.base_path, "assets", "attacks", attack_type
+                self.base_path, "assets", "attacks", surrogate_type
             )
         else: 
             path = os.path.join(
-                self.base_path, "assets", "attacks", attack_type, dataset, victim_model
+                self.base_path, "assets", "attacks", surrogate_type, dataset, victim_model
             )
 
         if inr_name != "depth1_width32_scale30": # base
             path = os.path.join(path, inr_name)
 
-        if latent_dim != 256 and attack_type.lower() not in ("gaussian", "transfer", "e2e"):
+        if latent_dim != 256 and surrogate_type.lower() not in ("gaussian", "e2e"):
             path = os.path.join(path, f"latent_dim_{latent_dim}")
 
         return path
 
-    def get_attack_checkpoint_path(
+    def get_surrogate_checkpoint_path(
         self,
-        attack_type: str,
+        surrogate_type: str,
         dataset: str,
         victim_model: str,
         attack_params: Dict[str, Any],
@@ -94,7 +94,7 @@ class PathConfig:
         Uses PathConfig for consistent path generation across the project.
 
         Args:
-            attack_type: Attack type (i2i-fd, i2e-naive, etc.)
+            surrogate_type: Surrogate type (i2i-fd, i2e-naive, etc.)
             dataset: Dataset name
             victim_model: Victim model name
             attack_params: Attack parameters (used for param-based subdirs)
@@ -105,7 +105,7 @@ class PathConfig:
         # Build param string for subdirectory naming
         param_parts = []
 
-        if attack_type == "i2i-hypernet":
+        if surrogate_type == "i2i-hypernet":
             lr = attack_params.get("lr", 5e-5)
             kl_weight = attack_params.get("kl_weight", 0.1)
             fw_weight = attack_params.get("fw_weight", 100)
@@ -113,11 +113,11 @@ class PathConfig:
             param_parts = [str(lr), str(kl_weight), str(fw_weight), str(cls_weight)]
 
         # surrogates 
-        elif attack_type in ("i2i-fd", "i2e-fd"):
+        elif surrogate_type in ("i2i-fd", "i2e-fd"):
             lr = attack_params.get("lr", 5e-5)
             lam_emb = attack_params.get("lam_emb", 1.0)
             lam_inr = attack_params.get("lam_inr", 100.0)
-            lam_der = attack_params.get("lam_der", 0.1 if attack_type == 'i2i-fd' else 0.001)
+            lam_der = attack_params.get("lam_der", 0.1 if surrogate_type == 'i2i-fd' else 0.001)
             lam_cls = attack_params.get("lam_cls", 0.1)
             lam_recon = attack_params.get("lam_recon", 0.1)
             alpha = attack_params.get("alpha", 0.0001)
@@ -135,24 +135,24 @@ class PathConfig:
                 aug_type = ""
             # aug_eps = attack_params.get("aug_eps", 0.0001)
             param_parts = [str(lr), 
-                           str(lam_emb) if attack_type == 'i2e-fd' else str(lam_inr), 
+                           str(lam_emb) if surrogate_type == 'i2e-fd' else str(lam_inr), 
                            str(lam_der), 
-                           str(lam_cls) if attack_type == 'i2i-fd' else "", 
+                           str(lam_cls) if surrogate_type == 'i2i-fd' else "", 
                            str(lam_recon), 
                            str(alpha), 
                            aug_type]
 
-        elif attack_type in ("i2i-naive", "i2e-naive"):
+        elif surrogate_type in ("i2i-naive", "i2e-naive"):
             lr = attack_params.get("lr", 5e-5)
             lam_inr = attack_params.get("lam_inr", 100.0)
             lam_cls = attack_params.get("lam_cls", 0.1)
             lam_recon = attack_params.get("lam_recon", 0.1)
 
-            param_parts = [str(lr)] if attack_type == "i2e-naive" else [str(lr), str(lam_inr), str(lam_cls), str(lam_recon)]
+            param_parts = [str(lr)] if surrogate_type == "i2e-naive" else [str(lr), str(lam_inr), str(lam_cls), str(lam_recon)]
 
         # Get base checkpoint directory from PathConfig
-        ckpt_dir = self.get_attack_checkpoint_dir(
-            attack_type=attack_type,
+        ckpt_dir = self.get_surrogate_checkpoint_dir(
+            surrogate_type=surrogate_type,
             dataset=dataset,
             victim_model=victim_model,
             inr_params=inr_params,
@@ -175,12 +175,13 @@ class PathConfig:
         self,
         attack_type: str,
         dataset: str,
+        surrogate_type: Optional[str] = None,
         victim_model: Optional[str] = None,
     ) -> str:
         
-        attack_type_normalized = attack_type.lower().replace("-", "_")
+        surrogate_type_normalized = surrogate_type.lower().replace("-", "_")
         return os.path.join(
-            self.base_path, "plots", attack_type_normalized, victim_model, dataset
+            self.base_path, "plots", attack_type, surrogate_type_normalized, victim_model, dataset
         )
 
     # =========================================================================

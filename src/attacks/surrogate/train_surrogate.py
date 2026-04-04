@@ -82,7 +82,7 @@ class SurrogateTrainer:
         self.wandb_manager = wandb_manager
         self.device = device
         self.is_FD = type == 'FD'
-        self.is_i2i = kwargs['attack_type'].startswith("i2i")
+        self.is_i2i = kwargs['surrogate_type'].startswith("i2i")
         self.is_3d = self.dataset_name == "shapenet"
         self.verbose = kwargs.get('verbose', False)
         self.use_precomputed_embs = kwargs.get('use_precomputed_embs', False)
@@ -106,7 +106,7 @@ class SurrogateTrainer:
             from attacks.attack_methods import get_attacker
             print(f"[Surrogate Training] Using PGD augmentation with norm={kwargs.get('norm', 'linf')}")
             self.surr_attacker = SurrogateAttacker(is_i2i=self.is_i2i, surrogate=self.surrogate, victim=self.victim, weight_shapes=self.weight_shapes, bias_shapes=self.bias_shapes, is_3d=self.is_3d)
-            self.attack = get_attacker(self.surr_attacker, self.dataset_name, kwargs={"steps": kwargs.get("surr_train_steps", 5), "norm": kwargs.get("norm", "linf"), "attack_space": kwargs['attack_space']})
+            self.attack = get_attacker(self.surr_attacker, self.dataset_name, kwargs={"steps": kwargs.get("surr_train_steps", 5), "norm": kwargs.get("norm", "linf"), "attack_space": "image", "attack_type":kwargs['attack_type']})
 
         self.log_image_interval = log_image_interval if self.is_i2i else 0
         self.step = self.step_i2i if self.is_i2i else self.step_i2e
@@ -421,6 +421,8 @@ class SurrogateTrainer:
         epochs_without_improvement = 0
         self.surrogate.train()
         timer = SimpleTimer(total_steps=len(self.trainloader)*(self.epochs - self.resume_epoch), start_step=global_step)
+        # torch.cuda.reset_peak_memory_stats()
+
         for epoch in range(self.resume_epoch, self.epochs):
             epoch_loss = 0
             for b_idx, batch in enumerate(self.trainloader):
@@ -456,6 +458,9 @@ class SurrogateTrainer:
                     eta = timer.get_eta(global_step)
                     print(f"Epoch {epoch} | Batch {b_idx}/{len(self.trainloader)} | Loss: {loss.item():.4f} | ETA: {eta}", flush=True)
 
+                # surr_mem = torch.cuda.max_memory_allocated() / 1e9
+                # print(f"Surrogate peak memory: {surr_mem:.1f} GB")
+                # return 
             val_result = self.evaluate_surrogate(self.valloader)
             val_str = {k: f"{v:.4f}" for k, v in val_result.items()}
             print(

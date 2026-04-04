@@ -146,6 +146,7 @@ class WandbManager:
         dataset: str,
         model: str,
         attack_type: Optional[str] = None,
+        surrogate_type: Optional[str] = None,
         training_type: Optional[str] = None,
         suffix: Optional[str] = None,
         include_timestamp: bool = True,
@@ -169,7 +170,10 @@ class WandbManager:
         if training_type:
             name = f"{training_type}_{dataset}_{model}"
         elif attack_type:
-            name = f"{dataset}_{model}_{attack_type}"
+            if surrogate_type:
+                name = f"{dataset}_{model}_{attack_type}_{surrogate_type}"
+            else:
+                name = f"{dataset}_{model}_{attack_type}"
         else:
             name = f"{dataset}_{model}"
 
@@ -187,6 +191,7 @@ class WandbManager:
         experiment_type: str,
         dataset: str,
         attack_type: Optional[str] = None,
+        surrogate_type: Optional[str] = None,
     ) -> str:
         """Generate standardized group name.
 
@@ -197,7 +202,7 @@ class WandbManager:
             experiment_type: Type of experiment (e.g., "attack", "training")
             dataset: Dataset name
             attack_type: Optional attack type for more specific grouping
-
+            surrogate_type: Optional surrogate type for more specific grouping
         Returns:
             Group name string
         """
@@ -205,6 +210,8 @@ class WandbManager:
             return self.suite_name
 
         if attack_type:
+            if surrogate_type:
+                return f"{experiment_type}_{attack_type}_{surrogate_type}_{dataset}"
             return f"{experiment_type}_{attack_type}_{dataset}"
         return f"{experiment_type}_{dataset}"
 
@@ -214,6 +221,7 @@ class WandbManager:
         model: str,
         attack_space: Optional[str] = None,
         attack_type: Optional[str] = None,
+        surrogate_type: Optional[str] = None,
         training_type: Optional[str] = None,
         extra_tags: Optional[List[str]] = None,
     ) -> List[str]:
@@ -236,6 +244,8 @@ class WandbManager:
             tags.append(f"space:{attack_space}")
         if attack_type:
             tags.append(f"attack:{attack_type}")
+        if surrogate_type:
+            tags.append(f"surrogate:{surrogate_type}")
         if training_type:
             tags.append(f"training:{training_type}")
         if self.suite_name:

@@ -28,8 +28,16 @@ from attacks.attack_methods import (
     run_evaluate_classifiers,
     run_square_attack,
     run_inr_square_attack,
-    run_autoattack_inr
+    run_inr_autoattack,
+    run_deepfool_against_surrogate,
 )
+from attacks.malt import (
+    run_malt,
+    run_malt_against_surrogate, 
+)
+from attacks.run_acg import run_acg_against_surrogate
+from attacks.run_onepixel import run_onepixel
+from attacks.unroll_inr import run_unroll_time_measurement
 
 from defences.adversarial_training import adversarial_training
 
@@ -40,6 +48,7 @@ class Attacks:
                  dataset_name: str,
                  victim_model: str,
                  base_path: str,
+                 surrogate_type: Optional[str] = None,
                  wandb_manager: Optional[WandbManager] = None,
                  defense_config: Optional[Dict[str, Any]] = None,
         ):
@@ -49,6 +58,7 @@ class Attacks:
         self.dataset_name = dataset_name
         self.victim_model = victim_model
         self.base_path = base_path
+        self.surrogate_type = surrogate_type
         self.path_config = PathConfig(base_path=base_path)
 
         self.wandb = wandb_manager
@@ -61,9 +71,10 @@ class Attacks:
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
         # Generate attack name for logging
-        self.attack_name = f"{self.attack_space}_{self.attack_type}_{self.dataset_name}_{self.victim_model}_{time.strftime('%m%d_%H%M%S')}"
+        self.attack_name = f"{self.attack_space}_{self.attack_type}_{self.surrogate_type}_{self.dataset_name}_{self.victim_model}_{time.strftime('%m%d_%H%M%S')}"
         self.exp_plot_path = self.path_config.get_attack_plot_dir(
             attack_type=self.attack_type,
+            surrogate_type=self.surrogate_type,
             dataset=self.dataset_name,
             victim_model=self.victim_model,
         )
@@ -219,7 +230,7 @@ class Attacks:
     #     ).to(self.device)
 
     #     # Try to load pre-trained surrogate
-    #     surrogate_dir = self.path_config.get_attack_checkpoint_dir(
+    #     surrogate_dir = self.path_config.get_surrogate_checkpoint_dir(
     #         attack_type="i2i-naive",
     #         dataset=self.dataset_name,
     #         victim_model=self.victim_model,
@@ -356,16 +367,31 @@ class Attacks:
         self,
         **kwargs: Any,
     ) -> Optional[Dict[str, Any]]:
+
         kwargs["path_config"] = self.path_config
         kwargs["inr_config"] = self.inr_config
         kwargs["exp_plot_path"] = self.exp_plot_path
         kwargs["victim_model"] = self.victim_model
         kwargs["attack_type"] = self.attack_type
+        kwargs["surrogate_type"] = self.surrogate_type
         kwargs["attack_space"] = self.attack_space
         kwargs["wandb_manager"] = self.wandb
         kwargs["ddp_info"] = self.ddp_info
         kwargs['defense_type'] = self.defense_type
 
+        # Build dataloaders
+        dataloader_kwargs = {"siren_path": self.inr_config.get_inr_path(base_path=self.base_path, dataset=self.dataset_name),
+                             "siren_prefix": self.inr_config.prefix,
+                             "data_path": self.path_config.data_path, 
+                             "split_points": SPLIT_POINTS[self.dataset_name]}
+        
+
+        def _build_dataloader(loader_type="inr", split=["train", "val", "test"]):
+            if kwargs.get("embedding_path", None) and loader_type == "embedding":
+                dataloader_kwargs["embedding_path"] = kwargs["embedding_path"]
+            datasets = {s: self.DATALOADER_MAP[loader_type](**dataloader_kwargs, split=s) for s in split}
+            return tuple(DataLoader(dset, batch_size=kwargs.get("batch_size", 128), shuffle=s=='train', num_workers=2, drop_last=False) for s, dset in datasets.items())
+        
         is_main = self.ddp_info['rank'] == 0
         basemodel_ckpt_path = self.ensure_basemodel_trained(**kwargs)
 
@@ -374,22 +400,36 @@ class Attacks:
                 f"Base model training failed for {self.victim_model} on {self.dataset_name}. "
                 f"Cannot proceed with attack."
             )
+        
+        need_surrogate = (
+            self.attack_space == "image"
+            and self.attack_type in ["pgd", "deepfool", "malt", "acg"]
+        )
 
-        if "exp_ckpt_path" not in kwargs or kwargs["exp_ckpt_path"] is None:
-            kwargs["exp_ckpt_path"] = self.path_config.get_attack_checkpoint_path(
-                attack_type=self.attack_type,
+        need_embedding = (
+                            self.attack_space == "image"
+                            and self.attack_type in ["pgd"] 
+                            and self.surrogate_type.startswith("i2e")
+                         ) or kwargs.get("use_precomputed_embs", False)
+
+        if need_surrogate:
+            kwargs["exp_ckpt_path"] = self.path_config.get_surrogate_checkpoint_path(
                 dataset=self.dataset_name,
+                victim_model=self.victim_model,
+                surrogate_type=self.surrogate_type,
                 inr_params=self.inr_config,
                 attack_params=kwargs,
             )
 
-        if (self.attack_type.startswith("i2e") and "embedding_path" not in kwargs) or kwargs.get("use_precomputed_embs", False):
+        if need_embedding:
             kwargs["embedding_path"] = self.path_config.get_embedding_path(
                 model=self.victim_model,
                 dataset=self.dataset_name,
                 inr_config=self.inr_config,
                 latent_dim=kwargs.get("latent_dim", 256),
             )
+
+        kwargs['dataloader'] = _build_dataloader(loader_type="embedding" if need_embedding else "inr")
 
         # load victim model and wrap with AT defense if enabled
         victim_wrapped = load_victim_model(
@@ -416,6 +456,8 @@ class Attacks:
             first_omega_0=self.inr_config.scale,
             hidden_omega_0=self.inr_config.scale,
             c_out=c_out,
+            steps=kwargs.get("inr_fitting_steps", 5000),
+            verbose=kwargs.get("verbose", False),
         )
 
         kwargs["builder"] = builder
@@ -428,19 +470,10 @@ class Attacks:
         # kwargs["renderer"] = builder.build_img_from_wts_and_bs
         
 
-        # Build dataloaders
-        dataloader_kwargs = {"siren_path": self.inr_config.get_inr_path(base_path=self.base_path, dataset=self.dataset_name),
-                             "siren_prefix": self.inr_config.prefix,
-                             "data_path": self.path_config.data_path, 
-                             "split_points": SPLIT_POINTS[self.dataset_name]}
-        
-        def _build_dataloader(loader_type="inr", split=["train", "val", "test"]):
-            if kwargs.get("embedding_path", None) and loader_type == "embedding":
-                dataloader_kwargs["embedding_path"] = kwargs["embedding_path"]
-            datasets = {s: self.DATALOADER_MAP[loader_type](**dataloader_kwargs, split=s) for s in split}
-            return tuple(DataLoader(dset, batch_size=kwargs.get("batch_size", 128), shuffle=s=='train', num_workers=2, drop_last=False) for s, dset in datasets.items())
-
         result = {}
+        if self.attack_type == "unroll":
+            return run_unroll_time_measurement( dataset_name=self.dataset_name, **kwargs )
+        
         if kwargs.get("evaluate_classifier", False):
             if is_main: print("Evaluating classifier accuracy on clean test set")
             kwargs["dataloader"] = (None, None, _build_dataloader(loader_type="inr", split=["test"])[0])
@@ -448,7 +481,6 @@ class Attacks:
             if is_main: print(f"Classifier accuracy on {self.dataset_name}: {res['cls_acc']:.4f}")
             result = result | res
 
-        kwargs['dataloader'] = _build_dataloader(loader_type="embedding" if ("i2e" in self.attack_type) or (kwargs.get("use_precomputed_embs", False))  else "inr")
 
         if self.attack_space == "image":
             if self.attack_type == "gaussian":
@@ -459,28 +491,37 @@ class Attacks:
                 assert self.victim_model == "mwt", "e2e attack only supports MWT victim model"
                 return run_end_to_end_attack(base_path=self.base_path, **kwargs)
 
-            # if kwargs.get('square_attack', False):
             if self.attack_type == "square_attack":
                 return run_square_attack(dataset_name=self.dataset_name, **kwargs)
-
-            kwargs['surrogate'] = self.SURROGATE_TRAIN_FUNC[self.attack_type](
+            
+            if self.attack_type == "onepixel":
+                return run_onepixel(dataset_name=self.dataset_name, **kwargs)
+            
+            kwargs['surrogate'] = self.SURROGATE_TRAIN_FUNC[self.surrogate_type](
                 dataset_name=self.dataset_name,
-                type="FD" if "fd" in self.attack_type else "Naive",
+                type="FD" if "fd" in self.surrogate_type else "Naive",
                 **kwargs,
             )
+            if self.attack_type == "acg":
+                return run_acg_against_surrogate(dataset_name=self.dataset_name, **kwargs)
 
-            if kwargs.get('attack_against_surrogate', False):
-                res = run_pgd_against_surrogate(
-                    dataset_name=self.dataset_name,
-                    **kwargs)
-                result = result | res
+            if self.attack_type == "malt":
+                if kwargs.get('attack_against_surrogate', False):
+                    return run_malt_against_surrogate(dataset_name=self.dataset_name, **kwargs)
+                else:
+                    return run_malt(dataset_name=self.dataset_name, **kwargs)
 
-            if kwargs.get('attack_against_victim', True):
-                res = run_pgd(
-                    dataset_name=self.dataset_name,
-                    **kwargs)
+            if self.attack_type == "deepfool":
+                return run_deepfool_against_surrogate(dataset_name=self.dataset_name, **kwargs)
+
+            if self.attack_type == "pgd":
+                if kwargs.get('attack_against_surrogate', False):
+                    res = run_pgd_against_surrogate(dataset_name=self.dataset_name, **kwargs)
+                else:
+                # if kwargs.get('attack_against_victim', True):
+                    res = run_pgd(dataset_name=self.dataset_name, **kwargs)
                 result = result | res
-        
+            
             self.wandb.log(result)
             return result
 
@@ -490,17 +531,18 @@ class Attacks:
                 return run_inr_square_attack(dataset_name=self.dataset_name, **kwargs)
             
             if self.attack_type == "inr_autoattack":
-                return run_autoattack_inr(dataset_name=self.dataset_name, **kwargs)
+                return run_inr_autoattack(dataset_name=self.dataset_name, **kwargs)
+            
             if self.attack_type in ('gaussian', 'transfer'):
                 return run_inr_perturbation_attack(self, basemodel_ckpt_path=basemodel_ckpt_path, **kwargs)
-            elif self.attack_type in ("i2i-hypernet", "i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive"):
+            else : #  self.attack_type in ("i2i-hypernet", "i2i-fd", "i2i-naive", "i2e-fd", "i2e-naive"):
                 return run_inr_pgd(dataset_name=self.dataset_name, **kwargs)
-            else:
-                raise ValueError(f"Unsupported attack_type for inr space: {self.attack_type}")
+            # else:
+            #     raise ValueError(f"Unsupported attack_type for inr space: {self.attack_type}")
 
         # Embedding-space PGD attack on NFN embeddings (NFT pipeline only).
         elif self.attack_space == "embedding":
-            if self.attack_type in ("i2e-fd", "i2e-naive") and self.victim_model in ("nft", "inr2vec"):
+            if self.surrogate_type in ("i2e-fd", "i2e-naive") and self.victim_model in ("nft", "inr2vec"):
                 kwargs['dataloader'] = _build_dataloader(loader_type="embedding")
                 return run_embedding_pgd(
                     dataset_name=self.dataset_name,

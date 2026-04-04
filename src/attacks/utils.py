@@ -14,6 +14,7 @@ import torchvision
 import torchvision.transforms as transforms
 import torch
 import torch.nn.functional as F
+from datetime import timedelta
 
 from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures, params_to_state_dicts
 from basemodels.utils.nfn.siren_utils import get_mgrid, Siren
@@ -25,6 +26,19 @@ from basemodels.utils.nfn.train_utils import set_seed
 DEFAULT_EPS = {"cifar": 0.03, "mnist": 0.3, "fashion": 0.1, "shapenet": 0.025}
 DEFAULT_EPS_STD = {"cifar": 0.12, "mnist": 0.97, "fashion": 0.28, "shapenet": 0.0}
 SPLIT_POINTS = {"cifar": [45000, 50000], "mnist": [55000, 60000], "fashion": [55000, 60000], "shapenet": None}  # Train/Val split at 55k for MNIST and FashionMNIST
+
+class SimpleTimer:
+    def __init__(self, total_steps, start_step=0):
+        self.total = total_steps
+        self.start_step = start_step
+        self.start = time.time()
+
+    def get_eta(self, current_step):
+        elapsed = time.time() - self.start
+        steps_done = current_step - self.start_step
+        speed = steps_done / elapsed if elapsed > 0 and steps_done > 0 else 0
+        eta = (self.total - current_step) / speed if speed > 0 else 0
+        return str(timedelta(seconds=int(eta)))
 
 
 def get_dataset_params(dataset_name: str) -> dict:
@@ -111,6 +125,7 @@ class BatchedINRBuilder:
                  lr=5e-4,
                  amp=True,
                  device=None,
+                 verbose=False
                  ):
 
         set_seed(42)
@@ -123,10 +138,25 @@ class BatchedINRBuilder:
         self.c_out = c_out
         self.lr = lr
         self.amp = amp
+        self.verbose = verbose
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = device
         self.sidelen = sidelen
+
+        self._cached_model_template = None
+        self._cached_grad_fn = None
+        self._cached_loss_fn = None
+    
+    def _get_batched_fns(self):
+        if self._cached_grad_fn is None:
+            self._cached_model_template = self._create_model_template()
+            self._cached_loss_fn, self._cached_grad_fn = \
+                self._build_batched_loss_and_grad(self._cached_model_template)
+        return (self._cached_model_template, 
+                self._cached_loss_fn, 
+                self._cached_grad_fn)
+
 
     def _create_model_template(self):
         return Siren(
@@ -219,9 +249,10 @@ class BatchedINRBuilder:
         model_template, batched_params, buffers = self._load_wts_and_bs(init_params)
         _, batched_grad_fn = self._build_batched_loss_and_grad(model_template)
         adam_state = self._adam_init_state(batched_params)
-
+        timer = SimpleTimer(total_steps=self.steps)
         # Optimization loop with progress logging
         for step in range(self.steps):
+            
             if self.amp and self.device == 'cuda':
                 with torch.amp.autocast('cuda', dtype=torch.float16):
                     grads = batched_grad_fn(model_template, batched_params, buffers, coords_shared, targets_batched)
@@ -230,6 +261,11 @@ class BatchedINRBuilder:
             with torch.no_grad():
                 batched_params, adam_state = self._adam_update_batched(batched_params, grads, adam_state, self.lr)
 
+            if step % 1000 == 0 and step > 0 and self.verbose:
+                elapsed = time.time() - total_start
+                eta = timer.get_eta(step)
+                print(f"[Refit] Step {step}/{self.steps}, Elapsed: {elapsed:.1f}s, ETA: {eta}")
+
         state_dicts = [{k: v[i].detach().clone() for k, v in batched_params.items()} for i in range(batch_size)]
         wts_and_bs = []
         for sd in state_dicts:
@@ -237,7 +273,6 @@ class BatchedINRBuilder:
             wts_and_bs.append((weights, biases))
         wts_and_bs = torch.utils.data.default_collate(wts_and_bs)
         return wts_and_bs, state_dicts
-    
 
     def _load_wts_and_bs(self, wts_and_bs):
         model_template = self._create_model_template()
@@ -251,7 +286,115 @@ class BatchedINRBuilder:
             param_dicts.append(copy_params)
         batched_params = self._stack_param_dicts(param_dicts)
         return model_template, batched_params, buffers
-    
+        
+    def build_wts_and_bs_from_img_fast(self, img_tensor, init_params=None):
+        import time
+        device = self.device
+        batch_size, c_in, h, w = img_tensor.shape
+        sidelen = h
+
+        t0 = time.time()
+        targets_batched = img_tensor.permute(0, 2, 3, 1).contiguous().to(device)
+        
+        # coords와 grad_fn 캐싱
+        if not hasattr(self, '_cached_coords') or self._cached_coords.device != torch.device(device):
+            self._cached_coords = get_mgrid(sidelen, 2).to(device)
+        coords_shared = self._cached_coords
+        
+        if self._cached_model_template is None:
+            self._cached_model_template = self._create_model_template()
+        model_template = self._cached_model_template
+        
+        if not hasattr(self, '_cached_batched_grad_fn'):
+            _, self._cached_batched_grad_fn = self._build_batched_loss_and_grad(model_template)
+        batched_grad_fn = self._cached_batched_grad_fn
+        torch.cuda.synchronize()
+        # t1 = time.time()
+
+        batched_params = self._load_params_only_fast(init_params)
+        torch.cuda.synchronize()
+        # t2 = time.time()
+
+        adam_state = self._adam_init_state(batched_params)
+        
+        for step in range(self.steps):
+            if self.amp and self.device == 'cuda':
+                with torch.amp.autocast('cuda', dtype=torch.float16):
+                    grads = batched_grad_fn(model_template, batched_params,
+                                        {}, coords_shared, targets_batched)
+            else:
+                grads = batched_grad_fn(model_template, batched_params,
+                                    {}, coords_shared, targets_batched)
+            with torch.no_grad():
+                batched_params, adam_state = self._adam_update_batched(
+                    batched_params, grads, adam_state, self.lr)
+        torch.cuda.synchronize()
+        # t3 = time.time()
+
+        wts_and_bs = self._batched_params_to_wts_and_bs(batched_params)
+        # t4 = time.time()
+
+        # if not hasattr(self, '_profile_count_fast'):
+        #     self._profile_count_fast = 0
+        # self._profile_count_fast += 1
+        # if self._profile_count_fast <= 10:
+        #     print(f"  [profile-fast] prep+cache={t1-t0:.4f} | load={t2-t1:.4f} | "
+        #         f"optim({self.steps}steps)={t3-t2:.4f} | postproc={t4-t3:.4f} | "
+        #         f"batch={batch_size}")
+
+        return wts_and_bs
+
+
+    def _load_params_only_fast(self, wsfeat):
+        """Load wsfeat into batched_params dict. No model_template creation."""
+        keys = list(dict(self._cached_model_template.named_parameters()).keys())
+        batched_params = {}
+        layer_idx = 0
+        for i in range(len(wsfeat.weights)):
+            batched_params[keys[layer_idx]] = (
+                wsfeat.weights[i].squeeze(1).to(self.device).clone().requires_grad_(True)
+            )
+            layer_idx += 1
+            batched_params[keys[layer_idx]] = (
+                wsfeat.biases[i].squeeze(1).to(self.device).clone().requires_grad_(True)
+            )
+            layer_idx += 1
+        return batched_params
+
+    def _load_wts_and_bs_fast(self, wsfeat):
+        """Load wsfeat directly into batched_params without per-sample loop."""
+        if self._cached_model_template is None:
+            self._cached_model_template = self._create_model_template()
+        model_template = self._cached_model_template
+        keys = list(dict(model_template.named_parameters()).keys())
+
+        batched_params = {}
+        layer_idx = 0
+        for i in range(len(wsfeat.weights)):
+            batched_params[keys[layer_idx]] = (
+                wsfeat.weights[i].squeeze(1).to(self.device).clone().requires_grad_(True)
+            )
+            layer_idx += 1
+            batched_params[keys[layer_idx]] = (
+                wsfeat.biases[i].squeeze(1).to(self.device).clone().requires_grad_(True)
+            )
+            layer_idx += 1
+
+        return model_template, batched_params, {}
+
+
+    @staticmethod
+    def _batched_params_to_wts_and_bs(batched_params):
+        """Convert batched_params dict directly to (weights, biases) tuples."""
+        weights = []
+        biases = []
+        keys = sorted(batched_params.keys())
+        for k in keys:
+            if k.endswith("weight"):
+                weights.append(batched_params[k].detach().unsqueeze(1))
+            elif k.endswith("bias"):
+                biases.append(batched_params[k].detach().unsqueeze(1))
+        return (tuple(weights), tuple(biases))
 
     def build_img_from_wts_and_bs(self, wts_and_bs, if_wsfeat=False, requires_grad=False):
         if if_wsfeat:

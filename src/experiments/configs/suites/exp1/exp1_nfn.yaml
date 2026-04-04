@@ -14,8 +14,8 @@ models:
 
 datasets:
   - mnist
-  - fashion
-  - cifar
+  # - fashion
+  # - cifar
 
 # Default INR configuration
 inr_config:
@@ -29,13 +29,13 @@ inr_config:
 
 attacks:
   # Image-space attacks
-  - attack_space: image
-    attack_type: gaussian
-    params: 
-      steps: 20
-      n_restarts: 1
-      batch_size: 256
-      norm: linf
+  # - attack_space: image
+  #   attack_type: gaussian
+  #   params: 
+  #     steps: 20
+  #     n_restarts: 1
+  #     batch_size: 256
+  #     norm: linf
     
 
   # - attack_space: image
@@ -60,37 +60,39 @@ attacks:
   #     n_restarts: 1 
   #     attack_against_surrogate: True
 
-  # - attack_space: image
-  #   attack_type: i2i-naive
-  #   params:
-  #     lr: 5.0e-05
-  #     lam_inr: 1.0 
-  #     lam_cls: 0.1
-  #     lam_recon: 1.0
-  #     epochs: 100
-  #     batch_size: 256
-  #     n_restarts: 1
-  #     steps: 20 
-  #     attack_against_surrogate: True
+  - attack_space: image
+    attack_type: acg
+    surrogate_type: i2i-naive
+    params:
+      lr: 5.0e-05
+      lam_inr: 1.0 
+      lam_cls: 0.1
+      lam_recon: 0.0
+      epochs: 100
+      batch_size: 256
+      n_restarts: 1
+      steps: 20 
+      attack_against_surrogate: false
 
 
-  # - attack_space: image
-  #   attack_type: i2i-fd
-  #   params:
-  #     lr: 5.0e-04
-  #     lam_inr: 100.0 # instead of lam_emb
-  #     lam_der: 0.1
-  #     lam_cls: 0.1
-  #     lam_recon: 0.1
-  #     alpha: 0.0001
-  #     epochs: 100
-  #     batch_size: 256
-  #     n_restarts: 1 
-  #     steps: 20
-  #     attack_against_surrogate: True
-  #     pgd_aug: True 
-  #     norm: linf
-  #     surr_train_steps: 5
+  - attack_space: image
+    attack_type: acg
+    surrogate_type: i2i-fd
+    params:
+      lr: 5.0e-04
+      lam_inr: 100.0 # instead of lam_emb
+      lam_der: 0.1
+      lam_cls: 0.1
+      lam_recon: 0.0
+      alpha: 0.0001
+      epochs: 100
+      batch_size: 256
+      n_restarts: 1 
+      steps: 20
+      attack_against_surrogate: false
+      pgd_aug: false 
+      norm: linf
+      surr_train_steps: 5
 
 
 # Execution settings
