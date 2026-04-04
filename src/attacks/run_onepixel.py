@@ -1,8 +1,9 @@
 """Attack method implementations for image, INR, and embedding spaces."""
-
+import json, os
 import torch
 from tqdm import tqdm
 from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
+from attacks.torchattacks.attacks.onepixel import OnePixel, BatchedOnePixelRunner
 
 class INRPipelineWrapper(torch.nn.Module):
     def __init__(self, builder, victim, device='cuda'):
@@ -40,7 +41,6 @@ def run_onepixel(
         device='cuda', 
         save_intermediate_results=False,
         **kwargs):
-    from attacks.torchattacks.attacks.onepixel import OnePixel, BatchedOnePixelRunner
 
     victim = kwargs["victim_wrapped"]
     victim.eval()
@@ -49,8 +49,8 @@ def run_onepixel(
     builder = kwargs['builder']
     
     # GPU별 subset 분배
-    gpu_id = kwargs.get('gpu_id', 0)
-    num_gpus = kwargs.get('num_gpus', 1)
+    # gpu_id = kwargs.get('gpu_id', 0)
+    # num_gpus = kwargs.get('num_gpus', 1)
 
     pipeline = INRPipelineWrapper(builder, victim, device=device)
     runner = BatchedOnePixelRunner(
@@ -64,17 +64,22 @@ def run_onepixel(
     clean_correct, adv_correct, total = 0, 0, 0
     
     for i, batch in tqdm(enumerate(testloader)):
-        # 이 GPU가 처리할 배치만 선택
-        if i % num_gpus != gpu_id:
-            continue
+        if i * testloader.batch_size >= 1000:
+            break
+
+        # # 이 GPU가 처리할 배치만 선택
+        # if i % num_gpus != gpu_id:
+        #     continue
             
         inrs, init_params, imgs, labels = batch
         labels = labels.to(device, non_blocking=True)
         srcs = imgs.to(device, non_blocking=True)
-        builder.steps = 1000
+        builder.steps = kwargs.get("attack_inr_fitting_steps", 500)
+        builder.lr = kwargs.get("attack_inr_fitting_lr", 5.0e-4)
 
         adv_srcs = runner.attack_batch(srcs, labels, init_params)
         builder.steps = 5000
+        builder.lr = 5.0e-04
 
         pipeline.init_params = init_params
         with torch.no_grad():
@@ -86,76 +91,15 @@ def run_onepixel(
 
             total += labels.numel()
 
-        # print(
-        #     f"[GPU {gpu_id}] BATCH {i} | Clean acc: {clean_correct / max(total, 1):.4f} | "
-        #     f"Adv acc: {adv_correct / max(total, 1):.4f} ({adv_correct}/{total})"
-        # )
         clean_correct = -1
-        print(
-            f"[GPU {gpu_id}] BATCH {i} | Adv acc: {adv_correct / max(total, 1):.4f} ({adv_correct}/{total})"
-        )
 
-    # 결과 저장
-    import json, os
+        # print(f"BATCH {i} | clean acc: {clean_correct / max(total, 1):.4f} ({clean_correct}/{total})", flush=True)
+        print(f"BATCH {i} | Adv acc: {adv_correct / max(total, 1):.4f} ({adv_correct}/{total})", flush=True)
+
     result = {"clean_correct": clean_correct, "adv_correct": adv_correct, "total": total}
-    save_path = os.path.join(kwargs.get('exp_path', '.'), f"onepixel_gpu{gpu_id}.json")
-    with open(save_path, 'w') as f:
-        json.dump(result, f)
+    # 결과 저장
+    # save_path = os.path.join(kwargs.get('exp_path', '.'), f"onepixel_gpu{gpu_id}.json")
+    # with open(save_path, 'w') as f:
+    #     json.dump(result, f)
 
     return result
-# def run_onepixel(
-#         dataset_name,
-#         device='cuda', 
-#         save_intermediate_results=False,
-#         **kwargs):
-#     from attacks.torchattacks.attacks.onepixel import OnePixel, BatchedOnePixelRunner
-#     from attacks.utils import SimpleTimer
-#     print(f"Running OnePixel attack against surrogate: pixels={kwargs.get('pixels', 1)}, steps={kwargs.get('steps', 10)}, popsize={kwargs.get('popsize', 10)}")
-#     victim = kwargs["victim_wrapped"]
-#     victim.eval()
-
-#     _, _, testloader = kwargs['dataloader']
-
-#     builder = kwargs['builder']
-#     pipeline = INRPipelineWrapper(builder, victim, device=device)
-#     attack = OnePixel(pipeline, pixels=kwargs.get("pixels", 1), steps=kwargs.get("steps", 10), popsize=kwargs.get("popsize", 10), inf_batch=kwargs.get("inf_batch", 128))
-#     runner = BatchedOnePixelRunner(pipeline, pixels=kwargs.get("pixels", 1), steps=kwargs.get("steps", 10), popsize=kwargs.get("popsize", 10))
-
-#     pipeline.eval()  # 명시적으로 eval
-
-#     attack.set_model_training_mode(
-#         model_training=False, 
-#         batchnorm_training=False, 
-#         dropout_training=False
-#     )
-
-#     clean_correct, adv_correct, total = 0, 0, 0
-#     for i, batch in tqdm(enumerate(testloader)):
-#         inrs, init_params, imgs, labels = batch
-
-#         with torch.no_grad():
-#             labels = labels.to(device, non_blocking=True)
-#             srcs = imgs.to(device, non_blocking=True)
-#             weights, biases = init_params
-
-#             adv_srcs = runner.attack_batch(srcs, labels, init_params)
-
-#             pipeline.init_params = init_params
-#             with torch.no_grad():
-#                 clean_pred = pipeline(srcs).argmax(dim=1)
-#                 clean_correct += (clean_pred == labels).sum().item()
-
-#                 adv_pred = pipeline(adv_srcs).argmax(dim=1)
-#                 adv_correct += (adv_pred == labels).sum().item()
-
-#             total += labels.numel()
-
-#         print(
-#             f"BATCH {i} | Clean acc: {clean_correct / max(total, 1):.4f} | "
-#             f"Adv acc: {adv_correct / max(total, 1):.4f} ({adv_correct})"
-#         )
-
-#     final_clean_acc = clean_correct / max(total, 1)
-#     final_adv_acc = adv_correct / max(total, 1)
-
-#     return {"clean_acc": final_clean_acc, "adv_acc": final_adv_acc, "total": total}

@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 
 from ..attack import Attack
-from ._differential_evolution import differential_evolution
+from ._differential_evolution import differential_evolution, DifferentialEvolutionSolver
 from attacks.utils import SimpleTimer
 
 class OnePixel(Attack):
@@ -183,7 +183,6 @@ class BatchedOnePixelRunner:
         pop_size = popmul * n_bounds
 
         # 각 샘플별 DE solver 초기화
-        from attacks.torchattacks.attacks._differential_evolution import DifferentialEvolutionSolver
         
         solvers = []
         for i in range(N):

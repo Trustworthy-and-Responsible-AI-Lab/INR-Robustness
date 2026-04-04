@@ -344,6 +344,59 @@ class BatchedINRBuilder:
 
         return wts_and_bs
 
+    # def build_wts_and_bs_from_img_fast(self, img_tensor, init_params=None):
+    #     import time
+    #     device = self.device
+    #     batch_size, c_in, h, w = img_tensor.shape
+    #     sidelen = h
+
+    #     targets_batched = img_tensor.permute(0, 2, 3, 1).contiguous().to(device)
+        
+    #     if not hasattr(self, '_cached_coords') or self._cached_coords.device != torch.device(device):
+    #         self._cached_coords = get_mgrid(sidelen, 2).to(device)
+    #     coords_shared = self._cached_coords
+
+    #     if self._cached_model_template is None:
+    #         self._cached_model_template = self._create_model_template()
+    #     model_template = self._cached_model_template
+
+    #     if not hasattr(self, '_cached_batched_fns'):
+    #         loss_fn, grad_fn = self._build_batched_loss_and_grad(model_template)
+    #         self._cached_batched_fns = (loss_fn, grad_fn)
+    #     batched_loss_fn, batched_grad_fn = self._cached_batched_fns
+
+    #     batched_params = self._load_params_only_fast(init_params)
+    #     adam_state = self._adam_init_state(batched_params)
+
+    #     for step in range(self.steps):
+    #         if self.amp and self.device == 'cuda':
+    #             with torch.amp.autocast('cuda', dtype=torch.float16):
+    #                 grads = batched_grad_fn(model_template, batched_params,
+    #                                     {}, coords_shared, targets_batched)
+    #         else:
+    #             grads = batched_grad_fn(model_template, batched_params,
+    #                                 {}, coords_shared, targets_batched)
+    #         with torch.no_grad():
+    #             batched_params, adam_state = self._adam_update_batched(
+    #                 batched_params, grads, adam_state, self.lr)
+
+    #         # 100 스텝마다 loss 프린트
+    #         if step % 100 == 0 or step == self.steps - 1:
+    #             with torch.no_grad():
+    #                 if self.amp and self.device == 'cuda':
+    #                     with torch.amp.autocast('cuda', dtype=torch.float16):
+    #                         losses = batched_loss_fn(model_template, batched_params,
+    #                                             {}, coords_shared, targets_batched)
+    #                 else:
+    #                     losses = batched_loss_fn(model_template, batched_params,
+    #                                         {}, coords_shared, targets_batched)
+    #                 mean_loss = losses.mean().item()
+    #                 max_loss = losses.max().item()
+    #                 print(f"    [fitting step {step}/{self.steps}] "
+    #                     f"loss: mean={mean_loss:.6f}, max={max_loss:.6f}")
+
+    #     wts_and_bs = self._batched_params_to_wts_and_bs(batched_params)
+    #     return wts_and_bs
 
     def _load_params_only_fast(self, wsfeat):
         """Load wsfeat into batched_params dict. No model_template creation."""

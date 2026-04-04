@@ -6,8 +6,8 @@ description: "Train all models and attack with all methods"
 
 # Shared configuration
 defaults:
-  base_path: /mnt/data0/jayoung/INR-Robustness
-  output_dir: /home/user/jayoung/INR-Robustness/src/exp_results
+  base_path: /workspace/INR-Robustness
+  output_dir: /workspace/INR-Robustness/src/exp_results
   
 # Default INR configuration
 inr_config:
@@ -29,71 +29,16 @@ datasets:
 
 
 attacks:
-  # Image-space attacks
-  # - attack_space: image
-  #   attack_type: gaussian
-  #   params: 
-  #     steps: 20
-  #     n_restarts: 1
-  #     batch_size: 128
-  #     norm: linf
-    
-
-  # - attack_space: image
-  #   attack_type: transfer
-  #   params: 
-  #     steps: 20
-  #     n_restarts: 1
-  #     batch_size: 128
-  #     norm: linf
-
-
-  # - attack_space: image
-  #   attack_type: i2i-hypernet
-  #   params:
-  #     lr: 5.0e-05
-  #     kl_weight: 0.1
-  #     fw_weight: 100
-  #     cls_weight: 1.0
-  #     epochs: 100
-  #     steps: 20
-  #     norm: linf
-  #     batch_size: 64
-  #     n_restarts: 1 
-  #     attack_against_surrogate: true
-
   - attack_space: image
-    attack_type: acg
-    surrogate_type: i2i-naive
+    attack_type: onepixel
+    surrogate_type: None
     params:
-      lr: 5.0e-05
-      lam_inr: 1.0 # instead of lam_emb
-      lam_cls: 0.1
-      lam_recon: 0.0
-      epochs: 100
-      batch_size: 64
-      n_restarts: 1
-      steps: 20 
-      attack_against_surrogate: true
-
-  - attack_space: image
-    attack_type: acg
-    surrogate_type: i2i-fd
-    params:
-      lr: 5.0e-04
-      lam_inr: 100.0 # instead of lam_emb
-      lam_der: 0.1
-      lam_cls: 0.1
-      lam_recon: 0.0
-      alpha: 0.0001
-      epochs: 100
-      batch_size: 64
-      n_restarts: 1 
-      steps: 20
-      attack_against_surrogate: true
-      pgd_aug: false
-      # norm: linf
-      # surr_train_steps: 5
+      pixels: 1
+      popsize: 400
+      steps: 50
+      inf_batch: 300
+      inr_fitting_steps: 5000
+      batch_size: 256
 
 # Execution settings
 execution:

@@ -457,6 +457,7 @@ class Attacks:
             hidden_omega_0=self.inr_config.scale,
             c_out=c_out,
             steps=kwargs.get("inr_fitting_steps", 5000),
+            lr=kwargs.get("inr_fitting_lr", 5e-4),
             verbose=kwargs.get("verbose", False),
         )
 
