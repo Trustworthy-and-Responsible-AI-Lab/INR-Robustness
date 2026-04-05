@@ -42,7 +42,7 @@ def run_cw_against_surrogate(
     clean_correct, adv_correct, total = 0, 0, 0
 
     # torch.cuda.reset_peak_memory_stats()
-
+    print(f"Running CW attack against surrogate on {dataset_name} with max_iterations={attack.max_iterations}", flush=True)
     for i, batch in tqdm(enumerate(testloader)):
         inrs, init_params, imgs, labels = batch
         with torch.no_grad():
@@ -72,8 +72,8 @@ def run_cw_against_surrogate(
         linf_norms = delta.view(delta.shape[0], -1).abs().max(dim=1)[0]
 
         # 통계 출력
-        print(f"L2:  mean={l2_norms.mean():.4f}, median={l2_norms.median():.4f}, max={l2_norms.max():.4f}")
-        print(f"Linf: mean={linf_norms.mean():.4f}, median={linf_norms.median():.4f}, max={linf_norms.max():.4f}")
+        print(f"L2:  mean={l2_norms.mean():.4f}, median={l2_norms.median():.4f}, max={l2_norms.max():.4f}", flush=True)
+        print(f"Linf: mean={linf_norms.mean():.4f}, median={linf_norms.median():.4f}, max={linf_norms.max():.4f}", flush=True)
 
         with torch.no_grad():
             clean_pred = surrogate(srcs).argmax(dim=1)
@@ -86,7 +86,7 @@ def run_cw_against_surrogate(
 
         print(
             f"BATCH {i} | Clean acc: {clean_correct / max(total, 1):.4f} | "
-            f"Adv acc against surrogate: {adv_correct / max(total, 1):.4f} ({adv_correct})"
+            f"Adv acc against surrogate: {adv_correct / max(total, 1):.4f} ({adv_correct})", flush=True
         )
         # if save_intermediate_results:
         #     res.append({"clean_img": srcs.cpu(), "adv_img": adv_srcs.cpu(), "label": labels.cpu()})

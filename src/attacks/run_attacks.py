@@ -2,7 +2,7 @@ import os
 import time
 import torch
 from typing import Any, Dict, Optional
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset, get_SirenOriginalAndEmbeddingDataset
 from basemodels.utils.nfn.siren_utils import get_batch_inr
 from basemodels.model_loading import load_victim_model
@@ -384,13 +384,19 @@ class Attacks:
         dataloader_kwargs = {"siren_path": self.inr_config.get_inr_path(base_path=self.base_path, dataset=self.dataset_name),
                              "siren_prefix": self.inr_config.prefix,
                              "data_path": self.path_config.data_path, 
-                             "split_points": SPLIT_POINTS[self.dataset_name]}
+                             "split_points": SPLIT_POINTS[self.dataset_name],
+                             "num_test_samples": kwargs.get("num_test_samples", 10000),
+                             }
         
 
         def _build_dataloader(loader_type="inr", split=["train", "val", "test"]):
             if kwargs.get("embedding_path", None) and loader_type == "embedding":
                 dataloader_kwargs["embedding_path"] = kwargs["embedding_path"]
             datasets = {s: self.DATALOADER_MAP[loader_type](**dataloader_kwargs, split=s) for s in split}
+            
+            if len(datasets['test']) > dataloader_kwargs["num_test_samples"]:
+                datasets['test'] = Subset(datasets['test'], range(dataloader_kwargs["num_test_samples"]))
+
             return tuple(DataLoader(dset, batch_size=kwargs.get("batch_size", 128), shuffle=s=='train', num_workers=2, drop_last=False) for s, dset in datasets.items())
         
         is_main = self.ddp_info['rank'] == 0
