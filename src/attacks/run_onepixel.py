@@ -63,14 +63,14 @@ def run_onepixel(
     pipeline.eval()
 
     clean_correct, adv_correct, total = 0, 0, 0
-    
-    for i, batch in tqdm(enumerate(testloader)):
-        if i * testloader.batch_size >= 1000:
-            break
+    max_samples = kwargs.get('max_samples', 1000)
+    start_batch = kwargs.get("start_batch", 0)
 
-        # # 이 GPU가 처리할 배치만 선택
-        # if i % num_gpus != gpu_id:
-        #     continue
+    for i, batch in tqdm(enumerate(testloader)):
+        if total >= max_samples:
+            break
+        if i < start_batch:
+            continue
             
         inrs, init_params, imgs, labels = batch
         labels = labels.to(device, non_blocking=True)

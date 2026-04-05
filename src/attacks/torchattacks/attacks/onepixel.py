@@ -170,11 +170,8 @@ class BatchedOnePixelRunner:
         self.popsize = popsize
 
     def attack_batch(self, images, labels, init_params):
-        """
-        images: (N, C, H, W)
-        labels: (N,)
-        init_params: (weights_tuple, biases_tuple) for batch
-        """
+        import time
+        
         N, C, H, W = images.shape
         bounds = [(0, H), (0, W)] + [(-1, 1)] * C
         bounds = bounds * self.pixels
@@ -182,23 +179,12 @@ class BatchedOnePixelRunner:
         popmul = max(1, self.popsize // n_bounds)
         pop_size = popmul * n_bounds
 
-        # 각 샘플별 DE solver 초기화
+        from attacks.torchattacks.attacks._differential_evolution import DifferentialEvolutionSolver
         
         solvers = []
         for i in range(N):
-            image = images[i:i+1]
-            label = labels[i:i+1]
-            
-            def make_func(img, lbl):
-                def func(delta):
-                    # delta: (pop_size, n_bounds) — 배치로 옴
-                    adv_imgs = self._perturb_batch(img, delta)
-                    # 여기서 forward를 바로 안 하고 저장
-                    return adv_imgs, lbl
-                return func
-            
             solver = DifferentialEvolutionSolver(
-                func=None,  # 나중에 에너지 직접 주입
+                func=None,
                 bounds=bounds,
                 maxiter=self.steps,
                 popsize=popmul,
@@ -210,9 +196,11 @@ class BatchedOnePixelRunner:
             )
             solvers.append(solver)
 
-        # 세대별 동기 실행
-        best_advs = images.clone()
+        t_dither, t_mutate, t_perturb, t_expand, t_forward, t_select = 0, 0, 0, 0, 0, 0
+
         for step in range(self.steps + 1):
+            # --- Dithering ---
+            t0 = time.time()
             for solver in solvers:
                 if solver.dither is not None:
                     solver.scale = (
@@ -220,20 +208,22 @@ class BatchedOnePixelRunner:
                         * (solver.dither[1] - solver.dither[0]) 
                         + solver.dither[0]
                     )
+            t1 = time.time()
+            t_dither += (t1 - t0)
 
-            # 디버깅 프린트를 루프 밖으로 분리
             if step % 10 == 0:
                 for dbg_i, dbg_solver in enumerate(solvers[:2]):
                     print(f"  Step {step}, Sample {dbg_i}: "
                         f"best_energy={dbg_solver.population_energies[0]:.4f}, "
                         f"worst_energy={dbg_solver.population_energies[-1]:.4f}")
 
-            # 1. 모든 solver에서 현재 세대의 후보들 수집
+            # --- Mutation/Crossover ---
+            t2 = time.time()
             all_images = []
             all_indices = []
             weights_list, biases_list = init_params
             
-            for si, solver in enumerate(solvers):  # ← 이제 si가 덮어쓰이지 않음
+            for si, solver in enumerate(solvers):
                 if step == 0:
                     candidates = solver.population
                 else:
@@ -246,15 +236,20 @@ class BatchedOnePixelRunner:
                     solver._current_trials = candidates
                 
                 params = np.array([solver._scale_parameters(c) for c in candidates])
+                t3_inner = time.time()
                 perturbed = self._perturb_batch(images[si:si+1], params)
+                t4_inner = time.time()
+                t_perturb += (t4_inner - t3_inner)
+                
                 all_images.append(perturbed)
                 all_indices.append((si, perturbed.shape[0]))
-
-            # 2. 모든 후보를 한번에 forward
-            all_images_cat = torch.cat(all_images, dim=0)  # (N * pop_size, C, H, W)
             
-            # init_params를 맞춰서 expand
-            total_size = all_images_cat.shape[0]
+            t3 = time.time()
+            t_mutate += (t3 - t2 - (t_perturb if step == 0 else (t4_inner - t3_inner) * N))
+
+            # --- Expand init_params ---
+            t4 = time.time()
+            total_size = sum(count for _, count in all_indices)
             exp_weights = []
             exp_biases = []
             for wi in range(len(weights_list)):
@@ -269,49 +264,67 @@ class BatchedOnePixelRunner:
                 exp_biases.append(torch.cat(parts, dim=0))
             
             self.pipeline.init_params = (tuple(exp_weights), tuple(exp_biases))
-            
+            all_images_cat = torch.cat(all_images, dim=0)
+            t5 = time.time()
+            t_expand += (t5 - t4)
+
+            # --- Forward ---
+            t6 = time.time()
             with torch.no_grad():
                 logits = self.pipeline(all_images_cat)
                 probs = torch.softmax(logits, dim=1)
+            torch.cuda.synchronize()
+            t7 = time.time()
+            t_forward += (t7 - t6)
 
-            # 3. 각 solver에 에너지 분배
+            # --- Selection ---
+            t8 = time.time()
             offset = 0
             for si, (solver_idx, count) in enumerate(all_indices):
-                solver = solvers[solver_idx]  # ← 명시적으로 solver 가져오기
+                current_solver = solvers[solver_idx]
                 sample_probs = probs[offset:offset+count]
                 label_probs = sample_probs[:, labels[si]].cpu().numpy()
                 
                 if step == 0:
-                    solver.population_energies = label_probs
-                    minval = np.argmin(solver.population_energies)
-                    solver.population_energies[[0, minval]] = solver.population_energies[[minval, 0]]
-                    solver.population[[0, minval]] = solver.population[[minval, 0]]
+                    current_solver.population_energies = label_probs
+                    minval = np.argmin(current_solver.population_energies)
+                    current_solver.population_energies[[0, minval]] = current_solver.population_energies[[minval, 0]]
+                    current_solver.population[[0, minval]] = current_solver.population[[minval, 0]]
                 else:
-                    trials = solver._current_trials
+                    trials = current_solver._current_trials
                     for c in range(count):
-                        if label_probs[c] < solver.population_energies[c]:
-                            solver.population[c] = trials[c]
-                            solver.population_energies[c] = label_probs[c]
-                            if label_probs[c] < solver.population_energies[0]:
-                                solver.population_energies[0] = label_probs[c]
-                                solver.population[0] = trials[c]
+                        if label_probs[c] < current_solver.population_energies[c]:
+                            current_solver.population[c] = trials[c]
+                            current_solver.population_energies[c] = label_probs[c]
+                            if label_probs[c] < current_solver.population_energies[0]:
+                                current_solver.population_energies[0] = label_probs[c]
+                                current_solver.population[0] = trials[c]
                 
                 offset += count
+            t9 = time.time()
+            t_select += (t9 - t8)
 
-        # 최종 결과 수집
+        # --- Profiling summary ---
+        total = t_dither + t_mutate + t_perturb + t_expand + t_forward + t_select
+        print(f"\n[PROFILE] Total: {total:.1f}s | "
+            f"dither: {t_dither:.1f}s ({t_dither/total*100:.1f}%) | "
+            f"mutate: {t_mutate:.1f}s ({t_mutate/total*100:.1f}%) | "
+            f"perturb: {t_perturb:.1f}s ({t_perturb/total*100:.1f}%) | "
+            f"expand: {t_expand:.1f}s ({t_expand/total*100:.1f}%) | "
+            f"forward: {t_forward:.1f}s ({t_forward/total*100:.1f}%) | "
+            f"select: {t_select:.1f}s ({t_select/total*100:.1f}%)\n")
+
+        # --- 최종 결과 수집 ---
         adv_images = []
         for si, solver in enumerate(solvers):
             best_delta = solver.x
             delta_split = np.split(best_delta, len(best_delta) / n_bounds)
             adv_img = self._perturb_single(images[si:si+1], delta_split)
-            diff = (adv_img - images[si:si+1]).abs().sum().item()
-            print(f"  pixel diff: {diff:.6f}")
             adv_images.append(adv_img)
-            print(f"Sample {si}: best_energy={solver.population_energies[0]:.4f}, "
-          f"delta={best_delta}")
         
         return torch.cat(adv_images, dim=0)
 
+<<<<<<< Updated upstream
     # def _perturb_batch(self, image, deltas):
     #     """image: (1,C,H,W), deltas: (pop_size, n_bounds) numpy"""
     #     deltas = np.array(deltas)
@@ -326,6 +339,9 @@ class BatchedOnePixelRunner:
     #             for c, v in enumerate(pixel[2:]):
     #                 adv[i, c, x, y] = v
     #     return adv
+=======
+        
+>>>>>>> Stashed changes
     def _perturb_batch(self, image, deltas):
         deltas = np.array(deltas)
         if len(deltas.shape) < 2:
