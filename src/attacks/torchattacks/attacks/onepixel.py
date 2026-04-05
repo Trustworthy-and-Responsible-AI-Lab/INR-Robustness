@@ -312,27 +312,56 @@ class BatchedOnePixelRunner:
         
         return torch.cat(adv_images, dim=0)
 
+    # def _perturb_batch(self, image, deltas):
+    #     """image: (1,C,H,W), deltas: (pop_size, n_bounds) numpy"""
+    #     deltas = np.array(deltas)
+    #     if len(deltas.shape) < 2:
+    #         deltas = np.array([deltas])
+    #     num = len(deltas)
+    #     adv = image.expand(num, -1, -1, -1).clone()
+    #     for i in range(num):
+    #         pixel_info = deltas[i].reshape(self.pixels, -1)
+    #         for pixel in pixel_info:
+    #             x, y = int(pixel[0]), int(pixel[1])
+    #             for c, v in enumerate(pixel[2:]):
+    #                 adv[i, c, x, y] = v
+    #     return adv
     def _perturb_batch(self, image, deltas):
-        """image: (1,C,H,W), deltas: (pop_size, n_bounds) numpy"""
         deltas = np.array(deltas)
         if len(deltas.shape) < 2:
             deltas = np.array([deltas])
         num = len(deltas)
         adv = image.expand(num, -1, -1, -1).clone()
-        for i in range(num):
-            pixel_info = deltas[i].reshape(self.pixels, -1)
-            for pixel in pixel_info:
-                x, y = int(pixel[0]), int(pixel[1])
-                for c, v in enumerate(pixel[2:]):
-                    adv[i, c, x, y] = v
+        
+        pixel_info = deltas.reshape(num, self.pixels, -1)
+        H, W = image.shape[2], image.shape[3]
+        for p in range(self.pixels):
+            xs = np.clip(pixel_info[:, p, 0].astype(int), 0, H - 1)
+            ys = np.clip(pixel_info[:, p, 1].astype(int), 0, W - 1)
+            for c in range(image.shape[1]):
+                vals = torch.from_numpy(
+                    pixel_info[:, p, 2 + c].astype(np.float32)
+                ).to(image.device)
+                adv[range(num), c, xs, ys] = vals
+        
         return adv
 
+    # def _perturb_single(self, image, delta_split):
+    #     adv = image.clone()
+    #     for delta in delta_split:
+    #         pixel_info = delta.reshape(self.pixels, -1)
+    #         for pixel in pixel_info:
+    #             x, y = int(pixel[0]), int(pixel[1])
+    #             for c, v in enumerate(pixel[2:]):
+    #                 adv[0, c, x, y] = v
+    #     return adv
     def _perturb_single(self, image, delta_split):
         adv = image.clone()
         for delta in delta_split:
             pixel_info = delta.reshape(self.pixels, -1)
             for pixel in pixel_info:
-                x, y = int(pixel[0]), int(pixel[1])
+                x = min(int(pixel[0]), image.shape[2] - 1)
+                y = min(int(pixel[1]), image.shape[3] - 1)
                 for c, v in enumerate(pixel[2:]):
                     adv[0, c, x, y] = v
         return adv

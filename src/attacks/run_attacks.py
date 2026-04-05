@@ -36,6 +36,7 @@ from attacks.malt import (
     run_malt_against_surrogate, 
 )
 from attacks.run_acg import run_acg_against_surrogate
+from attacks.run_cw import run_cw_against_surrogate
 from attacks.run_onepixel import run_onepixel
 from attacks.unroll_inr import run_unroll_time_measurement
 
@@ -403,7 +404,7 @@ class Attacks:
         
         need_surrogate = (
             self.attack_space == "image"
-            and self.attack_type in ["pgd", "deepfool", "malt", "acg"]
+            and self.attack_type in ["pgd", "deepfool", "malt", "acg", "cw"]
         )
 
         need_embedding = (
@@ -503,6 +504,10 @@ class Attacks:
                 type="FD" if "fd" in self.surrogate_type else "Naive",
                 **kwargs,
             )
+
+            if self.attack_type == "cw":
+                return run_cw_against_surrogate(dataset_name=self.dataset_name, **kwargs)
+                
             if self.attack_type == "acg":
                 return run_acg_against_surrogate(dataset_name=self.dataset_name, **kwargs)
 

@@ -51,7 +51,6 @@ def run_onepixel(
     # GPU별 subset 분배
     # gpu_id = kwargs.get('gpu_id', 0)
     # num_gpus = kwargs.get('num_gpus', 1)
-
     pipeline = INRPipelineWrapper(builder, victim, device=device)
     runner = BatchedOnePixelRunner(
         pipeline, 
@@ -59,6 +58,8 @@ def run_onepixel(
         steps=kwargs.get("steps", 10), 
         popsize=kwargs.get("popsize", 10)
     )
+    print(f"Initialized OnePixel attack with pixels={runner.pixels}, steps={runner.steps}, popsize={runner.popsize}, batch_size={kwargs.get('batch_size', 4)}")
+    print(f"attack_inr_fitting_steps: {kwargs.get('attack_inr_fitting_steps', 500)}, attack_inr_fitting_lr: {kwargs.get('attack_inr_fitting_lr', 5.0e-4)}")
     pipeline.eval()
 
     clean_correct, adv_correct, total = 0, 0, 0
