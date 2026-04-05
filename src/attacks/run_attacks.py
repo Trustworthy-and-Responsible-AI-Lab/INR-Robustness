@@ -392,10 +392,13 @@ class Attacks:
         def _build_dataloader(loader_type="inr", split=["train", "val", "test"]):
             if kwargs.get("embedding_path", None) and loader_type == "embedding":
                 dataloader_kwargs["embedding_path"] = kwargs["embedding_path"]
+
+            if "num_test_samples" in dataloader_kwargs:
+                num_test_samples = dataloader_kwargs.pop("num_test_samples")
             datasets = {s: self.DATALOADER_MAP[loader_type](**dataloader_kwargs, split=s) for s in split}
             
-            if len(datasets['test']) > dataloader_kwargs["num_test_samples"]:
-                datasets['test'] = Subset(datasets['test'], range(dataloader_kwargs["num_test_samples"]))
+            if len(datasets['test']) > num_test_samples:
+                datasets['test'] = Subset(datasets['test'], range(num_test_samples))
 
             return tuple(DataLoader(dset, batch_size=kwargs.get("batch_size", 128), shuffle=s=='train', num_workers=2, drop_last=False) for s, dset in datasets.items())
         
