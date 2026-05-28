@@ -1,38 +1,38 @@
 import sys
 
 sys.path.append("..")
-
+import time
 import copy
 import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Tuple
 
 import h5py
 import numpy as np
 import torch
 import torch.nn.functional as F
 import wandb
-from hesiod import get_cfg_copy, get_out_dir, get_run_name, hcfg, hmain
-from pycarus.utils import progress_bar
+# from hesiod import get_cfg_copy, get_out_dir, get_run_name, hmain
+# from pycarus.utils import progress_bar
 from torch import Tensor
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import OneCycleLR
 from torch.utils.data import DataLoader, Dataset
 from torchmetrics.classification.accuracy import Accuracy
 
-from models.fc_classifier import FcClassifier
+from basemodels.inr2vec.models.fc_classifier import FcClassifier
 
 logging.disable(logging.INFO)
 os.environ["WANDB_SILENT"] = "true"
 
 
-class InrEmbeddingDataset(Dataset):
+class EmbeddingDataset(Dataset):
     def __init__(self, root: Path, split: str) -> None:
         super().__init__()
 
-        self.root = root / split
+        self.root = Path(root) / split
         self.item_paths = sorted(self.root.glob("*.h5"), key=lambda x: int(x.stem))
 
     def __len__(self) -> int:
@@ -48,49 +48,56 @@ class InrEmbeddingDataset(Dataset):
         return embedding, class_id
 
 
-class InrEmbeddingClassifier:
-    def __init__(self) -> None:
-        dset_root = Path(hcfg("dset_root", str))
+class EmbeddingClassifier:
+    def __init__(self, config, wandb_manager=None) -> None:
+        self.config = config
+        self.wandb_manager = wandb_manager
 
-        train_split = hcfg("train_split", str)
-        train_dset = InrEmbeddingDataset(dset_root, train_split)
+        embeddings_path = config.get("embeddings_path")
 
-        train_bs = hcfg("train_bs", int)
-        self.train_loader = DataLoader(train_dset, batch_size=train_bs, num_workers=8, shuffle=True)
+        train_dset = EmbeddingDataset(embeddings_path, "train")
+        self.train_loader = DataLoader(train_dset, batch_size=config.get("train_bs", 16), num_workers=8, shuffle=True)
 
-        val_bs = hcfg("val_bs", int)
-        val_split = hcfg("val_split", str)
-        val_dset = InrEmbeddingDataset(dset_root, val_split)
-        self.val_loader = DataLoader(val_dset, batch_size=val_bs, num_workers=8)
+        val_dset = EmbeddingDataset(embeddings_path, "val")
+        self.val_loader = DataLoader(val_dset, batch_size=config.get("val_bs", 16), num_workers=8)
 
-        test_split = hcfg("test_split", str)
-        test_dset = InrEmbeddingDataset(dset_root, test_split)
-        self.test_loader = DataLoader(test_dset, batch_size=val_bs, num_workers=8)
+        test_dset = EmbeddingDataset(embeddings_path, "test")
+        self.test_loader = DataLoader(test_dset, batch_size=config.get("test_bs", 16), num_workers=8)
+        print(f'Dataset size: train: {len(train_dset)}, val: {len(val_dset)}, test: {len(test_dset)}')
 
-        layers_dim = hcfg("layers_dim", List[int])
-        self.num_classes = hcfg("num_classes", int)
+        sample_emb, _ = train_dset[0]
+        embed_dim = sample_emb.shape[-1]
+        layers_dim = config.get("layers_dim", [embed_dim, 512, 256])
+        if layers_dim[0] != embed_dim:
+            layers_dim = [embed_dim] + layers_dim[1:]
+            # Update config with corrected layers_dim so checkpoint saves correct value
+            config["layers_dim"] = layers_dim
+
+        # layers_dim = config("layers_dim", List[int])
+        self.num_classes = config.get("num_classes", 10)
         net = FcClassifier(layers_dim, self.num_classes)
         self.net = net.cuda()
+        print(net)
 
-        lr = hcfg("lr", float)
-        wd = hcfg("wd", float)
+        lr = config.get("lr", float)
+        wd = config.get("wd", float)
         self.optimizer = AdamW(self.net.parameters(), lr, weight_decay=wd)
-        num_steps = hcfg("num_epochs", int) * len(self.train_loader)
+        num_steps = config.get("num_epochs", int) * len(self.train_loader)
         self.scheduler = OneCycleLR(self.optimizer, lr, total_steps=num_steps)
 
         self.epoch = 0
         self.global_step = 0
         self.best_acc = 0.0
 
-        self.ckpts_path = get_out_dir() / "ckpts"
+        self.ckpts_path = Path(config.get("out_dir", "outputs/pcd_classifier"))
 
-        if self.ckpts_path.exists():
-            self.restore_from_last_ckpt()
-
+        # if self.ckpts_path.exists():
+        # if (self.ckpts_path / "last.pt").exists():
+        #     self.restore_from_last_ckpt()
         self.ckpts_path.mkdir(exist_ok=True)
 
     def logfn(self, values: Dict[str, Any]) -> None:
-        wandb.log(values, step=self.global_step, commit=False)
+        self.wandb_manager.log(values, step=self.global_step, commit=False)
 
     def interpolate(self, params: Tensor, labels: Tensor) -> Tuple[Tensor, Tensor]:
         new_params = []
@@ -126,7 +133,7 @@ class InrEmbeddingClassifier:
         return final_params, final_labels
 
     def train(self) -> None:
-        num_epochs = hcfg("num_epochs", int)
+        num_epochs = self.config.get("num_epochs", 150)
         start_epoch = self.epoch
 
         for epoch in range(start_epoch, num_epochs):
@@ -134,8 +141,9 @@ class InrEmbeddingClassifier:
 
             self.net.train()
 
-            desc = f"Epoch {epoch}/{num_epochs}"
-            for batch in progress_bar(self.train_loader, desc=desc):
+            t0 = time.time()
+            for i, batch in enumerate(self.train_loader):
+                print(i)
                 embeddings, labels = batch
                 embeddings = embeddings.cuda()
                 labels = labels.cuda()
@@ -155,6 +163,11 @@ class InrEmbeddingClassifier:
                     self.logfn({"train/lr": self.scheduler.get_last_lr()[0]})
 
                 self.global_step += 1
+
+                if i % 1000 == 0 and i > 0:
+                    elapsed = time.time() - t0
+                    eta = elapsed / i * (len(self.train_loader) - i)
+                    print(f"Epoch {self.epoch}/{num_epochs} - Step {i}/{len(self.train_loader)} - Loss: {loss.item():.4f} - ETA: {eta/60:.1f}min")
 
             if epoch % 5 == 0 or epoch == num_epochs - 1:
                 self.val("train")
@@ -186,7 +199,7 @@ class InrEmbeddingClassifier:
         model.eval()
 
         losses = []
-        for batch in progress_bar(loader, desc=f"Validating on {split} set"):
+        for i, batch in enumerate(loader):
             params, labels = batch
             params = params.cuda()
             labels = labels.cuda()
@@ -200,7 +213,6 @@ class InrEmbeddingClassifier:
 
             predictions.append(pred_softmax.clone())
             true_labels.append(labels.clone())
-
         accuracy = acc.compute()
 
         self.logfn({f"{split}/acc": accuracy})
@@ -214,10 +226,10 @@ class InrEmbeddingClassifier:
         return torch.cat(predictions, dim=0), torch.cat(true_labels, dim=0)
 
     def log_confusion_matrix(self, predictions: Tensor, labels: Tensor) -> None:
-        conf_matrix = wandb.plot.confusion_matrix(
+        conf_matrix = self.wandb_manager.plot.confusion_matrix(
             probs=predictions.cpu().numpy(),
             y_true=labels.cpu().numpy(),
-            class_names=[str(i) for i in range(hcfg("num_classes"))],
+            class_names=[str(i) for i in range(self.config.get("num_classes", 10))],
         )
         self.logfn({"conf_matrix": conf_matrix})
 
@@ -228,6 +240,7 @@ class InrEmbeddingClassifier:
             "net": self.net.state_dict(),
             "optimizer": self.optimizer.state_dict(),
             "scheduler": self.scheduler.state_dict(),
+            "config": self.config,
         }
 
         for previous_ckpt_path in self.ckpts_path.glob("*.pt"):
@@ -259,27 +272,30 @@ class InrEmbeddingClassifier:
             self.scheduler.load_state_dict(ckpt["scheduler"])
 
 
-run_cfg_file = sys.argv[1] if len(sys.argv) == 2 else None
+# run_cfg_file = sys.argv[1] if len(sys.argv) == 2 else None
 
-
-@hmain(
-    base_cfg_dir="cfg/bases",
-    template_cfg_file="cfg/classifier.yaml",
-    run_cfg_file=run_cfg_file,
-    parse_cmd_line=False,
-)
-def main() -> None:
-    wandb.init(
-        entity="entity",
-        project=f"inr2vec",
-        name=get_run_name(),
-        dir=get_out_dir(),
-        config=get_cfg_copy(),
-    )
-
-    trainer = InrEmbeddingClassifier()
+def main(config) -> None:
+    trainer = EmbeddingClassifier(config)
     trainer.train()
 
+# @hmain(
+#     base_cfg_dir="cfg/bases",
+#     template_cfg_file="cfg/classifier.yaml",
+#     run_cfg_file=run_cfg_file,
+#     parse_cmd_line=False,
+# )
+# def main() -> None:
+#     wandb.init(
+#         entity="entity",
+#         project=f"inr2vec",
+#         name=get_run_name(),
+#         dir=get_out_dir(),
+#         config=get_cfg_copy(),
+#     )
 
-if __name__ == "__main__":
-    main()
+#     trainer = InrEmbeddingClassifier()
+#     trainer.train()
+
+
+# if __name__ == "__main__":
+#     main()

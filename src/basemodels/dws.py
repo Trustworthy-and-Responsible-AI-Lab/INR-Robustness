@@ -76,17 +76,19 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
 
     # Paths
     siren_path = conf.get('siren_path', None)
-    extra_aug = conf.get('extra_aug', 0)
     inr_type = conf.get('inr_type', 'siren')  # 'siren' or 'ffn'
     prefix = conf.get('prefix', 'randinit_smaller')
+    extra_aug = conf.get('extra_aug', False)
 
     # Derive statistics_path from siren_path if provided
     # FFN uses different statistics file because first layer is skipped (different weight shapes)
+
     inr_suffix = "_ffn" if inr_type == "ffn" else ""
+    name = prefix + "_aug" * extra_aug
     if siren_path is not None:
-        statistics_path = os.path.join(siren_path, f"{prefix}_statistics{inr_suffix}.pth")
+        statistics_path = os.path.join(siren_path, f"{name}_statistics{inr_suffix}.pth")
     else:
-        statistics_path = conf.get('statistics_path', f'dataset/{prefix}_statistics{inr_suffix}.pth')
+        statistics_path = conf.get('statistics_path', f'dataset/{name}_statistics{inr_suffix}.pth')
 
     # Model options
     dim_hidden = conf.get('dim_hidden', 32)
@@ -153,7 +155,7 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
         raise ValueError(f"siren_path must be a directory, got: {siren_path}")
 
     # load dataset - INRDataset expects path to splits.json file, not directory
-    splits_json_path = os.path.join(siren_path, f"{prefix}_splits.json") if extra_aug == 0 else os.path.join(siren_path, f"splits_extra_aug_{extra_aug}.json")
+    splits_json_path = os.path.join(siren_path, f"{name}_splits.json")
     if not os.path.isfile(splits_json_path):
         raise FileNotFoundError(
             f"splits.json not found at {splits_json_path}. "
@@ -172,28 +174,25 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
         augmentation=augmentation,
         permutation=permutation,
         statistics_path=statistics_path,
-        inr_type=inr_type,
     )
     val_set = INRDataset(
         path=splits_json_path,
         split="val",
         normalize=normalize,
         statistics_path=statistics_path,
-        inr_type=inr_type,
     )
     test_set = INRDataset(
         path=splits_json_path,
         split="test",
         normalize=normalize,
         statistics_path=statistics_path,
-        inr_type=inr_type,
     )
 
-    if n_samples is not None:
-        _, train_indices = train_test_split(
-            range(len(train_set)), test_size=n_samples
-        )
-        train_set = torch.utils.data.Subset(train_set, train_indices)
+    # if n_samples is not None:
+    #     _, train_indices = train_test_split(
+    #         range(len(train_set)), test_size=n_samples
+    #     )
+    #     train_set = torch.utils.data.Subset(train_set, train_indices)
 
     train_loader = torch.utils.data.DataLoader(
         dataset=train_set,
@@ -215,10 +214,11 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
         pin_memory=True,
     )
 
-    logging.info(
+    print(
         f"train size {len(train_set)}, "
         f"val size {len(val_set)}, "
-        f"test size {len(test_set)}"
+        f"test size {len(test_set)}, "
+        f"batch size {batch_size}"
     )
 
     point = train_set.__getitem__(0)
@@ -296,7 +296,8 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
             # epoch_iter.set_description(
             #     f"[{epoch} {i+1}], train loss: {loss.item():.3f}, test_loss: {test_loss:.3f}, test_acc: {test_acc:.3f}"
             # )
-
+            if (i + 1) % 100 == 0 and i > 0:
+                print(f"epoch {epoch} iter {i+1}/{len(train_loader)}, train_loss: {loss.item():.4f}")
         if (epoch + 1) % eval_every == 0:
             val_loss_dict = evaluate(model, val_loader, device)
             test_loss_dict = evaluate(model, test_loader, device)
@@ -330,7 +331,7 @@ def main(conf: dict, wandb_manager: Optional[WandbManager] = None):
                 "test/best_acc": best_test_results["avg_acc"],
                 "epoch": epoch,
             })
-            print(f"epoch {epoch} | train_loss: {train_loss_dict["avg_loss"]} train_acc: {train_loss_dict["avg_acc"]}, val_loss: {val_loss} val_acc {val_acc}, test_loss: {test_loss} test_acc: {test_acc}")
+            print(f"epoch {epoch} | train_loss: {train_loss_dict['avg_loss']} train_acc: {train_loss_dict['avg_acc']}, val_loss: {val_loss} val_acc {val_acc}, test_loss: {test_loss} test_acc: {test_acc}")
 
 if __name__ == "__main__":
     parser = ArgumentParser(

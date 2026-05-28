@@ -9,11 +9,9 @@ This package provides tools for:
 """
 
 # from .inr_config_manager import INRConfig, INRConfigManager
-from .results_collector import ResultsCollector
 from .suite_runner import ExperimentConfig, ExperimentSuite
 
 __all__ = [
-    "ResultsCollector",
     "ExperimentConfig",
     "ExperimentSuite",
 ]

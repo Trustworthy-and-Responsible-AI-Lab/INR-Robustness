@@ -21,11 +21,7 @@ from attacks.torchattacks.attacks.pgdl1 import PGDL1
 from attacks.torchattacks.attacks.pgdl2 import PGDL2
 
 from .train_hypernet.meta_modules import ConvolutionalNeuralProcessImplicit2DHypernet
-from basemodels.utils.nfn.nfn.common import network_spec_from_wsfeat, WeightSpaceFeatures, state_dict_to_tensors
-# from basemodels.nft import TransformerClassifier
-# from basemodels.utils.nfn.data_utils import SirenOriginalAndEmbeddingDataset
-# from basemodels.inr2array import AutoEncoder
-# from ..gaussian_perturb.make_gaussian_perturbed_samples import assert_within_eps
+from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures, state_dict_to_tensors
 
 class MLP(nn.Module):
     def __init__(self, in_features, out_features, hidden_features=512, hidden_layers=3):
@@ -62,7 +58,7 @@ class SurrogateClassifier(nn.Module):
         self.victim_wrapped = victim_wrapped
 
     def forward(self, x, return_wsfeats=False):
-        inr, _ = self.surrogate.get_hypo_net_weights({'img_sparse': x}, eval=True)
+        inr, _ = self.surrogate.get_hypo_net_weights({'img_sparse': x})
         hypo_params_state_dicts = convert_to_state_dicts(inr)
         wts_and_bs = [state_dict_to_tensors(sd) for sd in hypo_params_state_dicts]
         wts_and_bs = default_collate(wts_and_bs)
@@ -119,15 +115,14 @@ def main(surrogate=None,
     split_points = {"mnist": [55000, 60000], "fashion": [55000, 60000], "cifar": [45000, 50000]}
     dataset_split_points = split_points.get(dataset_name, [55000, 60000])
 
-    from basemodels.utils.nfn.data_utils import SirenAndOriginalDataset
-    testset = SirenAndOriginalDataset(
+    from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset
+    testset = get_SirenAdnOriginalDataset(
         siren_path=siren_path,
         siren_prefix="randinit_smaller",
         data_path=data_path,
         split="test",
         split_points=dataset_split_points,
     )
-    # testset: SirenOriginalAndEmbeddingDataset = hydra.utils.instantiate(cfg.dset, split="test")
     testloader = DataLoader(testset, batch_size=128, shuffle=False, num_workers=8, drop_last=False)
 
     # surrogate model
@@ -144,7 +139,7 @@ def main(surrogate=None,
                                                                  ).to(device)
 
 
-        # surrogate_ckpt = path_config.get_attack_checkpoint_path(
+        # surrogate_ckpt = path_config.get_surrogate_checkpoint_path(
         #     attack_type="i2i-hypernet",
         #     dataset=dataset_name,
         #     victim_model=victim_model,

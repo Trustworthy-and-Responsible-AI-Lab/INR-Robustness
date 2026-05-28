@@ -154,7 +154,7 @@ def check_init_consistency(siren_root, dataset, init_mode, device, n=20):
     init_pool:   init tensors should match one of the pool members.
     """
     all_paths = []
-    for label in range(10):
+    for label in range(100):
         d = os.path.join(siren_root, f"{init_mode}_{label}s")
         if not os.path.isdir(d):
             continue

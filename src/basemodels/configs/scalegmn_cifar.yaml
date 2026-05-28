@@ -7,7 +7,6 @@ data:
   image_size: [32, 32]
   node_pos_embed: &node_pos_embed True
   edge_pos_embed: &edge_pos_embed False
-  extra_aug: 0 # only applicable to NFN datasets (NFN CIFAR10 INR)
   # the below can be extracted per datapoint, but since it is the same for all, we can define it here
   layer_layout: [2, 32, 32, 3]
   switch_to_canon: True

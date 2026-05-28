@@ -1,8 +1,6 @@
-import math
 import numpy as np
 import torch
 from torch import nn
-from torch.func import functional_call, grad, vmap
 
 
 
@@ -11,7 +9,7 @@ def get_mgrid(sidelen, dim=2):
     sidelen: int
     dim: int"""
     tensors = tuple(dim * [torch.linspace(-1, 1, steps=sidelen)])
-    mgrid = torch.stack(torch.meshgrid(*tensors), dim=-1)
+    mgrid = torch.stack(torch.meshgrid(*tensors, indexing='ij'), dim=-1)
     mgrid = mgrid.reshape(-1, dim)
     return mgrid
 
@@ -67,6 +65,7 @@ class Siren(nn.Module):
         outermost_linear=False,
         first_omega_0=30,
         hidden_omega_0=30.,
+        is_first=True,
         **args
     ):
         super().__init__()
@@ -74,7 +73,7 @@ class Siren(nn.Module):
         self.net = []
         self.net.append(
             SineLayer(
-                in_features, hidden_features, is_first=True, omega_0=first_omega_0
+                in_features, hidden_features, is_first=is_first, omega_0=first_omega_0
             )
         )
 

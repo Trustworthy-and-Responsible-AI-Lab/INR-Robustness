@@ -1,10 +1,12 @@
-from abc import ABC, abstractmethod
+import os
 import json
-from typing import NamedTuple, Tuple, Union
 import torch
-# from nfn.common import state_dict_to_tensors
-from .data_utils import to_pyg_batch, get_node_types, get_edge_types, nn_to_edge_index
 from pathlib import Path
+from abc import ABC, abstractmethod
+from typing import NamedTuple, Tuple, Union
+
+from .data_utils import to_pyg_batch, get_node_types, get_edge_types, nn_to_edge_index
+from inr.make_inr_init import flat_to_params_dict
 
 
 class Batch(NamedTuple):
@@ -60,6 +62,7 @@ class BaseDataset(torch.utils.data.Dataset, ABC):
         self.equiv_on_hidden = equiv_on_hidden
         self.get_first_layer_mask = get_first_layer_mask
         self.data_format = data_format
+        self.param_shape = torch.load(os.path.join(dataset_path, "param_shapes.pth"), map_location="cpu", weights_only=False)
 
         self.image_size = image_size
         self.return_path = return_path
@@ -94,8 +97,20 @@ class BaseDataset(torch.utils.data.Dataset, ABC):
 
     def __getitem__(self, index):
         path, aux = self.get_path(index)
-        state_dict = torch.load(path, map_location=lambda storage, loc: storage, weights_only=False)
-        state_dict, init_state_dict = state_dict['params'], state_dict['init']
+
+        if path.endswith(".h5"):
+            import h5py, numpy as np
+            with h5py.File(path, "r") as f:
+                params_flat = torch.from_numpy(np.array(f["params"])).float()
+                init_flat = torch.from_numpy(np.array(f["init_params"])).float() if "init_params" in f else params_flat
+            state_dict = flat_to_params_dict(params_flat, self.param_shape)
+            init_state_dict = flat_to_params_dict(init_flat, self.param_shape)
+        else:
+            state_dict = torch.load(path, map_location=lambda storage, loc: storage, weights_only=False)
+            state_dict, init_state_dict = state_dict['params'], state_dict['init']
+            state_dict = flat_to_params_dict(state_dict, self.param_shape)
+            init_state_dict = flat_to_params_dict(init_state_dict, self.param_shape)
+    
         label = self.get_label(index, state_dict, aux)
 
         if not self.return_path:

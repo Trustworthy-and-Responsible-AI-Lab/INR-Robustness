@@ -30,7 +30,7 @@ def compute_psnr(target_rgb, pred_rgb):
 def get_mgrid(height, width, dev):
     xs = torch.linspace(-1, +1, steps=width, device=dev)
     ys = torch.linspace(-1, +1, steps=height, device=dev)
-    return torch.stack(torch.meshgrid([ys, xs]), dim=-1).view(-1, 2) # [H*W, XY=2]
+    return torch.stack(torch.meshgrid([ys, xs], indexing='ij'), dim=-1).view(-1, 2) # [H*W, XY=2]
 
 def to_wandb_image(pixels, caption='No caption provided'):
     if pixels.shape[2] == 1:

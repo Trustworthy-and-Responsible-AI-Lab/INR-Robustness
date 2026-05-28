@@ -1,17 +1,17 @@
 dataset_name: cifar
-augmentation: false
-permutation: false
-normalize: false
-diagonal: false
+augmentation: false # default: true 
+permutation: false # default: false 
+normalize: false # default: true 
+diagonal: false # default: false 
 do_rate: 0.0
-add_bn: true
+add_bn: true # default: true 
 
 # Paths
 statistics_path: "dataset/statistics.pth"
 split_path: "dataset/mnist_splits.json"
 data_path: ""
 base_path: "/mnt/data0/jayoung/INR-Robustness"
-extra_aug: 0
+extra_aug: False
 
 # Model
 model_type: "dwsnet"
@@ -30,7 +30,7 @@ eval_every: 1
 
 # Optimization
 optim: "adamw"
-lr: 0.0001
+lr: 0.005
 batch_size: 512
 num_workers: 8
 

@@ -9,11 +9,12 @@ import time
 import numpy as np
 import matplotlib.pyplot as plt
 import torch.nn as nn
-import torch.nn.init as init
 from torch.func import functional_call, grad, vmap
 import torchvision
 import torchvision.transforms as transforms
 import torch
+import torch.nn.functional as F
+from datetime import timedelta
 
 from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures, params_to_state_dicts
 from basemodels.utils.nfn.siren_utils import get_mgrid, Siren
@@ -22,8 +23,22 @@ from basemodels.utils.nfn.train_utils import set_seed
 
 # Default eps_std for embedding-space PGD attack (std-normalized epsilon)
 # These values are calibrated to match image-space attack strength
-DEFAULT_EPS = {"cifar": 0.03, "mnist": 0.3, "fashion": 0.1}
-DEFAULT_EPS_STD = {"cifar": 0.12, "mnist": 0.97, "fashion": 0.28}
+DEFAULT_EPS = {"cifar": 0.03, "mnist": 0.3, "fashion": 0.1, "shapenet": 0.025}
+DEFAULT_EPS_STD = {"cifar": 0.12, "mnist": 0.97, "fashion": 0.28, "shapenet": 0.0}
+SPLIT_POINTS = {"cifar": [45000, 50000], "mnist": [55000, 60000], "fashion": [55000, 60000], "shapenet": None}  # Train/Val split at 55k for MNIST and FashionMNIST
+
+class SimpleTimer:
+    def __init__(self, total_steps, start_step=0):
+        self.total = total_steps
+        self.start_step = start_step
+        self.start = time.time()
+
+    def get_eta(self, current_step):
+        elapsed = time.time() - self.start
+        steps_done = current_step - self.start_step
+        speed = steps_done / elapsed if elapsed > 0 and steps_done > 0 else 0
+        eta = (self.total - current_step) / speed if speed > 0 else 0
+        return str(timedelta(seconds=int(eta)))
 
 
 def get_dataset_params(dataset_name: str) -> dict:
@@ -110,7 +125,7 @@ class BatchedINRBuilder:
                  lr=5e-4,
                  amp=True,
                  device=None,
-                 inr_type="siren",
+                 verbose=False
                  ):
 
         set_seed(42)
@@ -123,11 +138,25 @@ class BatchedINRBuilder:
         self.c_out = c_out
         self.lr = lr
         self.amp = amp
+        self.verbose = verbose
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = device
         self.sidelen = sidelen
-        self.inr_type = inr_type
+
+        self._cached_model_template = None
+        self._cached_grad_fn = None
+        self._cached_loss_fn = None
+    
+    def _get_batched_fns(self):
+        if self._cached_grad_fn is None:
+            self._cached_model_template = self._create_model_template()
+            self._cached_loss_fn, self._cached_grad_fn = \
+                self._build_batched_loss_and_grad(self._cached_model_template)
+        return (self._cached_model_template, 
+                self._cached_loss_fn, 
+                self._cached_grad_fn)
+
 
     def _create_model_template(self):
         return Siren(
@@ -220,9 +249,10 @@ class BatchedINRBuilder:
         model_template, batched_params, buffers = self._load_wts_and_bs(init_params)
         _, batched_grad_fn = self._build_batched_loss_and_grad(model_template)
         adam_state = self._adam_init_state(batched_params)
-
+        timer = SimpleTimer(total_steps=self.steps)
         # Optimization loop with progress logging
         for step in range(self.steps):
+            
             if self.amp and self.device == 'cuda':
                 with torch.amp.autocast('cuda', dtype=torch.float16):
                     grads = batched_grad_fn(model_template, batched_params, buffers, coords_shared, targets_batched)
@@ -231,6 +261,11 @@ class BatchedINRBuilder:
             with torch.no_grad():
                 batched_params, adam_state = self._adam_update_batched(batched_params, grads, adam_state, self.lr)
 
+            if step % 1000 == 0 and step > 0 and self.verbose:
+                elapsed = time.time() - total_start
+                eta = timer.get_eta(step)
+                print(f"[Refit] Step {step}/{self.steps}, Elapsed: {elapsed:.1f}s, ETA: {eta}")
+
         state_dicts = [{k: v[i].detach().clone() for k, v in batched_params.items()} for i in range(batch_size)]
         wts_and_bs = []
         for sd in state_dicts:
@@ -238,7 +273,6 @@ class BatchedINRBuilder:
             wts_and_bs.append((weights, biases))
         wts_and_bs = torch.utils.data.default_collate(wts_and_bs)
         return wts_and_bs, state_dicts
-    
 
     def _load_wts_and_bs(self, wts_and_bs):
         model_template = self._create_model_template()
@@ -252,127 +286,315 @@ class BatchedINRBuilder:
             param_dicts.append(copy_params)
         batched_params = self._stack_param_dicts(param_dicts)
         return model_template, batched_params, buffers
-    
+        
+    def build_wts_and_bs_from_img_fast(self, img_tensor, init_params=None):
+        import time
+        device = self.device
+        batch_size, c_in, h, w = img_tensor.shape
+        sidelen = h
 
-    # def build_embeddings_from_wts_and_bs(self, wts_and_bs, nfnet: AutoEncoder, if_wsfeat: bool = False):
-    #     # wts_and_bs = torch.utils.data.default_collate(wts_and_bs)
-    #     if if_wsfeat:
-    #         wsfeat = wts_and_bs
-    #     else:
-    #         wsfeat = WeightSpaceFeatures(*wts_and_bs).to(self.device)
-    #     with torch.no_grad():
-    #         emb = nfnet.encode(wsfeat)
-    #     # emb = emb.view(self.batch_size, -1)
-    #     return emb
+        t0 = time.time()
+        targets_batched = img_tensor.permute(0, 2, 3, 1).contiguous().to(device)
+        
+        # coords와 grad_fn 캐싱
+        if not hasattr(self, '_cached_coords') or self._cached_coords.device != torch.device(device):
+            self._cached_coords = get_mgrid(sidelen, 2).to(device)
+        coords_shared = self._cached_coords
+        
+        if self._cached_model_template is None:
+            self._cached_model_template = self._create_model_template()
+        model_template = self._cached_model_template
+        
+        if not hasattr(self, '_cached_batched_grad_fn'):
+            _, self._cached_batched_grad_fn = self._build_batched_loss_and_grad(model_template)
+        batched_grad_fn = self._cached_batched_grad_fn
+        torch.cuda.synchronize()
+        # t1 = time.time()
+
+        batched_params = self._load_params_only_fast(init_params)
+        torch.cuda.synchronize()
+        # t2 = time.time()
+
+        adam_state = self._adam_init_state(batched_params)
+        
+        for step in range(self.steps):
+            if self.amp and self.device == 'cuda':
+                with torch.amp.autocast('cuda', dtype=torch.float16):
+                    grads = batched_grad_fn(model_template, batched_params,
+                                        {}, coords_shared, targets_batched)
+            else:
+                grads = batched_grad_fn(model_template, batched_params,
+                                    {}, coords_shared, targets_batched)
+            with torch.no_grad():
+                batched_params, adam_state = self._adam_update_batched(
+                    batched_params, grads, adam_state, self.lr)
+        torch.cuda.synchronize()
+        # t3 = time.time()
+
+        wts_and_bs = self._batched_params_to_wts_and_bs(batched_params)
+        # t4 = time.time()
+
+        # if not hasattr(self, '_profile_count_fast'):
+        #     self._profile_count_fast = 0
+        # self._profile_count_fast += 1
+        # if self._profile_count_fast <= 10:
+        #     print(f"  [profile-fast] prep+cache={t1-t0:.4f} | load={t2-t1:.4f} | "
+        #         f"optim({self.steps}steps)={t3-t2:.4f} | postproc={t4-t3:.4f} | "
+        #         f"batch={batch_size}")
+
+        return wts_and_bs
+
+    # def build_wts_and_bs_from_img_fast(self, img_tensor, init_params=None):
+    #     import time
+    #     device = self.device
+    #     batch_size, c_in, h, w = img_tensor.shape
+    #     sidelen = h
+
+    #     targets_batched = img_tensor.permute(0, 2, 3, 1).contiguous().to(device)
+        
+    #     if not hasattr(self, '_cached_coords') or self._cached_coords.device != torch.device(device):
+    #         self._cached_coords = get_mgrid(sidelen, 2).to(device)
+    #     coords_shared = self._cached_coords
+
+    #     if self._cached_model_template is None:
+    #         self._cached_model_template = self._create_model_template()
+    #     model_template = self._cached_model_template
+
+    #     if not hasattr(self, '_cached_batched_fns'):
+    #         loss_fn, grad_fn = self._build_batched_loss_and_grad(model_template)
+    #         self._cached_batched_fns = (loss_fn, grad_fn)
+    #     batched_loss_fn, batched_grad_fn = self._cached_batched_fns
+
+    #     batched_params = self._load_params_only_fast(init_params)
+    #     adam_state = self._adam_init_state(batched_params)
+
+    #     for step in range(self.steps):
+    #         if self.amp and self.device == 'cuda':
+    #             with torch.amp.autocast('cuda', dtype=torch.float16):
+    #                 grads = batched_grad_fn(model_template, batched_params,
+    #                                     {}, coords_shared, targets_batched)
+    #         else:
+    #             grads = batched_grad_fn(model_template, batched_params,
+    #                                 {}, coords_shared, targets_batched)
+    #         with torch.no_grad():
+    #             batched_params, adam_state = self._adam_update_batched(
+    #                 batched_params, grads, adam_state, self.lr)
+
+    #         # 100 스텝마다 loss 프린트
+    #         if step % 100 == 0 or step == self.steps - 1:
+    #             with torch.no_grad():
+    #                 if self.amp and self.device == 'cuda':
+    #                     with torch.amp.autocast('cuda', dtype=torch.float16):
+    #                         losses = batched_loss_fn(model_template, batched_params,
+    #                                             {}, coords_shared, targets_batched)
+    #                 else:
+    #                     losses = batched_loss_fn(model_template, batched_params,
+    #                                         {}, coords_shared, targets_batched)
+    #                 mean_loss = losses.mean().item()
+    #                 max_loss = losses.max().item()
+    #                 print(f"    [fitting step {step}/{self.steps}] "
+    #                     f"loss: mean={mean_loss:.6f}, max={max_loss:.6f}")
+
+    #     wts_and_bs = self._batched_params_to_wts_and_bs(batched_params)
+    #     return wts_and_bs
+
+    def _load_params_only_fast(self, wsfeat):
+        """Load wsfeat into batched_params dict. No model_template creation."""
+        keys = list(dict(self._cached_model_template.named_parameters()).keys())
+        batched_params = {}
+        layer_idx = 0
+        for i in range(len(wsfeat.weights)):
+            batched_params[keys[layer_idx]] = (
+                wsfeat.weights[i].squeeze(1).to(self.device).clone().requires_grad_(True)
+            )
+            layer_idx += 1
+            batched_params[keys[layer_idx]] = (
+                wsfeat.biases[i].squeeze(1).to(self.device).clone().requires_grad_(True)
+            )
+            layer_idx += 1
+        return batched_params
+
+    def _load_wts_and_bs_fast(self, wsfeat):
+        """Load wsfeat directly into batched_params without per-sample loop."""
+        if self._cached_model_template is None:
+            self._cached_model_template = self._create_model_template()
+        model_template = self._cached_model_template
+        keys = list(dict(model_template.named_parameters()).keys())
+
+        batched_params = {}
+        layer_idx = 0
+        for i in range(len(wsfeat.weights)):
+            batched_params[keys[layer_idx]] = (
+                wsfeat.weights[i].squeeze(1).to(self.device).clone().requires_grad_(True)
+            )
+            layer_idx += 1
+            batched_params[keys[layer_idx]] = (
+                wsfeat.biases[i].squeeze(1).to(self.device).clone().requires_grad_(True)
+            )
+            layer_idx += 1
+
+        return model_template, batched_params, {}
 
 
-    def build_img_from_wts_and_bs(self, wts_and_bs, if_wsfeat: bool = False, requires_grad: bool = False):
-        """Build images from INR weights and biases.
+    @staticmethod
+    def _batched_params_to_wts_and_bs(batched_params):
+        """Convert batched_params dict directly to (weights, biases) tuples."""
+        weights = []
+        biases = []
+        keys = sorted(batched_params.keys())
+        for k in keys:
+            if k.endswith("weight"):
+                weights.append(batched_params[k].detach().unsqueeze(1))
+            elif k.endswith("bias"):
+                biases.append(batched_params[k].detach().unsqueeze(1))
+        return (tuple(weights), tuple(biases))
 
-        Args:
-            wts_and_bs: Weights and biases (tuple or WeightSpaceFeatures)
-            if_wsfeat: Whether wts_and_bs is already a WeightSpaceFeatures
-            requires_grad: Whether to preserve gradients
-
-        Returns:
-            Rendered images tensor (B, H, W, C) in [0, 1]
-        """
+    def build_img_from_wts_and_bs(self, wts_and_bs, if_wsfeat=False, requires_grad=False):
         if if_wsfeat:
             wsfeat = wts_and_bs
         else:
             wsfeat = WeightSpaceFeatures(*wts_and_bs).to(self.device)
         coords_shared = get_mgrid(self.sidelen, 2).to(self.device)
-
-        # Create a single template model for functional_call
         model_template = self._create_model_template()
-
         keys = list(dict(model_template.named_parameters()).keys())
+        
         state_dicts = params_to_state_dicts(keys, wsfeat)
+        stacked = {}
+        for key in keys:
+            stacked[key] = torch.stack([sd[key] for sd in state_dicts])
 
-        imgs = []
-        for sd in state_dicts:
-            if requires_grad:
-                # Use functional_call to preserve gradient flow
-                img = functional_call(model_template, sd, (coords_shared,))[0]
-                imgs.append(img)
-            else:
-                with torch.no_grad():
-                    img = functional_call(model_template, sd, (coords_shared,))[0]
-                    imgs.append(img.detach().clone())
+        def single_call(params):
+            out, _ = functional_call(model_template, params, (coords_shared,))
+            return out
 
-        imgs = torch.cat(imgs, dim=0)
+        imgs = vmap(single_call)(stacked)
         imgs = imgs.view(-1, self.sidelen, self.sidelen, self.c_out)
         imgs = (imgs + 1) / 2
-        # imgs = torch.permute(imgs, (0, 3, 1, 2))  # CWH
-
+        
+        if not requires_grad:
+            imgs = imgs.detach()
+        
         return imgs
+    
+    def build_wts_and_bs_from_pcd(self, pcds, init_params=None,
+                               num_queries_on_surface=10000,
+                               stds=[0.003, 0.01, 0.1],
+                               num_points_per_std=[5000, 4000, 500, 500],
+                               num_points_fitting=10000):
+        from basemodels.inr2vec.pcd_retrieval_and_classification.pcd import compute_udf_from_pcd
+        """
+        pcds: [B, N, 3] point clouds in [-1, 1]
+        Returns batched wts_and_bs (same format as build_wts_and_bs_from_img)
+        """
+        device = self.device
+        batch_size = pcds.shape[0]
+        pcds = pcds.to(device)
 
+        # Generate UDF query points for each PCD
+        coords_list, labels_list = [], []
+        for j in range(batch_size):
+            c, l = compute_udf_from_pcd(
+                pcds[j], num_queries_on_surface, stds, num_points_per_std,
+                coords_range=(-1, 1), convert_to_bce_labels=True,
+            )
+            coords_list.append(c)
+            labels_list.append(l)
+        
+        all_coords = torch.stack(coords_list, dim=0).to(device)    # (B, M, 3)
+        all_labels = torch.stack(labels_list, dim=0).to(device)     # (B, M)
+
+        # Build model template (3D SIREN)
+        model_template = Siren(
+            in_features=3, out_features=1,
+            hidden_features=self.hidden_features,
+            hidden_layers=self.hidden_layers,
+            outermost_linear=True,
+            first_omega_0=self.first_omega_0,
+            hidden_omega_0=self.hidden_omega_0,
+        ).to(device)
+
+        keys = list(dict(model_template.named_parameters()).keys())
+
+        if init_params is not None:
+            base_params, buffers = params_to_state_dicts(keys, init_params), {}
+            param_dicts = [{k: v.to(device).clone().requires_grad_(True) for k, v in p.items()} for p in base_params]
+            batched_params = self._stack_param_dicts(param_dicts)
+        else:
+            single_params, buffers = self._extract_params_buffers(model_template)
+            batched_params = {k: v.unsqueeze(0).expand(batch_size, *v.shape).clone().requires_grad_(True)
+                            for k, v in single_params.items()}
+
+        # BCE loss for UDF
+        def single_bce_loss(model, params, buffers, coords, labels):
+            pred = functional_call(model, (params, buffers), (coords,))[0].squeeze(-1)  # (M,)
+            return F.binary_cross_entropy_with_logits(pred, labels)
+
+        batched_grad_fn = vmap(grad(single_bce_loss, argnums=1), in_dims=(None, 0, None, 0, 0))
+        adam_state = self._adam_init_state(batched_params)
+
+        for step in range(self.steps):
+            # Random subsample query points per step
+            if num_points_fitting < all_coords.shape[1]:
+                idx = torch.randint(0, all_coords.shape[1], (num_points_fitting,), device=device)
+                coords_batch = all_coords[:, idx]
+                labels_batch = all_labels[:, idx]
+            else:
+                coords_batch = all_coords
+                labels_batch = all_labels
+
+            grads = batched_grad_fn(model_template, batched_params, buffers, coords_batch, labels_batch)
+            with torch.no_grad():
+                batched_params, adam_state = self._adam_update_batched(batched_params, grads, adam_state, self.lr)
+
+        # Convert to wts_and_bs format
+        state_dicts = [{k: v[i].detach().clone() for k, v in batched_params.items()} for i in range(batch_size)]
+        wts_and_bs = []
+        for sd in state_dicts:
+            weights, biases = state_dict_to_tensors(sd)
+            wts_and_bs.append((weights, biases))
+        wts_and_bs = torch.utils.data.default_collate(wts_and_bs)
+        return wts_and_bs, state_dicts
 
     @torch.no_grad()
-    def visualize_reconstruction(self, wts_and_bs, wts_and_bs_adv, x, x_adv=None, eps=None, steps=None, norm=None, plot_dir=".", object="Perturbed", title="Reconstruction"):
-        x = torch.permute(x, (0, 2, 3, 1)).to(self.device, non_blocking=True)  # (B,N,3)
-        if x_adv is not None:
-            x_adv = torch.permute(x_adv, (0, 2, 3, 1)).to(self.device, non_blocking=True)  # (B,N,3)
-
+    def visualize_reconstruction(self, wts_and_bs, x, wts_and_bs_adv=None, x_adv=None, eps=None, steps=None, norm=None, plot_dir=".", object="Perturbed", title="Reconstruction"):
+        x = torch.permute(x, (0, 2, 3, 1)).to(self.device, non_blocking=True)
         coords_shared = get_mgrid(self.sidelen, 2).to(self.device)
-        model_template, batched_params, _ = self._load_wts_and_bs(wts_and_bs)
-        _, batched_params_adv, _ = self._load_wts_and_bs(wts_and_bs_adv)
 
-        recon = vmap(self._single_forward, in_dims=(None, 0, None, None))(model_template, batched_params, {}, coords_shared)
-        recon = torch.permute(recon.view(-1, self.c_out, self.sidelen, self.sidelen), (0, 2, 3, 1)).to(self.device, non_blocking=True)  # (B,N,3)
-        recon_adv = vmap(self._single_forward, in_dims=(None, 0, None, None))(model_template, batched_params_adv, {}, coords_shared)
-        recon_adv = torch.permute(recon_adv.view(-1, self.c_out, self.sidelen, self.sidelen), (0, 2, 3, 1)).to(self.device, non_blocking=True)  # (B,N,3)
-        num_show = min(4, recon.shape[0])
+        def recon(wts):
+            mt, bp, _ = self._load_wts_and_bs(wts)
+            out = vmap(self._single_forward, in_dims=(None, 0, None, None))(mt, bp, {}, coords_shared)
+            return out.view(-1, self.sidelen, self.sidelen, self.c_out)
 
-        # plot 4 columns - orig img, reconstruction from orig, perturbed img, reconstruction from perturbed
-        num_cols = 4 if x_adv is not None else 3
-        fig, axes = plt.subplots(num_show, num_cols, figsize=(2 * num_cols, 2 * num_show))
+        def to_img(t):
+            return ((t.detach().cpu() + 1.0) / 2.0).clamp(0, 1).numpy()
+
+        recon_clean = recon(wts_and_bs)
+        ref = x  # MSE reference
+
+        panels = [(x, "Original", None), (recon_clean, "Recon", x)]
+        if x_adv is not None:
+            x_adv = torch.permute(x_adv, (0, 2, 3, 1)).to(self.device, non_blocking=True)
+            panels.append((x_adv, object, None))
+            ref = x_adv
+        if wts_and_bs_adv is not None:
+            panels.append((recon(wts_and_bs_adv), f"{object} Recon", ref))
+
+        num_show = min(4, x.shape[0])
+        fig, axes = plt.subplots(num_show, len(panels), figsize=(2 * len(panels), 2 * num_show))
         if eps:
             fig.suptitle(f"eps={eps}, steps={steps}, norm={norm}", y=0.98)
         if num_show == 1:
             axes = np.array([axes])
         for i in range(num_show):
-            col_idx = 0
-            mse = torch.mean((x[i] - recon[i]) ** 2).item()
+            for j, (data, label, mse_ref) in enumerate(panels):
+                axes[i, j].imshow(to_img(data[i]))
+                if mse_ref is not None:
+                    mse = torch.mean((mse_ref[i] - data[i]) ** 2).item()
+                    axes[i, j].set_title(f"{label}\n(MSE={mse:.4f})")
+                else:
+                    axes[i, j].set_title(label)
+                axes[i, j].axis("off")
 
-            x_img = x[i].detach().cpu()
-            pred_img = recon[i].detach().cpu()
-            pred_adv_img = recon_adv[i].detach().cpu()
-
-            x_img = (x_img + 1.0) / 2.0
-            pred_img = (pred_img + 1.0) / 2.0
-            pred_adv_img = (pred_adv_img + 1.0) / 2.0
-
-            x_img = x_img.clamp(0, 1).numpy()
-            pred_img = pred_img.clamp(0, 1).numpy()
-            pred_adv_img = pred_adv_img.clamp(0, 1).numpy()
-
-            
-            axes[i, col_idx].imshow(x_img)
-            axes[i, col_idx].set_title("Original")
-            axes[i, col_idx].axis("off")
-            col_idx += 1
-
-            axes[i, col_idx].imshow(pred_img)
-            axes[i, col_idx].set_title(f"Original Recon\n(MSE={mse:.4f})")
-            axes[i, col_idx].axis("off")
-            col_idx += 1
-
-            if x_adv is not None:
-                mse_adv = torch.mean((x_adv[i] - recon_adv[i]) ** 2).item()
-                x_adv_img = x_adv[i].detach().cpu()
-                x_adv_img = (x_adv_img + 1.0) / 2.0
-                x_adv_img = x_adv_img.clamp(0, 1).numpy()
-                axes[i, col_idx].imshow(x_adv_img)
-                axes[i, col_idx].set_title(object)
-                axes[i, col_idx].axis("off")
-                col_idx += 1
-                
-            axes[i, col_idx].imshow(pred_adv_img)
-            axes[i, col_idx].set_title(f"{object} Recon" + (f"\n(MSE={mse_adv:.4f})" if x_adv is not None else ""))
-            axes[i, col_idx].axis("off")
-
-            plt.subplots_adjust(hspace=0.1) # 행 간격을 0.1로 타이트하게 조정
         plt.tight_layout()
         os.makedirs(plot_dir, exist_ok=True)
         plt.savefig(f"{plot_dir}/{title}.png")
@@ -451,10 +673,10 @@ def compute_perturbation_stats(x_nat, x_adv):
 
     # return raw arrays too (cpu numpy) for hist/plots if needed
     arrays = {
-        'linf': linf.cpu().numpy(),
-        'l2': l2.cpu().numpy(),
-        'l1': l1.cpu().numpy(),
-        'delta': delta.cpu().numpy(),
+        'linf': linf,
+        'l2': l2,
+        'l1': l1,
+        'delta': delta,
     }
 
     return stats, arrays
@@ -510,8 +732,6 @@ def assert_within_eps(x_nat, x_adv, eps, norm='linf', tol=1e-6, raise_err=False)
     return report, stats, arrays
 
 
-
-
 DATA_MAP = {
     "cifar": torchvision.datasets.CIFAR10,
     "fashion": torchvision.datasets.FashionMNIST,
@@ -527,116 +747,3 @@ def load_data(dname, data_path=None):
     trainloader = torch.utils.data.DataLoader(trainset, batch_size=128, shuffle=True, num_workers=2)
     testloader = torch.utils.data.DataLoader(testset, batch_size=512, shuffle=False, num_workers=2)
     return trainloader, testloader
-
-
-def get_mean_and_std(dataset):
-    '''Compute the mean and std value of dataset.'''
-    dataloader = torch.utils.data.DataLoader(dataset, batch_size=1, shuffle=True, num_workers=2)
-    mean = torch.zeros(3)
-    std = torch.zeros(3)
-    print('==> Computing mean and std..')
-    for inputs, targets in dataloader:
-        for i in range(3):
-            mean[i] += inputs[:,i,:,:].mean()
-            std[i] += inputs[:,i,:,:].std()
-    mean.div_(len(dataset))
-    std.div_(len(dataset))
-    return mean, std
-
-def init_params(net):
-    '''Init layer parameters.'''
-    for m in net.modules():
-        if isinstance(m, nn.Conv2d):
-            init.kaiming_normal(m.weight, mode='fan_out')
-            if m.bias:
-                init.constant(m.bias, 0)
-        elif isinstance(m, nn.BatchNorm2d):
-            init.constant(m.weight, 1)
-            init.constant(m.bias, 0)
-        elif isinstance(m, nn.Linear):
-            init.normal(m.weight, std=1e-3)
-            if m.bias:
-                init.constant(m.bias, 0)
-
-
-# _, term_width = os.popen('stty size', 'r').read().split()
-# term_width = int(term_width)
-
-TOTAL_BAR_LENGTH = 65.
-last_time = time.time()
-begin_time = last_time
-
-def progress_bar(current, total, msg=None):
-    global last_time, begin_time
-    if current == 0:
-        begin_time = time.time()  # Reset for new bar.
-
-    cur_len = int(TOTAL_BAR_LENGTH*current/total)
-    rest_len = int(TOTAL_BAR_LENGTH - cur_len) - 1
-
-    sys.stdout.write(' [')
-    for i in range(cur_len):
-        sys.stdout.write('=')
-    sys.stdout.write('>')
-    for i in range(rest_len):
-        sys.stdout.write('.')
-    sys.stdout.write(']')
-
-    cur_time = time.time()
-    step_time = cur_time - last_time
-    last_time = cur_time
-    tot_time = cur_time - begin_time
-
-    L = []
-    L.append('  Step: %s' % format_time(step_time))
-    L.append(' | Tot: %s' % format_time(tot_time))
-    if msg:
-        L.append(' | ' + msg)
-
-    msg = ''.join(L)
-    sys.stdout.write(msg)
-    for i in range(term_width-int(TOTAL_BAR_LENGTH)-len(msg)-3):
-        sys.stdout.write(' ')
-
-    # Go back to the center of the bar.
-    for i in range(term_width-int(TOTAL_BAR_LENGTH/2)+2):
-        sys.stdout.write('\b')
-    sys.stdout.write(' %d/%d ' % (current+1, total))
-
-    if current < total-1:
-        sys.stdout.write('\r')
-    else:
-        sys.stdout.write('\n')
-    sys.stdout.flush()
-
-def format_time(seconds):
-    days = int(seconds / 3600/24)
-    seconds = seconds - days*3600*24
-    hours = int(seconds / 3600)
-    seconds = seconds - hours*3600
-    minutes = int(seconds / 60)
-    seconds = seconds - minutes*60
-    secondsf = int(seconds)
-    seconds = seconds - secondsf
-    millis = int(seconds*1000)
-
-    f = ''
-    i = 1
-    if days > 0:
-        f += str(days) + 'D'
-        i += 1
-    if hours > 0 and i <= 2:
-        f += str(hours) + 'h'
-        i += 1
-    if minutes > 0 and i <= 2:
-        f += str(minutes) + 'm'
-        i += 1
-    if secondsf > 0 and i <= 2:
-        f += str(secondsf) + 's'
-        i += 1
-    if millis > 0 and i <= 2:
-        f += str(millis) + 'ms'
-        i += 1
-    if f == '':
-        f = '0ms'
-    return f

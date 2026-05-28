@@ -30,13 +30,13 @@ inr_ablations:
       - depth: 1
         width: 16
         scale: 30
-        augment_count: 1
+        extra_aug: False
         training_steps: 5000
 
       - depth: 1
         width: 64
         scale: 30
-        augment_count: 1
+        extra_aug: False
         training_steps: 5000
 
   # 2.1.2: Depth ablation (hidden_layers)
@@ -45,13 +45,13 @@ inr_ablations:
       # - depth: 0
       #   width: 32
       #   scale: 30
-      #   augment_count: 1
+      #   extra_aug: False
       #   training_steps: 5000
 
       - depth: 3
         width: 32
         scale: 30
-        augment_count: 1
+        extra_aug: False
         training_steps: 5000
 
   # 2.1.3: Frequency scaling ablation (first_omega_0)
@@ -60,13 +60,13 @@ inr_ablations:
       - depth: 1
         width: 32
         scale: 10
-        augment_count: 1
+        extra_aug: False
         training_steps: 5000
 
       - depth: 1
         width: 32
         scale: 60
-        augment_count: 1
+        extra_aug: False
         training_steps: 5000
 
 attacks:

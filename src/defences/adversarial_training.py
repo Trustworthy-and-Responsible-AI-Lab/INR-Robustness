@@ -1,255 +1,202 @@
-"""
-Adversarial Training Defenses for INR-based Classifiers
-
-This module implements adversarial training defenses:
-1. EmbeddingSpaceAT: Adversarial training in embedding space (NFT, INR2Vec)
-2. INRSpaceAT: Adversarial training in INR/weight space with ICOP projection
-
-References:
-- Madry et al., "Towards Deep Learning Models Resistant to Adversarial Attacks" (2018)
-"""
-
+import os
+import sys
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from typing import Optional, Tuple, Callable, Union
-from dataclasses import dataclass
-from attacks.torchattacks.attacks.pgd import PGD
-from attacks.torchattacks.attacks.pgdwsfeat import PGDWSFeat
-from attacks.torchattacks.attacks.pgdembedding import PGDEmbedding, compute_embedding_stats
+from typing import Dict, Any
+from torch.optim import AdamW, Adam
+from torch.utils.data import DataLoader
+
 from attacks.utils import DEFAULT_EPS, DEFAULT_EPS_STD
+from attacks.utils import SPLIT_POINTS
+from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset
+from basemodels.utils.nfn.siren_utils import get_batch_inr
+from basemodels.utils.nfn.nfn.common import WeightSpaceFeatures
+from basemodels.model_loading import load_victim_model
+from defences.AT_framework import ATConfig, AdversarialTraining
 
+def adversarial_training(
+    dataset_name: str,
+    device: torch.device,
+    victim_model: str = "nft",
+    at_type: str = "inr_at",
+    params: Dict[str, Any] = None,
+    **kwargs
+) -> Dict[str, str]:
+    
+    
+    # Extract config
+    inr_config = kwargs['inr_config']
+    path_config = kwargs['path_config']
+    wandb_manager = kwargs['wandb_manager']
+    siren_path = kwargs.get('siren_path', inr_config.get_inr_path(base_path=path_config.base_path, dataset=dataset_name))
 
-@dataclass
-class ATConfig:
-    """Configuration for adversarial training."""
-    eps: float = 0.1           # Perturbation bound
-    steps: int = 10            # PGD steps
-    alpha: float = 0.01        # Step size (default: 2*eps/steps if None)
-    lambda_adv: float = 0.5    # Weight for adversarial loss
-    random_start: bool = True  # Random initialization within eps ball
+    # Setup directories
+    defense_dir = path_config.get_basemodel_dir(model=victim_model, dataset=dataset_name, inr_config=inr_config, at_type=at_type)
+    if victim_model in ["nft", "inr2vec"]:
+        defense_dir = os.path.join(defense_dir, "classifier")  # Save classifier checkpoint for encoder-based models
+    os.makedirs(defense_dir, exist_ok=True)
 
+    train_dataset = get_SirenAdnOriginalDataset(
+        siren_path=siren_path,
+        siren_prefix=inr_config.prefix,
+        data_path=path_config.data_path,
+        split="train",
+        split_points=SPLIT_POINTS[dataset_name],
+    )
 
+    val_dataset = get_SirenAdnOriginalDataset(
+        siren_path=siren_path,
+        siren_prefix=inr_config.prefix,
+        data_path=path_config.data_path,
+        split="val",
+        split_points=SPLIT_POINTS[dataset_name],
+    )
+    batch_size = params.get('batch_size', 64)
+    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=4)
+    val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=4)
 
-class EmbeddingSpaceAT(nn.Module):
-    """
-    Embedding-space Adversarial Training for models with encoder+classifier architecture.
+    # AT Config
+    at_config = ATConfig(
+        eps=params.get('eps', DEFAULT_EPS[dataset_name] if at_type == "inr_at" else DEFAULT_EPS_STD[dataset_name]),
+        eps_img=params.get('eps_img', DEFAULT_EPS[dataset_name]),
+        steps=params.get('steps', 20),
+        alpha=params.get('alpha', None),
+        lambda_adv=params.get('lambda_adv', 0.5),
+        random_start=params.get('random_start', True),
+    )
 
-    Trains the classifier to be robust against perturbations in the
-    embedding space. Supports NFT and INR2Vec models.
-    """
+    if at_config.alpha is None:
+        at_config.alpha = 2 * at_config.eps / at_config.steps
 
-    def __init__(
-        self,
-        victim_wrapper: nn.Module,
-        config: Optional[ATConfig] = None,
-    ):
-        """
-        Args:
-            encoder: Encoder that produces embeddings from inputs
-            classifier: Classifier head (classifies embeddings)
-            config: Adversarial training configuration
-        """
-        super().__init__()
-        self.victim_wrapper = victim_wrapper
-        self.classifier = victim_wrapper.clf
-        self.config = config or ATConfig()
-
-        # Create PGD attack for embedding space
-        self.pgd = PGDEmbedding(
-            model=self.classifier,
-            eps_std=self.config.eps,
-            alpha_std=self.config.alpha,
-            steps=self.config.steps,
-        )
-
-    def forward(self, inputs, labels: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Forward pass computing both clean and adversarial predictions.
-
-        Args:
-            inputs: Input to the encoder (WeightSpaceFeatures for NFT, matrix format for INR2Vec)
-            labels: True labels
-
-        Returns:
-            (clean_logits, adv_logits)
-        """
-        # Get clean embeddings
-        with torch.no_grad():
-            clean_emb = self.victim_wrapper.encode(inputs)
-
-        # Ensure embeddings require grad for PGD
-        clean_emb_for_attack = clean_emb.detach().clone()
-
-        # Generate adversarial embeddings
-        adv_emb = self.pgd(clean_emb_for_attack, labels)
-
-        # Forward pass for clean
-        clean_logits = self.classifier(clean_emb)
-
-        # Forward pass for adversarial
-        adv_logits = self.classifier(adv_emb)
-
-        return clean_logits, adv_logits
-
-    def train_step(
-        self,
-        inputs,
-        labels: torch.Tensor,
-        optimizer: torch.optim.Optimizer,
-    ) -> dict:
-        """
-        Single adversarial training step.
-
-        Args:
-            inputs: Input to the encoder
-            labels: True labels
-            optimizer: Optimizer for model parameters
-
-        Returns:
-            Dictionary with loss values and metrics
-        """
-        optimizer.zero_grad()
-
-        clean_logits, adv_logits = self.forward(inputs, labels)
-
-        # Compute losses
-        clean_loss = F.cross_entropy(clean_logits, labels)
-        adv_loss = F.cross_entropy(adv_logits, labels)
-
-        # Combined loss
-        lambda_adv = self.config.lambda_adv
-        total_loss = (1 - lambda_adv) * clean_loss + lambda_adv * adv_loss
-
-        # Backward and optimize
-        total_loss.backward()
-        optimizer.step()
-
-        # Compute accuracies
-        with torch.no_grad():
-            clean_acc = (clean_logits.argmax(1) == labels).float().mean().item()
-            adv_acc = (adv_logits.argmax(1) == labels).float().mean().item()
-
-        return {
-            'total_loss': total_loss.item(),
-            'clean_loss': clean_loss.item(),
-            'adv_loss': adv_loss.item(),
-            'clean_acc': clean_acc,
-            'adv_acc': adv_acc,
-        }
+    encoder_based = victim_model.split("_")[0] in ["nft", "inr2vec"]
+    print(f"Adversarial Training Type: {at_type}, Encoder-based: {encoder_based}")
+    victim_wrapped = load_victim_model(
+                                    dataset_name=dataset_name,
+                                    device=device, 
+                                    victim_model=victim_model,
+                                    load_state=encoder_based, 
+                                    load_state_only_encoder=encoder_based,
+                                    return_wrapped=True,
+                                    **kwargs)
+    
+    batched_renderer = get_batch_inr(dataset_name)[0] if at_type == "inr_at" else None
+    at_trainer = AdversarialTraining(victim_wrapped, at_config, mode=at_type, renderer=batched_renderer)
     
 
-class INRSpaceAT(nn.Module):
-    """
-    INR/Weight-space Adversarial Training with ICOP.
+    OPTIM_MAP = {
+        "adam": Adam,
+        "adamw": AdamW
+    }
+    if encoder_based:
+        # encoder freeze
+        for p in victim_wrapped.model.parameters():
+            p.requires_grad_(False)
 
-    Trains the classifier to be robust against perturbations in weight space
-    while respecting image-space perturbation bounds.
-    """
-
-    def __init__(
-        self,
-        model: nn.Module,
-        config: Optional[ATConfig] = None,
-        renderer: Callable = None,
-        eps_img: float = None,
-    ):
-        """
-        Args:
-            model: Classifier model (wsfeat -> logits)
-            config: Adversarial training configuration
-            renderer: Function that renders INR weights to images
-            eps_img: Image-space L-inf perturbation bound for ICOP
-        """
-        super().__init__()
-        self.model = model
-        self.config = config or ATConfig()
-        self.renderer = renderer
-        self.eps_img = eps_img
-
-        if renderer is None:
-            raise ValueError(
-                "INRSpaceAT requires a renderer function for ICOP projection."
-            )
-
-        # Create INR-space PGD attack with ICOP
-        self.pgd = PGDWSFeat(
-            model=self.model,
-            eps=self.config.eps * 2, 
-            steps=self.config.steps,
-            proj_mode="icop",
-            renderer=renderer,
-            # eps_img=self.config.eps if eps_img is None else eps_img,
+        # classifier만 optimize
+        optimizer = OPTIM_MAP[params['optim']](
+            victim_wrapped.clf.parameters(),
+            lr=params.get('lr', 1e-4),
+            weight_decay=params.get('wd', 0.0),
         )
+    else:
+        optimizer = OPTIM_MAP[params['optim']](victim_wrapped.parameters(), lr=params.get('lr', 1e-4), weight_decay=params.get('wd', 0.0))
+    model_to_save = {'victim_wrapped': victim_wrapped}
 
-    def forward(
-        self,
-        wsfeat,
-        labels: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Forward pass with clean and adversarial predictions.
+    # Training loop
+    patience = 10 
+    num_epochs = params.get('epochs', 100)
+    best_val_adv_acc = 0.0
+    total_batches = len(train_loader)
+    epochs_without_improvement = 0
+    print(f"Starting adversarial training: {at_type} on {victim_model}")
+    print(f"AT Config: eps={at_config.eps}, steps={at_config.steps}, lambda_adv={at_config.lambda_adv}")
+    print(f"Training for {num_epochs} epochs, {total_batches} batches per epoch")
+    print(f"Defense checkpoint will be saved to: {defense_dir}")
+    sys.stdout.flush()
 
-        Args:
-            wsfeat: WeightSpaceFeatures input
-            labels: True labels
+    for epoch in range(num_epochs):
+        at_trainer.train()
+        if encoder_based:
+            victim_wrapped.model.eval()
 
-        Returns:
-            (clean_logits, adv_logits)
-        """
-        # Clean forward
-        clean_logits = self.model(wsfeat)
+        epoch_metrics = {'total_loss': 0, 'clean_loss': 0, 'adv_loss': 0, 'clean_acc': 0, 'adv_acc': 0}
+        num_batches = 0
 
-        # Generate adversarial wsfeat using ICOP
-        adv_wsfeat = self.pgd(wsfeat, labels)
+        print(f"\n[Epoch {epoch+1}/{num_epochs}]")
+        sys.stdout.flush()
 
-        # Adversarial forward
-        adv_logits = self.model(adv_wsfeat)
+        for batch_idx, batch in enumerate(train_loader):
+            # params, img, encoder_B, label = batch
+            params, init_params, img, label = batch
+            wsfeat = WeightSpaceFeatures(*params).to(device)
+            img = img.to(device)
+            label = label.to(device)
 
-        return clean_logits, adv_logits
+            # Both EmbeddingSpaceAT and INRSpaceAT use wsfeat-only train_step
+            metrics = at_trainer.train_step(wsfeat, label, optimizer)
 
-    def train_step(
-        self,
-        wsfeat,
-        labels: torch.Tensor,
-        optimizer: torch.optim.Optimizer,
-    ) -> dict:
-        """
-        Single adversarial training step.
+            for k, v in metrics.items():
+                epoch_metrics[k] += v
+            num_batches += 1
 
-        Args:
-            wsfeat: WeightSpaceFeatures input
-            labels: True labels
-            optimizer: Optimizer
+            # Log every 10 batches
+            if (batch_idx + 1) % 10 == 0 or batch_idx == 0:
+                avg_loss = epoch_metrics['total_loss'] / num_batches
+                avg_clean_acc = epoch_metrics['clean_acc'] / num_batches
+                avg_adv_acc = epoch_metrics['adv_acc'] / num_batches
+                print(f"  Batch {batch_idx+1}/{total_batches} - Loss: {avg_loss:.4f}, Clean: {avg_clean_acc:.4f}, Adv: {avg_adv_acc:.4f}")
+                sys.stdout.flush()
 
-        Returns:
-            Dictionary with loss values and metrics
-        """
-        optimizer.zero_grad()
+        for k in epoch_metrics:
+            epoch_metrics[k] /= num_batches
+        
+        val_metrics = at_trainer.validation(val_loader)
+        sys.stdout.flush()
+        epoch_metrics = epoch_metrics | val_metrics
+        # Average metrics
 
-        clean_logits, adv_logits = self.forward(wsfeat, labels)
+        if wandb_manager is not None:
+            wandb_manager.log({f"at/{k}": v for k, v in epoch_metrics.items()})
+        print(f"Epoch {epoch+1}/{num_epochs} Summary - Loss: {epoch_metrics['total_loss']:.4f}, "
+            f"Clean Acc: {epoch_metrics['clean_acc']:.4f}, Adv Acc: {epoch_metrics['adv_acc']:.4f}"
+            f"Val Loss: {val_metrics['val_loss']:.4f}, Val Clean: {val_metrics['val_clean_acc']:.4f}, Val Adv: {val_metrics['val_adv_acc']:.4f}")
+        sys.stdout.flush()
 
-        # Compute losses
-        clean_loss = F.cross_entropy(clean_logits, labels)
-        adv_loss = F.cross_entropy(adv_logits, labels)
+        # Save best model
+        if epoch_metrics['val_adv_acc'] > best_val_adv_acc:
+            epochs_without_improvement = 0
+            best_val_adv_acc = epoch_metrics['val_adv_acc']
+            save_dict = {
+                'at_config': at_config,
+                'epoch': epoch,
+                'adv_acc': best_val_adv_acc,
+                'at_type': at_type,
+                'victim_model': victim_model,
+            }
+            for name, model in model_to_save.items():
+                save_dict['basemodel'] = model.model.state_dict()
+                if encoder_based:
+                    save_dict['classifier'] = model.clf.state_dict()
+            torch.save(save_dict, os.path.join(defense_dir, "best.pt"))
+        else:
+            epochs_without_improvement += 1
+            print(f"  -> No improvement for {epochs_without_improvement}/{patience} epochs")
 
-        # Combined loss
-        lambda_adv = self.config.lambda_adv
-        total_loss = (1 - lambda_adv) * clean_loss + lambda_adv * adv_loss
+        if epochs_without_improvement >= patience:
+            print(f"Early stopping at epoch {epoch+1}")
+            break
 
-        # Backward and optimize
-        total_loss.backward()
-        optimizer.step()
+    # Save final model
+    save_dict = {
+        'at_config': at_config,
+        'epoch': num_epochs - 1,
+        'at_type': at_type,
+        'victim_model': victim_model,
+    }
+    for name, model in model_to_save.items():
+        save_dict['basemodel'] = model.model.state_dict()
+        if encoder_based:
+            save_dict['classifier'] = model.clf.state_dict()
+    torch.save(save_dict, os.path.join(defense_dir, "last.pt"))
 
-        # Compute accuracies
-        with torch.no_grad():
-            clean_acc = (clean_logits.argmax(1) == labels).float().mean().item()
-            adv_acc = (adv_logits.argmax(1) == labels).float().mean().item()
-
-        return {
-            'total_loss': total_loss.item(),
-            'clean_loss': clean_loss.item(),
-            'adv_loss': adv_loss.item(),
-            'clean_acc': clean_acc,
-            'adv_acc': adv_acc,
-        }
+    print(f"Adversarial training completed. Best val adv acc: {best_val_adv_acc:.4f}")
+    return os.path.join(defense_dir, "best.pt")

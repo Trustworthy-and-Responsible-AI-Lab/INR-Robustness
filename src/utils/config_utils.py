@@ -29,6 +29,13 @@ class DictConfig:
         object.__setattr__(self, '_data', {})
         for key, value in data.items():
             self[key] = value
+    def __getstate__(self):
+        return self._data
+
+    def __setstate__(self, state):
+        object.__setattr__(self, '_data', {})
+        for key, value in state.items():
+            self[key] = value
 
     def _parse_value(self, value: Any) -> Any:
         """딕셔너리나 리스트 내부의 값을 재귀적으로 파싱하여 DictConfig로 변환합니다."""

@@ -28,7 +28,7 @@ def main(
      ):
      exp_ckpt_path = kwargs.get('exp_ckpt_path', None)
      data_path = kwargs['path_config'].data_path
-     coord_dataset = GeneralImages(split='train', dataname=dataset_name, data_path=data_path, downsampled=True)
+     coord_dataset = GeneralImages(split='train', dataname=dataset_name, data_path=data_path, )
      # generalization_dataset = ImageGeneralizationWrapper(coord_dataset,
      #                                                        train_sparsity_range=train_sparsity_range,
      #                                                        generalization_mode=gmode)
@@ -49,25 +49,25 @@ def main(
           state_dict = torch.load(os.path.join(exp_ckpt_path, "final.pth"), weights_only=False)
           model.load_state_dict(state_dict)
           print(f"Loaded model from {os.path.join(exp_ckpt_path, 'final.pth')}")
-          model.eval()
-          return model
+          
      else:
           print(f"No model found at {os.path.join(exp_ckpt_path, 'final.pth')}, thus training from scratch")
-          
-     loss_fn = partial(image_hypernetwork_loss, None, kwargs['kl_weight'], kwargs['fw_weight'])
-     summary_fn = partial(write_image_summary_small, image_resolution, None)
+               
+          loss_fn = partial(image_hypernetwork_loss, None, kwargs['kl_weight'], kwargs['fw_weight'], kwargs['cls_weight'], kwargs['victim_wrapped'])
 
-     model = train(model=model, 
-                    train_dataloader=dataloader, 
-                    epochs=kwargs['epochs'], 
-                    lr=kwargs['lr'],
-                    steps_til_summary=kwargs.get('steps_til_summary', 1000), 
-                    epochs_til_checkpoint=kwargs.get('epochs_til_ckpt', 10),
-                    model_dir=exp_ckpt_path, 
-                    loss_fn=loss_fn, 
-                    summary_fn=summary_fn, 
-                    clip_grad=True)
-     
+          model = train(model=model, 
+                         train_dataloader=dataloader, 
+                         epochs=kwargs['epochs'], 
+                         lr=kwargs['lr'],
+                         steps_til_summary=kwargs.get('steps_til_summary', 1000), 
+                         epochs_til_checkpoint=kwargs.get('epochs_til_ckpt', 10),
+                         checkpoints_dir=exp_ckpt_path, 
+                         loss_fn=loss_fn, 
+                         wandb_manager=wandb_manager, 
+                         builder=kwargs['builder'],
+                         clip_grad=True,
+                         exp_plot_dir=kwargs.get('exp_plot_path', None),)
+     model.eval()
      model = SurrogateClassifier(model, kwargs['victim_wrapped']).to(device)
 
      return model

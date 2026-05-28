@@ -10,6 +10,9 @@ from torch import nn
 from torch.utils import data
 from datetime import datetime
 from typing import Optional
+from torch.utils.data import DataLoader, ConcatDataset
+
+
 
 from basemodels.utils.nfn.train_utils import get_linear_warmup_with_cos_decay
 from utils.wandb_manager import WandbManager
@@ -67,17 +70,34 @@ def load_data(embedding_path):
 
 def make_embeddings(inr2array_cfg):
 
-    if not os.path.exists(os.path.join(inr2array_cfg['inr2array_model_dir'], "embeddings.pt")):
+    if not os.path.exists(os.path.join(inr2array_cfg['embedding_dir'], "embeddings.pt")):
         from basemodels.utils.nfn.nfn.common import network_spec_from_wsfeat, WeightSpaceFeatures
-        from basemodels.utils.nfn.data_utils import SirenAndOriginalDataset
+        from basemodels.utils.nfn.data_utils import get_SirenAdnOriginalDataset
         from basemodels.inr2array import AutoEncoder, PerceiverPooling
-        from torch.utils.data import DataLoader
         from functools import partial
 
         # load data
         print('\n\n\n', inr2array_cfg['dset']['siren_path'], inr2array_cfg['dset']['data_path'])
-        dset = SirenAndOriginalDataset(inr2array_cfg['dset']['siren_path'], inr2array_cfg['dset']['siren_prefix'], inr2array_cfg['dset']['data_path'])
+        traindset = get_SirenAdnOriginalDataset(**inr2array_cfg['dset'], split='train')
+        valdset = get_SirenAdnOriginalDataset(**inr2array_cfg['dset'], split='val')
+        testdset = get_SirenAdnOriginalDataset(**inr2array_cfg['dset'], split='test')
+
+        extra_aug = inr2array_cfg.get('extra_aug', True)
+        n_extra_aug = inr2array_cfg.get('n_extra_aug', 10)
+        aug_dsets = []
+        if extra_aug:
+            for i in range(1, n_extra_aug):
+                aug_dsets.append(get_SirenAdnOriginalDataset(
+                    siren_path=inr2array_cfg['dset']['siren_path'],
+                    siren_prefix=f"{inr2array_cfg['dset']['siren_prefix']}_{i}",
+                    data_path=inr2array_cfg['dset']['data_path'],
+                    split_points=inr2array_cfg['dset']['split_points'],
+                    split="train",
+                ))
+
+        dset = ConcatDataset([traindset] + aug_dsets + [valdset] + [testdset])
         loader = DataLoader(dset, batch_size=inr2array_cfg['bs'], shuffle=False, num_workers=8, drop_last=False)
+        print(f"Dataset sizes: total={len(dset)}, batch_size={inr2array_cfg['bs']}.")
 
         # load weight features
         spec = network_spec_from_wsfeat(WeightSpaceFeatures(*next(iter(loader))[0]).to("cpu"), set_all_dims=True)
@@ -98,7 +118,7 @@ def make_embeddings(inr2array_cfg):
         if model_cfg.get('spatial', False) and pool_cfg.get('reduce', False):
             pool_cfg['reduce'] = False
         pool_cls = partial(PerceiverPooling, **pool_cfg) if pool_cfg else None
-        nfnet = AutoEncoder(model_cfg, spec, dset_data_type=inr2array_cfg['dset']['data_type'], pool_cls=pool_cls).to("cuda")
+        nfnet = AutoEncoder(model_cfg, spec, dset_data_type=inr2array_cfg['dataset_name'], pool_cls=pool_cls).to("cuda")
         nfnet.load_state_dict(torch.load(os.path.join(inr2array_cfg['inr2array_model_dir'], "best.pt"), weights_only=False))
 
         nfnet.eval()
@@ -116,14 +136,23 @@ def make_embeddings(inr2array_cfg):
                 labels.append(label)
         embeddings = torch.cat(embeddings)
         labels = torch.cat(labels)
+
+        if inr2array_cfg['extra_aug']:
+            split_points = [inr2array_cfg['dset']['split_points'][0] * inr2array_cfg['n_extra_aug'], inr2array_cfg['dset']['split_points'][0]*inr2array_cfg['n_extra_aug'] + 5000]
+        else: 
+            if inr2array_cfg['dset']['split_points'] is None:
+                split_points = [len(traindset), len(traindset) + len(valdset)]
+            else:
+                split_points = inr2array_cfg['dset']['split_points']
+            
         torch.save({
             "embeddings": embeddings,
             "labels": labels,
-            "split_points": inr2array_cfg['dset']['split_points']
+            "split_points": split_points
         }, os.path.join(inr2array_cfg['embedding_dir'], "embeddings.pt"))
-        split_points = inr2array_cfg['dset']['split_points']
+
+        print(f"Split points: {split_points}")
         print("Embeddings saved to", os.path.join(inr2array_cfg['embedding_dir'], "embeddings.pt"))
-        
     else:
         print("Embeddings already exists, not doing anything.")
         out_data = torch.load(os.path.join(inr2array_cfg['embedding_dir'], "embeddings.pt"))
@@ -143,6 +172,7 @@ def make_dataset(embeddings, labels, split_points, bs):
     trainloader = data.DataLoader(trainset, batch_size=bs, shuffle=True, drop_last=True)
     valloader = data.DataLoader(valset, batch_size=bs, shuffle=False, drop_last=True)
     testloader = data.DataLoader(testset, batch_size=bs, shuffle=False, drop_last=True)
+    print(f"Dataset sizes: train={len(trainset)}, val={len(valset)}, test={len(testset)}, batch_size={bs}.")
     return trainloader, valloader, testloader
 
 
@@ -187,12 +217,13 @@ def train_and_evaluate(
     mixup_alpha=0,
 ):
     loss_fn = nn.CrossEntropyLoss()
-    best_val_acc = 0
     best_ckpt_path = os.path.join(out_dir, "best.pt")
     if os.path.exists(best_ckpt_path):
         print("Checkpoint exists. Evaluating...")
     else:
         global_step = 0
+        train_acc, total_train_loss = 0, 0
+        total_val_acc, best_val_acc = 0, 0
         timer = SimpleTimer(n_epochs)
         for epoch_idx in range(n_epochs):
             for x, y in trainloader:
@@ -204,22 +235,24 @@ def train_and_evaluate(
                 loss.backward()
                 opt.step()
                 if sched is not None: sched.step()
-                print(f"Epoch {epoch_idx} | ETA: {timer.get_eta(epoch_idx)} | loss: {loss.item():.3f}")
                 global_step += 1
-                if global_step % 50 == 0:
+                if global_step % 1000 == 0:
                     train_acc_a = (logits.detach().argmax(dim=-1).cpu().numpy() == y_a.detach().cpu().numpy()).mean().item()
                     train_acc_b = (logits.detach().argmax(dim=-1).cpu().numpy() == y_b.detach().cpu().numpy()).mean().item()
                     train_acc = lam * train_acc_a + (1 - lam) * train_acc_b
                     if wandb.run:
                         wandb.log({"train/loss": loss.detach().item(), "train/acc": train_acc}, step=global_step)
-            # calculate val accuracy
-            val_acc = evaluate(valloader, clf)
-            if val_acc > best_val_acc:
-                best_val_acc = val_acc
-                torch.save({"clf":clf.state_dict(), "global_step":global_step}, best_ckpt_path)
-            print(f"epoch {epoch_idx} val acc: {val_acc:.3f}")
-            if wandb.run:
-                wandb.log({"val/acc": val_acc, "val/best_acc": best_val_acc}, step=global_step)
+                    # calculate val accuracy
+                    val_acc = evaluate(valloader, clf)
+                    total_val_acc += val_acc
+                    if val_acc > best_val_acc:
+                        best_val_acc = val_acc
+                        torch.save({"clf":clf.state_dict(), "global_step":global_step}, best_ckpt_path)
+                    print(f"Epoch {epoch_idx} | Step {global_step} | ETA: {timer.get_eta(epoch_idx)} | train loss: {loss.item():.3f} | train acc: {train_acc:.3f} | val acc: {val_acc:.3f} | best val acc: {best_val_acc:.3f}")
+                total_train_loss += loss.item()
+        print(f"Epoch {epoch_idx} | ETA: {timer.get_eta(epoch_idx)} | train loss: {total_train_loss/len(trainloader):.3f} | val acc: {total_val_acc/len(valloader):.3f} | best val acc: {best_val_acc:.3f}")
+        if wandb.run:
+            wandb.log({"val/acc": val_acc, "val/best_acc": best_val_acc}, step=global_step)
         # outer_pbar.close()
     final_train_acc = evaluate(trainloader, clf)
     # load best.pt
@@ -263,7 +296,6 @@ def main(cfg: dict, wandb_manager: Optional[WandbManager] = None):
         
     embeddings, labels, split_points = make_embeddings(cfg['inr2array'])
     trainloader, valloader, testloader = make_dataset(embeddings, labels, split_points, cfg['inr2array']['bs'])
-    latent_dim = 256
     if "pool_cls" in cfg['inr2array'] and "latent_dim" in cfg['inr2array']['pool_cls']:
         latent_dim = cfg['inr2array']['pool_cls']['latent_dim']
     clf = TransformerClassifier(latent_dim=latent_dim).cuda()

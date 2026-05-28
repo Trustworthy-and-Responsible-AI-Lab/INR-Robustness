@@ -2,35 +2,13 @@ import torch
 import torch.nn as nn
 
 from ..attack import Attack
+from attacks.utils import assert_within_eps
 
 
 class PGD(Attack):
-    r"""
-    PGD in the paper 'Towards Deep Learning Models Resistant to Adversarial Attacks'
-    [https://arxiv.org/abs/1706.06083]
-
-    Distance Measure : Linf
-
-    Arguments:
-        model (nn.Module): model to attack.
-        eps (float): maximum perturbation. (Default: 8/255)
-        alpha (float): step size. (Default: 2/255) 
-        steps (int): number of steps. (Default: 10)
-        random_start (bool): using random initialization of delta. (Default: True)
-
-    Shape:
-        - images: :math:`(N, C, H, W)` where `N = number of batches`, `C = number of channels`,        `H = height` and `W = width`. It must have a range [0, 1].
-        - labels: :math:`(N)` where each value :math:`y_i` is :math:`0 \leq y_i \leq` `number of labels`.
-        - output: :math:`(N, C, H, W)`.
-
-    Examples::
-        >>> attack = torchattacks.PGD(model, eps=8/255, alpha=1/255, steps=10, random_start=True)
-        >>> adv_images = attack(images, labels)
-
-    """
-
+    
     def __init__(self, 
-                 model, 
+                 model=None,
                  eps=8 / 255, 
                  alpha=2 / 255, 
                  steps=10, 
@@ -45,10 +23,13 @@ class PGD(Attack):
         self.random_start = random_start
         self.supported_mode = ["default", "targeted"]
 
-    def forward(self, images, labels):
+    def forward(self, images, labels, model=None):
         r"""
         Overridden.
         """
+        if model is not None: # lazy set model
+            self.set_model(model)
+            self.set_device(next(model.parameters()).device)
 
         images = images.clone().detach().to(self.device)
         labels = labels.clone().detach().to(self.device)
@@ -77,12 +58,15 @@ class PGD(Attack):
                 cost = loss(outputs, labels)
 
             # Update adversarial images
-            grad = torch.autograd.grad(
-                cost, adv_images, retain_graph=False, create_graph=False
-            )[0]
+            grad = torch.autograd.grad(cost, adv_images, retain_graph=False, create_graph=False)[0]
 
             adv_images = adv_images.detach() + self.alpha * grad.sign()
             delta = torch.clamp(adv_images - images, min=-self.eps, max=self.eps)
             adv_images = torch.clamp(images + delta, min=self.img_scale[0], max=self.img_scale[1]).detach()
-
+            
+        self.check_projection(images, adv_images)
         return adv_images
+
+    def check_projection(self, imgs, adv_imgs):
+        report, stats, arrays = assert_within_eps(imgs, adv_imgs, self.eps, norm='linf')
+        # print("projection check:", report)

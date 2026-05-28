@@ -33,7 +33,6 @@ def setup_arg_parser():
     parser.add_argument('--data.dataset', type=str)
     parser.add_argument('--data.dataset_path', type=str)
     parser.add_argument('--data.split_path', type=str)
-    parser.add_argument('--data.extra_aug', type=int)
     parser.add_argument('--data.switch_to_canon', type=str2bool)
 
     #############################################################################################

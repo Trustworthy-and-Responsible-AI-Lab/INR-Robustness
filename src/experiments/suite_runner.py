@@ -9,6 +9,8 @@ Orchestrates batches of experiments with:
 - WandB experiment tracking (optional)
 """
 
+import warnings
+warnings.filterwarnings("ignore")
 import os
 import sys
 import json
@@ -17,6 +19,7 @@ import itertools
 from dataclasses import dataclass, field, asdict
 from typing import Dict, Any, List, Optional
 import time
+import torch.distributed as dist
 
 # Add src to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -34,8 +37,8 @@ class DefenseConfig:
     name: str = "none"
     type: str = "none"
     params: Dict[str, Any] = field(default_factory=dict)
-    applicable_models: List[str] = field(default_factory=lambda: ["nft", "nfn", "scalegmn", "dws"])
-    applicable_datasets: List[str] = field(default_factory=lambda: ["mnist", "fashion", "cifar"])
+    applicable_models: List[str] = field(default_factory=lambda: ["nft", "nfn", "scalegmn", "dws", "inr2vec"])
+    applicable_datasets: List[str] = field(default_factory=lambda: ["mnist", "fashion", "cifar", "shapenet"])
     requires_training: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
@@ -56,8 +59,8 @@ class DefenseConfig:
             name=d.get("name", "none"),
             type=d.get("type", "none"),
             params=dict(d.get("params", {})),
-            applicable_models=list(d.get("applicable_models", ["nft", "nfn", "scalegmn", "dws"])),
-            applicable_datasets=list(d.get("applicable_datasets", ["mnist", "fashion", "cifar"])),
+            applicable_models=list(d.get("applicable_models", ["nft", "nfn", "scalegmn", "dws", "inr2vec"])),
+            applicable_datasets=list(d.get("applicable_datasets", ["mnist", "fashion", "cifar", "shapenet"])),
             requires_training=d.get("requires_training", False),
         )
 
@@ -75,6 +78,7 @@ class ExperimentConfig:
     attack_space: str
     attack_type: str
     inr_config: INRConfig
+    surrogate_type: Optional[str] = None
     attack_params: Dict[str, Any] = field(default_factory=dict)
     defense_config: Optional[DefenseConfig] = None
     base_path: str = None
@@ -105,9 +109,15 @@ class ExperimentConfig:
 class ExperimentSuite:
 
     def __init__(self, suite_config_path: str, output_dir: str, wandb_enabled: bool = False,
-                 base_path_override: Optional[str] = None):
+                 base_path_override: Optional[str] = None, use_ddp=False):
+        
         self.suite_config_path = suite_config_path
         self.output_dir = output_dir
+        self.use_ddp = use_ddp
+        self.rank = dist.get_rank() if use_ddp else 0
+        self.world_size = dist.get_world_size() if use_ddp else 1
+        self.local_rank = int(os.environ.get("LOCAL_RANK", 0)) if use_ddp else 0
+        self.is_main = self.rank == 0
 
         # Load suite configuration
         self.config = load_config(suite_config_path)
@@ -116,6 +126,7 @@ class ExperimentSuite:
         # Setup paths: CLI override takes precedence over YAML defaults
         defaults = self.config.get("defaults", {})
         self.base_path = base_path_override if base_path_override is not None else defaults.get("base_path", ".")
+        if self.is_main: print(defaults, base_path_override)
 
         # Initialize centralized path configuration
         self.path_config = PathConfig(base_path=self.base_path)
@@ -136,7 +147,7 @@ class ExperimentSuite:
             enabled=wandb_enabled,
             suite_name=self.suite_name,
         )
-        if wandb_enabled:
+        if wandb_enabled and self.is_main:
             print(f"[WandB] Experiment tracking enabled for suite '{self.suite_name}'")
 
         # Generate experiments
@@ -150,10 +161,6 @@ class ExperimentSuite:
         """
         experiments = []
 
-        # Check INR type from config (default to siren)
-        inr_config_dict = self.config.get("inr_config", {})
-        inr_type = inr_config_dict.get("inr_type", "siren")
-
         # Check if this is an INR ablation suite
         if "inr_ablations" in self.config:
             experiments = self._generate_inr_ablation_experiments()
@@ -163,12 +170,12 @@ class ExperimentSuite:
             experiments = self._generate_defense_experiments()
         elif "embedding_dims" in self.config:
             experiments = self._generate_embedding_dim_ablation_experiments()
-        elif inr_type == "ffn":
-            experiments = self._generate_ffn_experiments()
         else:
             experiments = self._generate_standard_experiments()
 
-        print(f"Generated {len(experiments)} experiments for suite '{self.suite_name}'")
+
+        if self.is_main:
+            print(f"Generated {len(experiments)} experiments for suite '{self.suite_name}'")
         return experiments
 
     def _generate_standard_experiments(self) -> List[ExperimentConfig]:
@@ -179,17 +186,15 @@ class ExperimentSuite:
         datasets = self.config.get("datasets", [])
         attacks = self.config.get("attacks", [])
 
-        # Get default INR config
         inr_config_dict = self.config.get("inr_config", {})
         default_inr_config = INRConfig(**inr_config_dict)
 
-        # Cartesian product: models × datasets × attacks
         for model, dataset, attack in itertools.product(models, datasets, attacks):
-            exp_id = f"{self.suite_name}_{dataset}_{model}_{attack.attack_type}_{len(experiments):03d}"
+            exp_id = f"{self.suite_name}_{dataset}_{model}_{attack.attack_type}_{attack.surrogate_type}_{len(experiments):03d}"
 
-            if attack.attack_type.startswith("i2e") and model in ["dws", "nfn", "scalegmn", "mwt"]:
+            if attack.surrogate_type.startswith("i2e") and model.split("_")[0] in ["dws", "nfn", "scalegmn", "mwt"]:
                 continue
-            if model == "mwt" and attack.attack_type not in ["gaussian", "transfer"]:
+            if model == "mwt" and attack.attack_type not in ["gaussian", "transfer", "e2e"]:
                 continue
 
             exp = ExperimentConfig(
@@ -199,54 +204,16 @@ class ExperimentSuite:
                 victim_model=model,
                 attack_space=attack.attack_space,
                 attack_type=attack.attack_type,
+                surrogate_type=attack.surrogate_type,
                 inr_config=default_inr_config,
                 attack_params=dict(attack.get("params", {})),
                 base_path=self.base_path,
-                # gpu_ids=self.gpu_ids,
             )
             experiments.append(exp)
 
         return experiments
 
-    def _generate_ffn_experiments(self) -> List[ExperimentConfig]:
-        """Generate experiments for FFN (Fourier Feature Networks).
 
-        FFN experiments use a different INR representation with path:
-        {base_path}/raw/ffns/{dataset_name}/ffn_{label}s
-        """
-        experiments = []
-
-        models = self.config.get("models", [])
-        datasets = self.config.get("datasets", [])
-        attacks = self.config.get("attacks", [])
-
-        # Create FFN INR config
-        ffn_inr_config = INRConfig(inr_type="ffn")
-
-        # Cartesian product: models × datasets × attacks
-        for model, dataset, attack in itertools.product(models, datasets, attacks):
-            exp_id = f"{self.suite_name}_{dataset}_{model}_{attack.attack_type}_{len(experiments):03d}"
-
-            if attack.attack_type.startswith("i2e") and model in ["dws", "nfn", "scalegmn", "mwt"]:
-                continue
-            if model == "mwt" and attack.attack_type not in ["gaussian", "transfer"]:
-                continue
-
-            exp = ExperimentConfig(
-                experiment_id=exp_id,
-                suite_name=self.suite_name,
-                dataset=dataset,
-                victim_model=model,
-                attack_space=attack.attack_space,
-                attack_type=attack.attack_type,
-                inr_config=ffn_inr_config,
-                attack_params=dict(attack.get("params", {})),
-                base_path=self.base_path,
-            )
-            experiments.append(exp)
-
-        return experiments
-    
     def _generate_embedding_dim_ablation_experiments(self) -> List[ExperimentConfig]:
         """Generate experiments for INR ablation studies."""
         experiments = []
@@ -256,15 +223,14 @@ class ExperimentSuite:
         attacks = self.config.get("attacks", [])
         embedding_dims = self.config.get("embedding_dims", [])
 
-        # Get default INR config
         inr_config_dict = self.config.get("inr_config", {})
         default_inr_config = INRConfig(**inr_config_dict)
 
         for embedding_dim in embedding_dims:
             ablation_name = f"embed_dim_{embedding_dim}"
             for model, dataset, attack in itertools.product(models, datasets, attacks):
-                exp_id = f"{self.suite_name}_{ablation_name}_{dataset}_{model}_{attack.attack_type}_{embedding_dim}_{len(experiments):03d}"
-                if model != "nft":
+                exp_id = f"{self.suite_name}_{ablation_name}_{dataset}_{model}_{attack.attack_type}_{attack.surrogate_type}_{embedding_dim}_{len(experiments):03d}"
+                if model.split("_")[0] not in ["nft", "inr2vec"]:
                     continue
                 params = dict(attack.get("params", {}))
                 params["latent_dim"] = embedding_dim
@@ -275,6 +241,7 @@ class ExperimentSuite:
                     victim_model=model,
                     attack_space=attack.attack_space,
                     attack_type=attack.attack_type,
+                    surrogate_type=attack.surrogate_type,
                     inr_config=default_inr_config,
                     attack_params=params,
                     base_path=self.base_path,
@@ -304,10 +271,10 @@ class ExperimentSuite:
 
                 # Generate experiments for this INR config
                 for model, dataset, attack in itertools.product(models, datasets, attacks):
-                    exp_id = f"{self.suite_name}_{ablation_name}_{dataset}_{model}_{attack.attack_type}_{inr_config}_{len(experiments):03d}"
-                    if attack.attack_type.startswith("i2e") and model in ["dws", "nfn", "scalegmn", "mwt"]:
+                    exp_id = f"{self.suite_name}_{ablation_name}_{dataset}_{model}_{attack.attack_type}_{attack.surrogate_type}_{inr_config}_{len(experiments):03d}"
+                    if attack.attack_type.startswith("i2e") and model.split("_")[0] in ["dws", "nfn", "scalegmn", "mwt"]:
                         continue
-                    if model == "mwt" and attack.attack_type not in ["gaussian", "transfer"]:
+                    if model == "mwt" and attack.attack_type not in ["gaussian", "transfer", "e2e"]:
                         continue
                     exp = ExperimentConfig(
                         experiment_id=exp_id,
@@ -342,6 +309,7 @@ class ExperimentSuite:
             ablation_name = ablation.get("name", "unnamed")
             attack_space = ablation.get("attack_space")
             attack_type = ablation.get("attack_type")
+            surrogate_type = ablation.get("surrogate_type")
             param_sweep = ablation.get("param_sweep", {})
 
             # Generate Cartesian product of parameter sweep
@@ -353,11 +321,11 @@ class ExperimentSuite:
                     # Create attack params dict
                     attack_params = dict(zip(param_names, param_combo))
 
-                    exp_id = f"{self.suite_name}_{ablation_name}_{dataset}_{model}_{len(experiments):03d}"
+                    exp_id = f"{self.suite_name}_{ablation_name}_{dataset}_{model}_{attack_type}_{surrogate_type}_{len(experiments):03d}"
 
-                    if attack_type.startswith("i2e") and model in ["dws", "nfn", "scalegmn", "mwt"]:
+                    if attack_type.startswith("i2e") and model.split("_")[0] in ["dws", "nfn", "scalegmn", "mwt"]:
                         continue
-                    if model == "mwt" and attack_type not in ["gaussian", "transfer"]:
+                    if model == "mwt" and attack_type not in ["gaussian", "transfer", "e2e"]:
                         continue
 
                     exp = ExperimentConfig(
@@ -367,6 +335,7 @@ class ExperimentSuite:
                         victim_model=model,
                         attack_space=attack_space,
                         attack_type=attack_type,
+                        surrogate_type=surrogate_type,
                         inr_config=default_inr_config,
                         attack_params=attack_params,
                         base_path=self.base_path,
@@ -393,8 +362,6 @@ class ExperimentSuite:
             defense_name = defense_dict.get("name", "unnamed")
             defense_type = defense_dict.get("type", "none")
             defense_params = dict(defense_dict.get("params", {}))
-            applicable_models = defense_dict.get("applicable_models", models)
-            applicable_datasets = defense_dict.get("applicable_datasets", datasets)
             requires_training = defense_dict.get("requires_training", False)
 
             # Create DefenseConfig
@@ -402,28 +369,27 @@ class ExperimentSuite:
                 name=defense_name,
                 type=defense_type,
                 params=defense_params,
-                applicable_models=applicable_models,
-                applicable_datasets=applicable_datasets,
                 requires_training=requires_training,
             )
 
             # Generate experiments for this defense x models x datasets x attacks
             for model, dataset, attack in itertools.product(models, datasets, attacks):
                 # Skip if defense not applicable to this model/dataset
-                if not defense_config.is_applicable(model, dataset):
-                    continue
+                # if not defense_config.is_applicable(model, dataset):
+                #     continue
 
                 attack_space = attack.get("attack_space", "image")
                 attack_type = attack.get("attack_type", "gaussian")
+                surrogate_type = attack.get("surrogate_type", None)
                 attack_params = dict(attack.get("params", {}))
 
                 # Skip invalid model/attack combinations
-                if attack_type.startswith("i2e") and model in ["dws", "nfn", "scalegmn", "mwt"]:
+                if surrogate_type.startswith("i2e") and model.split("_")[0] in ["dws", "nfn", "scalegmn", "mwt"]:
                     continue
-                if model == "mwt" and attack_type not in ["gaussian", "transfer"]:
+                if model == "mwt" and attack_type not in ["gaussian", "transfer", "e2e"]:
                     continue
 
-                exp_id = f"{self.suite_name}_{defense_name}_{dataset}_{model}_{attack_type}_{len(experiments):03d}"
+                exp_id = f"{self.suite_name}_{defense_name}_{dataset}_{model}_{attack_type}_{surrogate_type}_{len(experiments):03d}"
 
                 exp = ExperimentConfig(
                     experiment_id=exp_id,
@@ -432,6 +398,7 @@ class ExperimentSuite:
                     victim_model=model,
                     attack_space=attack_space,
                     attack_type=attack_type,
+                    surrogate_type=surrogate_type,
                     inr_config=default_inr_config,
                     attack_params=attack_params,
                     defense_config=defense_config,
@@ -442,10 +409,10 @@ class ExperimentSuite:
         return experiments
 
     def run_suite(self) -> Dict[str, Any]:
-
-        print(f"\n{'='*80}")
-        print(f"Running Experiment Suite: {self.suite_name}")
-        print(f"{'='*80}\n")
+        if self.is_main: 
+            print(f"\n{'='*80}")
+            print(f"Running Experiment Suite: {self.suite_name}")
+            print(f"{'='*80}\n")
 
         # Execute experiments
         results = {
@@ -455,11 +422,12 @@ class ExperimentSuite:
         }
 
         for i, exp in enumerate(self.experiments, 1):
-            print(f"\n[{i}/{len(self.experiments)}] Running: {exp.experiment_id}")
-            print(f"  Dataset: {exp.dataset}, Model: {exp.victim_model}, Attack: {exp.attack_type}")
-            print(f"  INR Config: {exp.inr_config}")
+            if self.is_main: 
+                print(f"\n[{i}/{len(self.experiments)}] Running: {exp.experiment_id}")
+                print(f"  Dataset: {exp.dataset}, Model: {exp.victim_model}, Attack: {exp.attack_type}")
+                print(f"  INR Config: {exp.inr_config}")
             if exp.defense_config is not None and exp.defense_config.type != "none":
-                print(f"  Defense: {exp.defense_config.name} ({exp.defense_config.type})")
+                if self.is_main:  print(f"  Defense: {exp.defense_config.name} ({exp.defense_config.type})")
 
             try:
                 result = self._run_single_experiment(exp)
@@ -467,17 +435,18 @@ class ExperimentSuite:
             except Exception as e:
                 import traceback
                 error_msg = f"{str(e)}\n{traceback.format_exc()}"
-                print(f"  ERROR: {error_msg}")
+                if self.is_main: print(f"  ERROR: {error_msg}")
                 results["failed"] += 1
                 continue
 
         # Print summary
-        print(f"\n{'='*80}")
-        print(f"Suite Completed: {self.suite_name}")
-        print(f"  Completed: {results['completed']}")
-        print(f"  Failed: {results['failed']}")
-        print(f"  Results saved to: {self.results_db_path}")
-        print(f"{'='*80}\n")
+        if self.is_main:
+            print(f"\n{'='*80}")
+            print(f"Suite Completed: {self.suite_name}")
+            print(f"  Completed: {results['completed']}")
+            print(f"  Failed: {results['failed']}")
+            print(f"  Results saved to: {self.results_db_path}")
+            print(f"{'='*80}\n")
 
         return results
 
@@ -488,6 +457,7 @@ class ExperimentSuite:
             dataset=exp.dataset,
             model=exp.victim_model,
             attack_type=exp.attack_type,
+            surrogate_type=exp.surrogate_type,
         )
         if defense_name != "none":
             run_name = f"{run_name}_{defense_name}"
@@ -497,6 +467,7 @@ class ExperimentSuite:
             model=exp.victim_model,
             attack_space=exp.attack_space,
             attack_type=exp.attack_type,
+            surrogate_type=exp.surrogate_type,
         )
         # Add defense tag if applicable
         if exp.defense_config and exp.defense_config.type != "none":
@@ -511,26 +482,28 @@ class ExperimentSuite:
         )
 
         try:
-            # Import Attacks class (lazy import to avoid circular dependencies)
-            # sys.path.insert(0, os.path.join(self.base_path, "src"))
             from attacks.run_attacks import Attacks
-
-            # Create Attacks instance
             start_time = time.time()
 
             mgr = Attacks(
                 attack_space=exp.attack_space,
                 attack_type=exp.attack_type,
+                surrogate_type=exp.surrogate_type,
                 dataset_name=exp.dataset,
                 victim_model=exp.victim_model,
                 base_path=exp.base_path,
-                wandb_manager=self.wandb_manager,  # Pass wandb manager
+                wandb_manager=self.wandb_manager,
             )
+    
+            mgr.ddp_info = {
+                "use_ddp": self.use_ddp,
+                "rank": self.rank,
+                "world_size": self.world_size,
+                "local_rank": self.local_rank,
+            }
 
-            # Set INR config
             mgr.inr_config = exp.inr_config
 
-            # Set defense config if applicable
             if exp.defense_config and exp.defense_config.type != "none":
                 mgr.set_defense_config({
                     "enabled": True,
@@ -538,21 +511,7 @@ class ExperimentSuite:
                     "params": exp.defense_config.params,
                 })
 
-            # Prepare attack parameters
-            attack_params = dict(exp.attack_params)
-
-            # Add exp_ckpt_path for attacks that need it (i2i, i2e-fd, i2e-naive)
-            # Use PathConfig to generate standardized checkpoint paths
-            attack_params["exp_ckpt_path"] = self.path_config.get_attack_checkpoint_path(
-                exp.attack_type, 
-                exp.dataset, 
-                exp.victim_model, 
-                attack_params, 
-                inr_params=exp.inr_config
-            )
-            
-            # Run attack
-            result = mgr.run(**attack_params)
+            result = mgr.run(**dict(exp.attack_params))
             training_time = time.time() - start_time
 
             # Standardize result format
@@ -577,14 +536,11 @@ class ExperimentSuite:
                 wandb_summary["final/defense"] = exp.defense_config.name
             self.wandb_manager.log_summary(wandb_summary)
 
-            # Save to CSV
             self.results_collector.append_result(
                 exp_config=exp.to_dict(),
                 attack_result=standardized_result
             )
-
-            print(f"  Clean Acc: {standardized_result.get('clean_acc', 'N/A'):.4f}, "
-                  f"Adv Acc: {standardized_result.get('adv_acc', 'N/A'):.4f}")
+            if self.is_main:  print(f"Suite result: {standardized_result}")
 
             return standardized_result
 
@@ -617,10 +573,19 @@ def main():
         output_dir = f"{args.config_base_path}/exp_results/exp{args.exp}"
 
     # Derive project root from config_base_path (src/ → parent dir)
-    base_path_override = os.path.dirname(args.config_base_path)
+    # base_path_override = os.path.dirname(args.config_base_path)
+    # DDP setup if launched with torchrun
+    use_ddp = int(os.environ.get("WORLD_SIZE", 1)) > 1
+    rank = 0
+    if use_ddp:
+        dist.init_process_group(backend="nccl")
+        rank = dist.get_rank()
+        local_rank = int(os.environ.get("LOCAL_RANK", 0))
+        import torch
+        torch.cuda.set_device(local_rank)
 
-    suite = ExperimentSuite(config_path, output_dir, wandb_enabled=args.wandb,
-                            base_path_override=base_path_override)
+    suite = ExperimentSuite(config_path, output_dir, wandb_enabled=args.wandb and rank == 0, use_ddp=use_ddp)
+                            # base_path_override=base_path_override)
     suite.run_suite()
 
 

@@ -14,8 +14,8 @@ from torch import nn
 from functools import partial
 from datetime import timedelta
 from typing import Optional, Union, Dict
-from torch.utils.data import DataLoader
 from einops.layers.torch import Reduce, Rearrange
+from torch.utils.data import DataLoader, ConcatDataset
 
 from basemodels.utils.nfn.nfn.layers import *
 from basemodels.utils.nfn.siren_utils import *
@@ -26,6 +26,9 @@ from basemodels.utils.nfn.models import Block
 from utils.wandb_manager import WandbManager
 from utils.config_utils import DictConfig, config_to_dict
 from perceiver_pytorch import Perceiver
+import torch.distributed as dist
+from torch.utils.data.distributed import DistributedSampler
+from torch.nn.parallel import DistributedDataParallel as DDP
 
 class SimpleTimer:
     def __init__(self, total_steps):
@@ -193,17 +196,15 @@ class AutoEncoder(nn.Module):
             Rearrange("b l -> b l ()"),
             UnflattenWeights(network_spec),
         )
-        # Get inr_type from config (default to 'siren' for backward compatibility)
-        inr_type = model_cfg.get('inr_type', 'siren')
         inr_config = model_cfg.get('siren_config', None) or model_cfg.get('inr_config', None)
 
         if spatial:
             assert len(self.latent_shape) == 2
             # Spatial rendering only supports SIREN for now
-            self.batch_siren, init_params = get_spatial_batch_inr(dset_data_type, inr_type=inr_type, inr_config=inr_config)
+            self.batch_siren, init_params = get_spatial_batch_inr(dset_data_type, inr_config=inr_config)
         else:
             # Use unified get_batch_inr for both SIREN and FFN
-            self.batch_siren, init_params = get_batch_inr(dset_data_type, inr_type=inr_type, inr_config=inr_config)
+            self.batch_siren, init_params = get_batch_inr(dset_data_type, inr_config=inr_config)
         self.init_params = None
         if additive:
             self.init_params = nn.ParameterList([nn.Parameter(p) for p in init_params])
@@ -291,8 +292,7 @@ def evaluate(nfnet, loader, orig_batch_siren, true_target, loss_type='l2', devic
         params = WeightSpaceFeatures(*wts_and_bs).to(device)
         if not true_target:
             # Pass encoder_B for FFN (will be None for SIREN)
-            enc_B = None  # No encoder_B in this version
-            img = orig_batch_siren(params_to_func_params(params, encoder_B=enc_B))
+            img = orig_batch_siren(params_to_func_params(params))
         img = img.to(device)
         pred_img = nfnet(params)
         batch_loss = compute_losses(img, pred_img, loss_type)
@@ -336,7 +336,7 @@ def compute_losses(x, x_recon, loss_type='l2'):
         return F.l1_loss(x_recon, x)
 
 
-def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_rank=0, device=None, wandb_manager: Optional[WandbManager] = None):
+def train_and_eval(cfg: Union[Dict, DictConfig], *, use_ddp=False, rank=0, world_size=1, local_rank=0, device=None, wandb_manager: Optional[WandbManager] = None):
     """
     Train INR2Array (AutoEncoder).
 
@@ -344,6 +344,9 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
         cfg: Configuration dict or DictConfig
         wandb_manager: Optional WandbManager for logging
     """
+    use_ddp = dist.is_initialized()
+    is_main = not use_ddp or rank == 0
+    
     # Convert to DictConfig if needed
     if isinstance(cfg, dict) and not isinstance(cfg, DictConfig):
         cfg = DictConfig(cfg)
@@ -361,6 +364,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
         wandb_manager = WandbManager(enabled=wandb_enabled)
 
     ckpt_path = os.path.join(cfg.inr2array_model_dir, "checkpoint.pt")
+    print(f"Model will be saved in {ckpt_path}.")
     wandb_id, prev_ckpt = None, None
     if os.path.exists(ckpt_path):
         prev_ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
@@ -369,15 +373,15 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     # Initialize wandb run
     if wandb_manager.enabled and wandb_manager.current_run is None:
         run_name = wandb_manager.generate_run_name(
-            dataset=cfg.data_name,
+            dataset=cfg.dataset_name,
             model="nft",
             training_type="inr2array",
         )
         wandb_manager.init_run(
             name=run_name,
-            group=f"inr2array_{cfg.data_name}",
+            group=f"inr2array_{cfg.dataset_name}",
             tags=wandb_manager.generate_tags(
-                dataset=cfg.data_name,
+                dataset=cfg.dataset_name,
                 model="nft",
                 training_type="inr2array",
             ),
@@ -392,24 +396,42 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     if isinstance(dset_cfg, DictConfig):
         dset_cfg = dset_cfg.to_dict()
 
-    extra_aug = _get_cfg_value(cfg, 'extra_aug', 0)
-    # trainset = SirenAndOriginalDataset(**dset_cfg, split="train")
-    valset = SirenAndOriginalDataset(**dset_cfg, split="val")
-    trainset = SirenAndOriginalDataset(**dset_cfg, split="train", extra_aug=extra_aug)
-    print(f"Dataset sizes: train={len(trainset)}, val={len(valset)}.")
+    extra_aug = _get_cfg_value(cfg, 'extra_aug', True)
+    n_extra_aug = _get_cfg_value(cfg, 'n_extra_aug', 10)
+    # trainset = get_SirenAdnOriginalDataset(**dset_cfg, split="train")
+    trainset = get_SirenAdnOriginalDataset(**dset_cfg, split="train")
+    valset = get_SirenAdnOriginalDataset(**dset_cfg, split="val")
 
-    # sampler = None
-    # aligned_sampling = _get_cfg_value(cfg, 'aligned_sampling', False)
-    # if aligned_sampling:
-    #     assert extra_aug > 0, "Aligned sampling only makes sense with extra augmentations."
-    #     sampler = AlignedSampler(trainset, len(trainset) // (extra_aug + 1))
+    if extra_aug:
+        aug_dsets = []
+        for i in range(1, n_extra_aug):
+            aug_dsets.append(get_SirenAdnOriginalDataset(
+                data_path=dset_cfg['data_path'],
+                siren_path=dset_cfg['siren_path'],
+                siren_prefix=f"{dset_cfg['siren_prefix']}_{i}",
+                split_points=dset_cfg['split_points'],
+                split="train",
+            ))
 
-    # train_sampler = sampler
-    # shuffle = sampler is None
+        trainset = ConcatDataset([trainset] + aug_dsets)
+
     bs = _get_cfg_value(cfg, 'bs', 512)
-    # trainloader = DataLoader(trainset, batch_size=bs, shuffle=shuffle, num_workers=4, drop_last=True, sampler=train_sampler)
-    trainloader = DataLoader(trainset, batch_size=bs, shuffle=True, num_workers=4, drop_last=True)
-    valloader = DataLoader(valset, batch_size=bs, shuffle=False, num_workers=4, drop_last=True)
+    # trainloader = DataLoader(trainset, batch_size=bs, shuffle=True, num_workers=4, drop_last=True)
+    # valloader = DataLoader(valset, batch_size=bs, shuffle=False, num_workers=4)
+
+     
+    if use_ddp:
+        train_sampler = DistributedSampler(trainset, num_replicas=world_size, rank=rank, shuffle=True)
+        trainloader = DataLoader(trainset, batch_size=bs, sampler=train_sampler, num_workers=4, drop_last=True, pin_memory=True)
+        # val_sampler = DistributedSampler(valset, num_replicas=world_size, rank=rank, shuffle=False)
+        # valloader = DataLoader(valset, batch_size=bs, sampler=val_sampler, num_workers=4, pin_memory=True)
+    else:
+        train_sampler = None
+        trainloader = DataLoader(trainset, batch_size=bs, shuffle=True, num_workers=4, drop_last=True)
+    valloader = DataLoader(valset, batch_size=bs, shuffle=False, num_workers=4)
+ 
+
+    print(f"Dataset sizes: train={len(trainset)}, val={len(valset)}, batch_size={bs}.")
 
     sample_batch = next(iter(trainloader)) # params, init_params, img, siren_label
     spec = network_spec_from_wsfeat(WeightSpaceFeatures(*sample_batch[0]).to("cpu"), set_all_dims=True)
@@ -423,36 +445,47 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
 
     # Create pool_cls with config
     pool_cls = partial(PerceiverPooling, **pool_cfg)
-
-    base_model = AutoEncoder(model_cfg, spec, valset.data_type, pool_cls=pool_cls).to(device)
+    base_model = AutoEncoder(model_cfg, spec, cfg.dataset_name, pool_cls=pool_cls).to(device)
 
     # Multi-GPU support with DataParallel
-    use_multi_gpu = _get_cfg_value(cfg, 'multi_gpu', False)
-    gpu_ids = _get_cfg_value(cfg, 'gpu_ids', None)  # e.g., [0, 1, 2, 3]
-    if use_multi_gpu and torch.cuda.device_count() > 1:
-        if gpu_ids is None:
-            gpu_ids = list(range(torch.cuda.device_count()))
-        print(f"Using DataParallel with GPUs: {gpu_ids}")
-        nfnet = torch.nn.DataParallel(base_model, device_ids=gpu_ids)
+    # use_multi_gpu = _get_cfg_value(cfg, 'multi_gpu', False)
+    # gpu_ids = _get_cfg_value(cfg, 'gpu_ids', None)  # e.g., [0, 1, 2, 3]
+    # if use_multi_gpu and torch.cuda.device_count() > 1:
+    #     if gpu_ids is None:
+    #         gpu_ids = list(range(torch.cuda.device_count()))
+    #     print(f"Using DataParallel with GPUs: {gpu_ids}")
+    #     nfnet = torch.nn.DataParallel(base_model, device_ids=gpu_ids)
+    # else:
+    #     nfnet = base_model
+    if use_ddp:
+        nfnet = DDP(base_model, device_ids=[local_rank], find_unused_parameters=False)
+        nfnet_fast = nfnet  # DDP에서는 compile 사용하지 않음
     else:
-        nfnet = base_model
-
-    compile_model = _get_cfg_value(cfg, 'compile', True)
-    # Don't compile DataParallel models (can cause issues)
-    if compile_model and not isinstance(nfnet, torch.nn.DataParallel):
-        nfnet_fast = torch.compile(nfnet)
-    else:
-        nfnet_fast = nfnet
-    model_for_eval = base_model  # Always use base model for eval
-
+        use_multi_gpu = _get_cfg_value(cfg, 'multi_gpu', False)
+        gpu_ids = _get_cfg_value(cfg, 'gpu_ids', None)
+        if use_multi_gpu and torch.cuda.device_count() > 1:
+            if gpu_ids is None:
+                gpu_ids = list(range(torch.cuda.device_count()))
+            nfnet = torch.nn.DataParallel(base_model, device_ids=gpu_ids)
+        else:
+            nfnet = base_model
+        
+        compile_model = _get_cfg_value(cfg, 'compile', True)
+        if compile_model and not isinstance(nfnet, torch.nn.DataParallel):
+            nfnet_fast = torch.compile(nfnet)
+        else:
+            nfnet_fast = nfnet
+ 
+    model_for_eval = base_model  # 항상 base model로 eval
+ 
     watch_grads = _get_cfg_value(cfg, 'watch_grads', False)
     if watch_grads and wandb_manager.is_active:
         wandb_manager.watch(nfnet_fast, log="gradients", log_freq=1000)
 
     # Use unified get_batch_inr for both SIREN and FFN
-    inr_type = dset_cfg.get('inr_type', 'siren') if isinstance(dset_cfg, dict) else _get_cfg_value(dset_cfg, 'inr_type', 'siren')
-    inr_config = model_cfg.get('siren_config', None) or model_cfg.get('inr_config', None) if isinstance(model_cfg, dict) else _get_cfg_value(model_cfg, 'siren_config', None) or _get_cfg_value(model_cfg, 'inr_config', None)
-    orig_batch_siren = get_batch_inr(valset.data_type, inr_type=inr_type, inr_config=inr_config)[0]
+    inr_config = cfg.get('inr_config', None) 
+    orig_batch_siren = get_batch_inr(cfg.dataset_name, inr_config=inr_config)[0]
+    # import pdb;pdb.set_trace()
 
     print(model_for_eval)
     print(f"Total params in NFN: {sum(p.numel() for p in model_for_eval.parameters()) / 1000000}M.")
@@ -485,7 +518,10 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
         scheduler.load_state_dict(prev_ckpt["scheduler"])
         scaler.load_state_dict(prev_ckpt["scaler"])
         steps_without_improvement = prev_ckpt.get("steps_without_improvement", 0)
-
+        print(f"Resuming from checkpoint at step {start_step} with best_val_loss {best_val_loss:.3f} and steps_without_improvement {steps_without_improvement}.")
+    else:
+        print("Starting training from scratch.")
+        
     batches_per_epoch = max(len(trainloader), 1)
     current_epoch = start_step // batches_per_epoch
     if hasattr(trainloader.sampler, "set_epoch"):
@@ -493,7 +529,6 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     train_iter = iter(trainloader)
     latest_val_loss = float("nan")
 
-    print("Starting training...")
     from datetime import datetime
 
     start_time = datetime.now()
@@ -506,13 +541,17 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
 
     # Gradient accumulation: simulate larger batch size with smaller micro-batches
     # effective_batch_size = bs * gradient_accumulation_steps
+    is_3d = cfg.data_name == 'shapenet'
     gradient_accumulation_steps = _get_cfg_value(cfg, 'gradient_accumulation_steps', 1)
-    if gradient_accumulation_steps > 1:
-        print(f"Using gradient accumulation: {gradient_accumulation_steps} steps (effective batch size: {bs * gradient_accumulation_steps})")
+    # if is_3d:
+    #     gradient_accumulation_steps = 8
+    #     print(f"Using gradient accumulation: {gradient_accumulation_steps} steps (effective batch size: {bs * gradient_accumulation_steps})")
 
     # outer_pbar = trange(start_step, total_steps, position=0, disable=False)
     timer = SimpleTimer(total_steps)
-    for step in range(total_steps):
+    should_stop = torch.tensor(0, device=device)  # bool 대신 tensor
+
+    for step in range(start_step, total_steps):
         try:
             wts_and_bs, init_wts_and_bs, img, _ = next(train_iter)
         except StopIteration:
@@ -523,11 +562,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
             wts_and_bs, init_wts_and_bs, img, _ = next(train_iter)
 
         params = WeightSpaceFeatures(*wts_and_bs).to(device)
-        if not true_target:
-            # Pass encoder_B for FFN (will be None for SIREN)
-            # enc_B = encoder_B.to(device) if encoder_B[0] != -1 else None
-            img = orig_batch_siren(params_to_func_params(params, encoder_B=None))
-        img = img.to(device)
+        img = orig_batch_siren(params_to_func_params(params))
 
         if step == start_step and debug_compile:
             target_model = nfnet_fast
@@ -561,7 +596,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
         loss_for_log = train_loss.detach() * gradient_accumulation_steps  # Unscale for logging
         train_loss_scalar = loss_for_log.item()
 
-        if step % 1000 == 0:
+        if step % 1000 == 0 and is_main:
             wandb_manager.log(
                 {
                     "train/loss": train_loss_scalar,
@@ -571,18 +606,19 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
                 step=step,
             )
 
-        if step % 1000 == 0:
+        if step % 1000 == 0 and is_main:
             val_loss_scalar = float("nan")
             val_loss_tensor = evaluate(model_for_eval, valloader, orig_batch_siren, true_target, loss_type, device=device)
             val_loss_scalar = val_loss_tensor.item()
-            orig_siren, new_siren, true_img = sample_recon(model_for_eval, valloader, orig_batch_siren, device=device)
-            wandb_manager.log({"val/loss": val_loss_scalar}, step=step)
-            if wandb_manager.is_active:
-                wandb_manager.log({
-                    "val/orig_siren": [wandb.Image(Image.fromarray(x)) for x in orig_siren],
-                    "val/recon_siren": [wandb.Image(Image.fromarray(x)) for x in new_siren],
-                    "val/true_img": [wandb.Image(Image.fromarray(x)) for x in true_img],
-                }, step=step)
+            val_metrics = {"val/loss": val_loss_scalar}
+            # wandb_manager.log({"val/loss": val_loss_scalar}, step=step)
+            if not is_3d:
+                orig_siren, new_siren, true_img = sample_recon(model_for_eval, valloader, orig_batch_siren, device=device)
+                if wandb_manager.is_active:
+                    val_metrics["val/orig_siren"] = [wandb.Image(Image.fromarray(x)) for x in orig_siren]
+                    val_metrics["val/recon_siren"] = [wandb.Image(Image.fromarray(x)) for x in new_siren]
+                    val_metrics["val/true_img"] = [wandb.Image(Image.fromarray(x)) for x in true_img]
+            wandb_manager.log(val_metrics, step=step)
 
             # Early stopping check
             if val_loss_scalar < best_val_loss - early_stopping_min_delta:
@@ -611,10 +647,18 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
             if early_stopping_patience is not None and steps_without_improvement >= early_stopping_patience:
                 print(f"Early stopping triggered at step {step}. No improvement for {steps_without_improvement} validation checks.")
                 wandb_manager.log({"early_stopped": True, "early_stop_step": step}, step=step)
-                break
+                should_stop.fill_(1)
 
-        if step % 100 == 0:
+
+        if use_ddp and step % 1000 == 0:
+            dist.barrier()  # Ensure all processes are synced before next validation phase
+            dist.broadcast(should_stop, src=0)
+
+        if step % 100 == 0 and is_main:
             print(f"Step {step} | ETA: {timer.get_eta(step)} | train_loss: {train_loss_scalar:.3f}, val_loss: {latest_val_loss:.3f}", flush=True)
+
+        if should_stop.item():
+            break
 
         if debug:
             break
@@ -623,24 +667,24 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, rank=0, world_size=1, local_
     elapsed = end_time - start_time
     print(f"Training time elapsed: {elapsed}")
     print("Starting testing")
+    if is_main:
+        model_for_eval.load_state_dict(torch.load(os.path.join(cfg.inr2array_model_dir, "best.pt"), map_location=device, weights_only=False))
+        testset = get_SirenAdnOriginalDataset(**dset_cfg, split="test")
+        testloader = DataLoader(testset, batch_size=bs, shuffle=False, num_workers=4, drop_last=True)
+        test_loss = evaluate(model_for_eval, testloader, orig_batch_siren, true_target, loss_type, device=device)
 
-    model_for_eval.load_state_dict(torch.load(os.path.join(cfg.inr2array_model_dir, "best.pt"), map_location=device, weights_only=False))
-    testset = SirenAndOriginalDataset(**dset_cfg, split="test")
-    testloader = DataLoader(testset, batch_size=bs, shuffle=False, num_workers=4, drop_last=True)
-    test_loss = evaluate(model_for_eval, testloader, orig_batch_siren, true_target, loss_type, device=device)
+        trainset_eval = get_SirenAdnOriginalDataset(**dset_cfg, split="train")
+        trainloader_eval = DataLoader(trainset_eval, batch_size=bs, shuffle=False, num_workers=4, drop_last=True)
+        train_loss = evaluate(model_for_eval, trainloader_eval, orig_batch_siren, true_target, loss_type, device=device)
 
-    trainset_eval = SirenAndOriginalDataset(**dset_cfg, split="train")
-    trainloader_eval = DataLoader(trainset_eval, batch_size=bs, shuffle=False, num_workers=4, drop_last=True)
-    train_loss = evaluate(model_for_eval, trainloader_eval, orig_batch_siren, true_target, loss_type, device=device)
-
-    print(f"Train loss: {train_loss.item():.3f} | {os.path.join(cfg.inr2array_model_dir, 'best.pt')}")
-    print(f"Test loss: {test_loss.item():.3f} | {os.path.join(cfg.inr2array_model_dir, 'best.pt')}")
-    wandb_manager.log({"test/loss": test_loss.item(), "train/final_loss": train_loss.item()}, step=total_steps)
-    wandb_manager.log_summary({
-        "test/loss": test_loss.item(),
-        "train/final_loss": train_loss.item(),
-        "best_val_loss": best_val_loss,
-    })
+        print(f"Train loss: {train_loss.item():.3f} | {os.path.join(cfg.inr2array_model_dir, 'best.pt')}")
+        print(f"Test loss: {test_loss.item():.3f} | {os.path.join(cfg.inr2array_model_dir, 'best.pt')}")
+        wandb_manager.log({"test/loss": test_loss.item(), "train/final_loss": train_loss.item()}, step=total_steps)
+        wandb_manager.log_summary({
+            "test/loss": test_loss.item(),
+            "train/final_loss": train_loss.item(),
+            "best_val_loss": best_val_loss,
+        })
 
     # Only finish if we own the wandb manager
     if owns_wandb:

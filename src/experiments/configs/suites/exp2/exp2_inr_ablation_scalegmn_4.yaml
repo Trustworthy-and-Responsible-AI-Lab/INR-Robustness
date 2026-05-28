@@ -24,13 +24,13 @@ inr_ablations:
       # - depth: 1
       #   width: 32
       #   scale: 10
-      #   augment_count: 1
+      #   extra_aug: False
       #   training_steps: 5000
 
       - depth: 1
         width: 32
         scale: 60
-        augment_count: 1
+        extra_aug: False
         training_steps: 5000
 
 

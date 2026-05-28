@@ -59,9 +59,9 @@ class CifarINRDataset(BaseDataset):
 
     def load_dataset(self, split_path):
         idx_pattern = r"net(\d+)\.pth"
-        label_pattern = r"_(\d)s"
+        label_pattern = r"/(\d)s/"
 
-        for siren_path in glob.glob(os.path.join(self.dataset_path, f"{self.prefix}_[0-9]s/*.pth")):
+        for siren_path in glob.glob(os.path.join(self.dataset_path, f"{self.prefix}/[0-9]s/*.pth")):
             idx = int(re.search(idx_pattern, siren_path).group(1))
             self.idx_to_path[idx] = siren_path
             label = int(re.search(label_pattern, siren_path).group(1))
