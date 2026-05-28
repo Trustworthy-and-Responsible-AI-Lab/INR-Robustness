@@ -21,4 +21,4 @@ inr3.8/
 *.png
 *.pt
 *.pth
-# *.yaml
+*.yaml
