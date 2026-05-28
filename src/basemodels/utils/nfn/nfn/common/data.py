@@ -164,8 +164,6 @@ def params_to_func_params(params: WeightSpaceFeatures):
 
     Args:
         params: WeightSpaceFeatures containing weight-bias pairs
-        encoder_B: Optional encoder.B tensor for FFN. If provided, it's prepended to the output
-                   since FFN's make_functional expects [B, w0, b0, w1, b1, ...]
     """
     out_params = []
 

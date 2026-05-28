@@ -172,10 +172,10 @@ SIREN_kwargs = {
 def get_batch_inr(dset_type, inr_config=None, device="cuda"):
     if inr_config:
         siren_kwargs = {
-            "first_omega_0": inr_config['first_omega_0'],
-            "hidden_features": inr_config['hidden_features'],
-            "hidden_layers": inr_config['hidden_layers'],
-            "hidden_omega_0": inr_config['hidden_omega_0'],
+            "first_omega_0": inr_config.scale,
+            "hidden_features": inr_config.width,
+            "hidden_layers": inr_config.depth,
+            "hidden_omega_0": inr_config.scale,
             "in_features": SIREN_kwargs[dset_type]['in_features'],
             "out_features": SIREN_kwargs[dset_type]['out_features'],
             "outermost_linear": SIREN_kwargs[dset_type]['outermost_linear'],
@@ -211,10 +211,10 @@ def get_batch_inr(dset_type, inr_config=None, device="cuda"):
 def get_spatial_batch_inr(dset_type, inr_config=None, device="cuda"):
     if inr_config:
         siren_kwargs = {
-            "first_omega_0": inr_config['first_omega_0'],
-            "hidden_features": inr_config['hidden_features'],
-            "hidden_layers": inr_config['hidden_layers'],
-            "hidden_omega_0": inr_config['hidden_omega_0'],
+            "first_omega_0": inr_config.scale,
+            "hidden_features": inr_config.width,
+            "hidden_layers": inr_config.depth,
+            "hidden_omega_0": inr_config.scale,
             "in_features": SIREN_kwargs[dset_type]['in_features'],
             "out_features": SIREN_kwargs[dset_type]['out_features'],
             "outermost_linear": SIREN_kwargs[dset_type]['outermost_linear'],

@@ -96,7 +96,7 @@ def make_embeddings(inr2array_cfg):
                 ))
 
         dset = ConcatDataset([traindset] + aug_dsets + [valdset] + [testdset])
-        loader = DataLoader(dset, batch_size=inr2array_cfg['bs'], shuffle=False, num_workers=8, drop_last=False)
+        loader = DataLoader(dset, batch_size=1024, shuffle=False, num_workers=8, drop_last=False)
         print(f"Dataset sizes: total={len(dset)}, batch_size={inr2array_cfg['bs']}.")
 
         # load weight features

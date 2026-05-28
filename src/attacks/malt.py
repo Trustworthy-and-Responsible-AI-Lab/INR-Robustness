@@ -297,7 +297,7 @@ def run_malt(
         return attack(data, target)
 
     def build_image(init_params, imgs):
-        wts_and_bs, _ = builder.build_wts_and_bs_from_img(imgs, WeightSpaceFeatures(*init_params))
+        wts_and_bs = builder.build_wts_and_bs_from_img(imgs, WeightSpaceFeatures(*init_params))
         return WeightSpaceFeatures(*wts_and_bs).to(device)
 
     clean_correct, adv_correct, total = 0, 0, 0

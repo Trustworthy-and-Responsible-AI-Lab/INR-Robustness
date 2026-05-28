@@ -97,7 +97,6 @@ class ImageInrDataset(Dataset):
             data_path=data_path,
             split=split,
             split_points=split_points,
-            inr_type=inr_type,
         )
         self.hidden_dim = hidden_dim
         self.data_type = self.base_dataset.data_type
@@ -111,7 +110,6 @@ class ImageInrDataset(Dataset):
         return len(self.base_dataset)
 
     def __getitem__(self, index: int) -> Tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        # params, img, encoder_B, label = self.base_dataset[index]
         params, init_params, img, label = self.base_dataset[index]
         weights, biases = params
 
@@ -132,9 +130,10 @@ class Inr2vecTrainer:
         siren_path = config["siren_path"]
         siren_prefix = config.get("siren_prefix", "shared_init")
         data_path = config["data_path"]
+        split_points = config.get("split_points")
 
-        split_points_map = {"mnist": [55000, 60000], "fashion": [55000, 60000], "cifar": [45000, 50000]}
-        split_points = split_points_map.get(config['dataset_name'], [55000, 60000])
+        # split_points_map = {"mnist": [55000, 60000], "fashion": [55000, 60000], "cifar": [45000, 50000]}
+        # split_points = split_points_map.get(config['dataset_name'], [55000, 60000])
 
         mlp_hdim = config["mlp"]["hidden_dim"]
 
@@ -404,7 +403,7 @@ class Inr2vecTrainer:
         psnrs = []
 
         for batch in self.val_loader:
-            matrices, encoder_B, coords, img_labels, class_labels = batch
+            matrices, init_matrices, coords, img_labels, class_labels = batch
             matrices = matrices.cuda().float()
             coords = coords.cuda().float()
             img_labels = img_labels.cuda().float()

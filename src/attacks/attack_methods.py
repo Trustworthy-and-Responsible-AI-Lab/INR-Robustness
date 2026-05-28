@@ -136,7 +136,7 @@ def run_pgd(
     # Set builder
     builder = kwargs['builder']
     def build_image(init_params, imgs):
-        wts_and_bs, _ = builder.build_wts_and_bs_from_img(imgs, WeightSpaceFeatures(*init_params))
+        wts_and_bs = builder.build_wts_and_bs_from_img(imgs, WeightSpaceFeatures(*init_params))
         return WeightSpaceFeatures(*wts_and_bs).to(device), wts_and_bs
     
     clean_correct, adv_correct, total = 0, 0, 0
@@ -433,7 +433,7 @@ def run_square_attack(
             self.current_init_params = None
             
         def forward(self, imgs):
-            wts_and_bs, _ = self.builder.build_wts_and_bs_from_img(
+            wts_and_bs = self.builder.build_wts_and_bs_from_img(
                 imgs, self.current_init_params
             )
             inp = WeightSpaceFeatures(*wts_and_bs).to(imgs.device)
@@ -715,13 +715,13 @@ def run_image_gaussian_attack(ctx, basemodel_ckpt_path: Optional[str], **kwargs:
         print(report)
 
         # evaluate clean vs adversarial on the victim model
-        wts_and_bs, _ = builder.build_wts_and_bs_from_img(img, WeightSpaceFeatures(*init_params))
+        wts_and_bs = builder.build_wts_and_bs_from_img(img, WeightSpaceFeatures(*init_params))
         wsfeat = WeightSpaceFeatures(*wts_and_bs).to(ctx.device)
         clean_pred = victim(wsfeat).argmax(dim=1)
         clean_correct += (clean_pred == label).sum().item()
 
         # build inr from perturbed image
-        wts_and_bs_adv, _ = builder.build_wts_and_bs_from_img(img_adv, WeightSpaceFeatures(*init_params))
+        wts_and_bs_adv = builder.build_wts_and_bs_from_img(img_adv, WeightSpaceFeatures(*init_params))
         wsfeat_adv = WeightSpaceFeatures(*wts_and_bs_adv).to(ctx.device)
         adv_pred = victim(wsfeat_adv).argmax(dim=1)
         adv_correct += (adv_pred == label).sum().item()
@@ -785,13 +785,13 @@ def run_image_transfer_attack(ctx, **kwargs: Any) -> Dict[str, Any]:
             # report, stats, arrays = assert_within_eps(img, img_adv, target_eps, norm=norm)
             # print("projection check:", report)
 
-        wts_and_bs, state_dicts = builder.build_wts_and_bs_from_img(img, WeightSpaceFeatures(*init_params))
+        wts_and_bs = builder.build_wts_and_bs_from_img(img, WeightSpaceFeatures(*init_params))
         wsfeat = WeightSpaceFeatures(*wts_and_bs).to(ctx.device)
         clean_pred = victim(wsfeat).argmax(dim=1)
         clean_correct += (clean_pred == label).sum().item()
 
         # build inr from perturbed image 
-        wts_and_bs_adv, state_dicts = builder.build_wts_and_bs_from_img(img_adv, WeightSpaceFeatures(*init_params))
+        wts_and_bs_adv = builder.build_wts_and_bs_from_img(img_adv, WeightSpaceFeatures(*init_params))
         wsfeat = WeightSpaceFeatures(*wts_and_bs_adv).to(ctx.device)
         adv_pred = victim(wsfeat).argmax(dim=1)
         adv_correct += (adv_pred == label).sum().item()

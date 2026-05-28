@@ -179,10 +179,14 @@ class PathConfig:
         victim_model: Optional[str] = None,
     ) -> str:
         
-        surrogate_type_normalized = surrogate_type.lower().replace("-", "_")
-        return os.path.join(
-            self.base_path, "plots", attack_type, surrogate_type_normalized, victim_model, dataset
-        )
+        if surrogate_type is not None:
+            return os.path.join(
+                self.base_path, "plots", attack_type, surrogate_type.lower().replace("-", "_") , victim_model, dataset
+            )
+        else:
+            return os.path.join(
+                self.base_path, "plots", attack_type, victim_model, dataset
+            )
 
     # =========================================================================
     # Base Model Paths

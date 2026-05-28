@@ -154,6 +154,7 @@ def train_nft(dataset_name: str, base_path: str,
     cfg.data_root_dir = base_path
     cfg.inr2array_model_dir = encoder_dir
     cfg.embedding_dir = embedding_dir
+    cfg.inr_config = inr_config
 
     # Override dset paths
     if 'dset' not in cfg:
@@ -162,7 +163,8 @@ def train_nft(dataset_name: str, base_path: str,
     cfg['dset']['siren_prefix'] = inr_config.prefix
     cfg['dset']['data_path'] = path_config.data_path
     cfg['dset']['split_points'] = SPLIT_POINTS[dataset_name]
-
+    
+    cfg['model']['inr_config'] = inr_config
     # Override other kwargs
     if 'batch_size' in kwargs:
         cfg.bs = kwargs['batch_size']
@@ -187,9 +189,14 @@ def train_nft(dataset_name: str, base_path: str,
         train_inr2array(cfg, wandb_manager=kwargs.get('wandb_manager'), **kwargs.get('ddp_info', {}))
         results["encoder"] = os.path.join(encoder_dir, "best.pt")
         import torch.distributed as dist
-        dist.barrier()  # 모든 rank 동기화
-        if kwargs['ddp_info']["rank"] != 0:
-            return None  # rank 0만 계속 진행
+        if dist.is_available() and dist.is_initialized():
+            dist.barrier()
+            if kwargs['ddp_info']["rank"] != 0:
+                return None
+        # import torch.distributed as dist
+        # dist.barrier()  # 모든 rank 동기화
+        # if kwargs['ddp_info']["rank"] != 0:
+        #     return None  # rank 0만 계속 진행
     # Stage 2: Train Classifier
     if train_classifier:
         # Create wandb manager
@@ -679,8 +686,11 @@ def train_inr2vec(dataset_name: str, base_path: str,
         if hasattr(encoder_config, '_data'):
             encoder_config = unwrap_nested_dictconfig(encoder_config)
 
+        encoder_config["dataset_name"] = dataset_name
         encoder_config["siren_path"] = siren_path
         encoder_config["siren_prefix"] = inr_config.prefix
+        encoder_config["split_points"] = SPLIT_POINTS[dataset_name]
+        encoder_config["data_path"] = path_config.data_path
         encoder_config['mlp']['hidden_dim'] = inr_config.width
         encoder_config['mlp']['num_hidden_layers'] = inr_config.depth
         encoder_config['extra_aug'] = inr_config.extra_aug

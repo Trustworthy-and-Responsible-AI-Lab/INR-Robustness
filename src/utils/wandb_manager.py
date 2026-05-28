@@ -303,6 +303,7 @@ class WandbManager:
                 resume=resume,
                 reinit=reinit,
                 job_type=job_type,
+                dir="/mnt/data0/jayoung/INR-Robustness/wandb/"
             )
             return self.current_run
         except Exception as e:

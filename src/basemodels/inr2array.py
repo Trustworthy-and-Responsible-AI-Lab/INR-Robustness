@@ -196,7 +196,7 @@ class AutoEncoder(nn.Module):
             Rearrange("b l -> b l ()"),
             UnflattenWeights(network_spec),
         )
-        inr_config = model_cfg.get('siren_config', None) or model_cfg.get('inr_config', None)
+        inr_config = model_cfg.get('inr_config', None)
 
         if spatial:
             assert len(self.latent_shape) == 2
@@ -291,7 +291,6 @@ def evaluate(nfnet, loader, orig_batch_siren, true_target, loss_type='l2', devic
     for wts_and_bs, init_wts_and_bs, img, _ in loader:
         params = WeightSpaceFeatures(*wts_and_bs).to(device)
         if not true_target:
-            # Pass encoder_B for FFN (will be None for SIREN)
             img = orig_batch_siren(params_to_func_params(params))
         img = img.to(device)
         pred_img = nfnet(params)
@@ -319,9 +318,7 @@ def sample_recon(nfnet, loader, orig_batch_siren, device="cuda"):
     wts_and_bs, init_wts_and_bs, true_img, _ = next(iter(loader))
     params = WeightSpaceFeatures(*wts_and_bs).to(device)
     params, true_img = params.map(lambda x: x[:32]), true_img[:32]
-    # Pass encoder_B for FFN (will be None for SIREN)
-    enc_B = None  # No encoder_B in this version
-    orig_outs = orig_batch_siren(params_to_func_params(params, encoder_B=enc_B))
+    orig_outs = orig_batch_siren(params_to_func_params(params))
     orig_outs = unprocess_img_arr(orig_outs.cpu().numpy())
     new_outs = nfnet(params)
     new_outs = unprocess_img_arr(new_outs.cpu().numpy())
@@ -483,8 +480,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, use_ddp=False, rank=0, world
         wandb_manager.watch(nfnet_fast, log="gradients", log_freq=1000)
 
     # Use unified get_batch_inr for both SIREN and FFN
-    inr_config = cfg.get('inr_config', None) 
-    orig_batch_siren = get_batch_inr(cfg.dataset_name, inr_config=inr_config)[0]
+    orig_batch_siren = get_batch_inr(cfg.dataset_name, inr_config=model_cfg['inr_config'])[0]
     # import pdb;pdb.set_trace()
 
     print(model_for_eval)
