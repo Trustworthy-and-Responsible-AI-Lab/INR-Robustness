@@ -1,6 +1,9 @@
-# INR-Robustness
+# INR-Robustness [[ICML 2026]](https://icml.cc/virtual/2026/poster/63843)
 
 A research framework for studying adversarial robustness of **Implicit Neural Representation (INR)-based classifiers**. This project systematically evaluates how classifiers operating on INR weight-space features respond to adversarial attacks across multiple threat models — image space, INR weight space, and embedding space.
+
+By: **[Jayoung Kim](https://sites.google.com/view/jayoungk/)**, [Kookjin Lee](https://klee44.github.io/), [Noseong Park](https://sites.google.com/view/noseong), and [Sanghyun Hong](https://sanghyun-hong.com/)
+
 
 ---
 
@@ -478,19 +481,22 @@ With `--wandb`, runs are grouped by suite name and tagged with model, dataset, a
 
 ---
 
-## Changelog
+## Cite Our Work
 
-### Recent Fixes
+Please cite our work if you find this source code helpful.
 
-**`attack_methods.py` — `run_pgd`**
-- Fixed epsilon bug: PGD now uses `target_eps` (correctly scaled for `[-1,1]` images) instead of the raw `[0,1]`-scale `eps`. Previously caused 2× underestimation of the perturbation budget for L∞ and orders-of-magnitude error for L2/L1.
-- Increased default `steps` from 20 → 100 for stronger attacks.
-- Added `n_restarts` (default 5): runs PGD multiple times with independent random starts, keeps the per-sample adversarial image with the highest surrogate loss.
+```
+@inproceedings{kim2026adversarial,
+    title={Adversarial Robustness of Implicit Neural Representation-Based Classifiers},
+    author={Jayoung Kim and Kookjin Lee and Noseong Park and Sanghyun Hong},
+    booktitle={Forty-third International Conference on Machine Learning},
+    year={2026},
+    url={https://openreview.net/forum?id=TEcKvsdzA3}
+}
+```
 
-**`attacks/surrogate/train_surrogate.py`**
-- Fixed baseline image error in derivative matching: now renders both the original and perturbed SIREN (`render(θ*)`, `render(θ*+Δθ)`) instead of using the raw training image as the baseline. Prevents SIREN reconstruction error from being amplified by `1/alpha` in the FD target.
-- Added `flat_embs.detach()` in `step_i2e` to prevent spurious gradient flow through the frozen victim encoder.
-- Added `aug_eps` parameter: when set, trains the Jacobian matching loss at noise-augmented inputs `x + U(-aug_eps, aug_eps)` in addition to clean inputs, improving surrogate accuracy at adversarial (OOD) images during PGD.
+&nbsp;
 
-**`experiments/suite_runner.py`**
-- Fixed `base_path` priority: CLI `--config_base_path` now correctly overrides the YAML `defaults.base_path`. Project root is derived as `os.path.dirname(config_base_path)`.
+----
+
+Please contact Jayoung Kim (jayoung.kim@kaist.ac.kr) and Sanghyun Hong (sanghyun.hong@oregonstate.edu) for any questions and recommendations.
