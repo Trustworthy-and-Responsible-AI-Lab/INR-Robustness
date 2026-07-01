@@ -61,21 +61,19 @@ def get_mlp_params_as_matrix(flattened_params: Tensor, sd: Dict[str, Any]) -> Te
     return params.reshape((-1, feat_dim))
 
 
-def mlp_batched_forward(batched_params: List[Tensor], coords: Tensor, inr_type: str = "siren", encoder_B: Tensor = None) -> Tensor:
+def mlp_batched_forward(batched_params: List[Tensor], coords: Tensor, inr_type: str = "siren") -> Tensor:
     """Batched forward pass for INRs.
 
     Args:
         batched_params: List of batched parameter tensors [w0, b0, w1, b1, ...]
         coords: Input coordinates (batch, num_coords, in_dim)
         inr_type: 'siren' or 'ffn'
-        encoder_B: For FFN, the Fourier feature matrix (batch, num_features, in_dim)
-                   Required when inr_type="ffn"
 
     Returns:
         Output tensor (batch, num_coords) or (batch, num_coords, out_dim)
     """
     if inr_type == "ffn":
-        return ffn_batched_forward(batched_params, coords, encoder_B)
+        return ffn_batched_forward(batched_params, coords)
     else:
         return siren_batched_forward(batched_params, coords)
 

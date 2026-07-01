@@ -163,14 +163,18 @@ class Attacks:
                 print(f"Base model training failed: {result.get('error', 'Unknown error')}")
                 return None
             # Double-check checkpoint actually exists after training
-            if isinstance(result, dict):
-                if not os.path.exists(result['checkpoint']['encoder']) or not os.path.exists(result['checkpoint']['classifier']):
-                    print(f"Training completed but one or more checkpoints not found at: {result['checkpoint']}")
+            checkpoint = result.get('checkpoint')
+            if isinstance(checkpoint, dict):
+                if not os.path.exists(checkpoint.get('encoder', '')) or not os.path.exists(checkpoint.get('classifier', '')):
+                    print(f"Training completed but one or more checkpoints not found at: {checkpoint}")
+                    return None
+            elif isinstance(checkpoint, str):
+                if not os.path.exists(checkpoint):
+                    print(f"Training completed but checkpoint not found at: {checkpoint}")
                     return None
             else:
-                if not os.path.exists(result.get('checkpoint')):
-                    print(f"Training completed but checkpoint not found at: {result.get('checkpoint')}")
-                    return None
+                print(f"Training completed but unexpected checkpoint format: {checkpoint}")
+                return None
             print(f"Base model training completed. Checkpoint saved to: {result.get('checkpoint')}")
             return ckpt_path
         except Exception as e:
@@ -395,9 +399,11 @@ class Attacks:
 
             if "num_test_samples" in dataloader_kwargs:
                 num_test_samples = dataloader_kwargs.pop("num_test_samples")
+            else: 
+                num_test_samples = None
             datasets = {s: self.DATALOADER_MAP[loader_type](**dataloader_kwargs, split=s) for s in split}
             
-            if len(datasets['test']) > num_test_samples:
+            if num_test_samples is not None and len(datasets['test']) > num_test_samples:
                 datasets['test'] = Subset(datasets['test'], range(num_test_samples))
 
             return tuple(DataLoader(dset, batch_size=kwargs.get("batch_size", 128), shuffle=s=='train', num_workers=2, drop_last=False) for s, dset in datasets.items())
@@ -417,10 +423,11 @@ class Attacks:
         )
 
         need_embedding = (
-                            self.attack_space == "image"
-                            and self.attack_type in ["pgd"] 
-                            and self.surrogate_type.startswith("i2e")
-                         ) or kwargs.get("use_precomputed_embs", False)
+            self.surrogate_type is not None
+            and self.attack_space == "image"
+            and self.attack_type == "pgd"
+            and self.surrogate_type.startswith("i2e")
+        ) or kwargs.get("use_precomputed_embs", False)
 
         if need_surrogate:
             kwargs["exp_ckpt_path"] = self.path_config.get_surrogate_checkpoint_path(

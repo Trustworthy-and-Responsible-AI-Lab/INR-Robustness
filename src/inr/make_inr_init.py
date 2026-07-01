@@ -289,10 +289,10 @@ def main(args):
                             num_workers=num_workers, pin_memory=True, persistent_workers=True)
 
     arch_dir = f"depth{args.hidden_layers}_width{args.hidden_features}_scale{args.first_omega_0}"
-    if args.bias_zero_init:
-        arch_dir += "_bz"
-    if not args.is_first:
-        arch_dir += "_no_isfirst"
+    # if args.bias_zero_init:
+    #     arch_dir += "_bz"
+    # if not args.is_first:
+    #     arch_dir += "_no_isfirst"
     siren_save_path = f"{args.siren_path}/{arch_dir}/{args.dataset_name}"
     plot_path = f"plots/{arch_dir}/{args.dataset_name}/{init_mode}"
     os.makedirs(plot_path, exist_ok=True)
@@ -481,7 +481,7 @@ def str2bool(v):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset_name", type=str, default='mnist')
-    parser.add_argument("--bs", type=int, default=512)
+    parser.add_argument("--bs", type=int, default=1024)
     parser.add_argument("--total_steps", type=int, default=5000)
     parser.add_argument("--lr", type=float, default=5e-4)
 

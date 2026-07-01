@@ -10,7 +10,7 @@ val_bs: 256
 layers_dim: [256, 256, 128]
 num_classes: 10
 
-lr: 1e-3
-wd: 1e-4
+lr: 1.0e-3
+wd: 1.0e-4
 num_epochs: 100
 use_interpolation: true

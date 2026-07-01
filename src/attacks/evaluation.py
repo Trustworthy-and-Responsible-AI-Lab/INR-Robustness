@@ -157,8 +157,8 @@ def evaluate_on_perturbed_dataset(
 
                     # Refit INRs from denoised images
                     refit_start = time.time()
-                    clean_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_clean_denoised)
-                    adv_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_adv_denoised)
+                    clean_wts_and_bs = builder.build_wts_and_bs_from_img(x_clean_denoised)
+                    adv_wts_and_bs = builder.build_wts_and_bs_from_img(x_adv_denoised)
                     refit_time = time.time() - refit_start
                     total_refit_time += refit_time
 
@@ -361,10 +361,10 @@ def evaluate_on_perturbed_dataset(
 
                     # Refit INRs from denoised images
                     refit_start = time.time()
-                    clean_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_clean_denoised)
+                    clean_wts_and_bs = builder.build_wts_and_bs_from_img(x_clean_denoised)
                     clean_wsfeat = WeightSpaceFeatures(*clean_wts_and_bs)
 
-                    adv_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_adv_denoised)
+                    adv_wts_and_bs = builder.build_wts_and_bs_from_img(x_adv_denoised)
                     adv_wsfeat = WeightSpaceFeatures(*adv_wts_and_bs)
                     refit_time = time.time() - refit_start
                     total_refit_time += refit_time
@@ -531,10 +531,10 @@ def evaluate_on_perturbed_dataset(
 
                     # Refit INRs from denoised images
                     refit_start = time.time()
-                    clean_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_clean_denoised)
+                    clean_wts_and_bs = builder.build_wts_and_bs_from_img(x_clean_denoised)
                     clean_wsfeat = WeightSpaceFeatures(*clean_wts_and_bs)
 
-                    adv_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_adv_denoised)
+                    adv_wts_and_bs = builder.build_wts_and_bs_from_img(x_adv_denoised)
                     adv_wsfeat = WeightSpaceFeatures(*adv_wts_and_bs)
                     refit_time = time.time() - refit_start
                     total_refit_time += refit_time
@@ -619,7 +619,7 @@ def evaluate_on_perturbed_dataset(
                 # Apply diffusion defense if enabled (refit mode)
                 if diffusion_refit_mode:
                     x_denoised = denoiser(x_adv)
-                    adv_wts_and_bs, _ = builder.build_wts_and_bs_from_img(x_denoised)
+                    adv_wts_and_bs = builder.build_wts_and_bs_from_img(x_denoised)
                     adv_wsfeat = WeightSpaceFeatures(*adv_wts_and_bs)
                 elif diffusion_surrogate_mode:
                     from src.attacks.surrogate.train_surrogate import unflatten_to_wsfeat

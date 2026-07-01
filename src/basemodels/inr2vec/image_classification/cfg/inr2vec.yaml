@@ -25,7 +25,7 @@ mlp:
 train_bs: 256
 val_bs: 256
 
-lr: 1e-4
-wd: 1e-5
+lr: 1.0e-4
+wd: 1.0e-5
 num_epochs: 100
 

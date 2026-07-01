@@ -40,19 +40,19 @@ attacks:
   #     inr_fitting_steps: 5000
   #     batch_size: 4
       
-  - attack_space: image
-    attack_type: cw
-    surrogate_type: i2i-naive
-    params:
-      lr: 5.0e-05
-      lam_inr: 1.0 
-      lam_cls: 0.1
-      lam_recon: 0.0
-      epochs: 100
-      batch_size: 512
-      n_restarts: 1
-      steps: 20 
-      attack_against_surrogate: true
+  # - attack_space: image
+  #   attack_type: cw
+  #   surrogate_type: i2i-naive
+  #   params:
+  #     lr: 5.0e-05
+  #     lam_inr: 1.0 
+  #     lam_cls: 0.1
+  #     lam_recon: 0.0
+  #     epochs: 100
+  #     batch_size: 512
+  #     n_restarts: 1
+  #     steps: 20 
+  #     attack_against_surrogate: true
 
   - attack_space: image
     attack_type: cw

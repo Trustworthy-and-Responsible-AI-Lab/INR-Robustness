@@ -324,24 +324,7 @@ class BatchedOnePixelRunner:
         
         return torch.cat(adv_images, dim=0)
 
-<<<<<<< Updated upstream
-    # def _perturb_batch(self, image, deltas):
-    #     """image: (1,C,H,W), deltas: (pop_size, n_bounds) numpy"""
-    #     deltas = np.array(deltas)
-    #     if len(deltas.shape) < 2:
-    #         deltas = np.array([deltas])
-    #     num = len(deltas)
-    #     adv = image.expand(num, -1, -1, -1).clone()
-    #     for i in range(num):
-    #         pixel_info = deltas[i].reshape(self.pixels, -1)
-    #         for pixel in pixel_info:
-    #             x, y = int(pixel[0]), int(pixel[1])
-    #             for c, v in enumerate(pixel[2:]):
-    #                 adv[i, c, x, y] = v
-    #     return adv
-=======
         
->>>>>>> Stashed changes
     def _perturb_batch(self, image, deltas):
         deltas = np.array(deltas)
         if len(deltas.shape) < 2:
