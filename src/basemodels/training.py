@@ -81,10 +81,11 @@ def train_nfn(dataset_name: str, base_path: str, **kwargs) -> str:
     if 'seed' in kwargs:
         cfg.seed = kwargs['seed']
 
+    cfg.extra_aug = inr_config.extra_aug
     if inr_config.extra_aug:
         cfg.n_extra_aug = 20 if dataset_name == 'cifar' else 10
     else:
-        cfg.n_extra_aug = 0 
+        cfg.n_extra_aug = 0
 
     cfg.hidden_features = inr_config.width
     cfg.hidden_layers = inr_config.depth
@@ -174,6 +175,8 @@ def train_nft(dataset_name: str, base_path: str,
         cfg.lr = kwargs['lr']
     if 'latent_dim' in kwargs:
         cfg['pool_cls']['latent_dim'] = latent_dim
+    if 'gradient_accumulation_steps' in kwargs:
+        cfg.gradient_accumulation_steps = kwargs['gradient_accumulation_steps']
 
     cfg.extra_aug = inr_config.extra_aug
     if inr_config.extra_aug:

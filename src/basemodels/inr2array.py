@@ -493,7 +493,14 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, use_ddp=False, rank=0, world
     total_steps = _get_cfg_value(cfg, 'total_steps', 200000)
     warmup_steps = _get_cfg_value(cfg, 'warmup_steps', 10000)
     decay_start = _get_cfg_value(cfg, 'decay_start', None)
-    scheduler = get_linear_warmup_with_cos_decay(opt, total_steps=total_steps, warmup_steps=warmup_steps, decay_start=decay_start)
+
+    gradient_accumulation_steps = _get_cfg_value(cfg, 'gradient_accumulation_steps', 1)
+    scheduler = get_linear_warmup_with_cos_decay(
+        opt,
+        total_steps=total_steps // gradient_accumulation_steps,
+        warmup_steps=warmup_steps,
+        decay_start=decay_start,
+    )
 
     # Mixed precision training - support both 'train_mixed_precision' and legacy 'amp_enabled'
     train_mixed_precision = _get_cfg_value(cfg, 'train_mixed_precision', _get_cfg_value(cfg, 'amp_enabled', False))
@@ -535,10 +542,9 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, use_ddp=False, rank=0, world
     amp_dtype_str = _get_cfg_value(cfg, 'amp_dtype', 'float16')
     grad_clip = _get_cfg_value(cfg, 'grad_clip', None)
 
-    # Gradient accumulation: simulate larger batch size with smaller micro-batches
-    # effective_batch_size = bs * gradient_accumulation_steps
     is_3d = cfg.data_name == 'shapenet'
-    gradient_accumulation_steps = _get_cfg_value(cfg, 'gradient_accumulation_steps', 1)
+    val_every = 1000 * gradient_accumulation_steps
+    log_every = 100 * gradient_accumulation_steps
     # if is_3d:
     #     gradient_accumulation_steps = 8
     #     print(f"Using gradient accumulation: {gradient_accumulation_steps} steps (effective batch size: {bs * gradient_accumulation_steps})")
@@ -592,7 +598,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, use_ddp=False, rank=0, world
         loss_for_log = train_loss.detach() * gradient_accumulation_steps  # Unscale for logging
         train_loss_scalar = loss_for_log.item()
 
-        if step % 1000 == 0 and is_main:
+        if step % val_every == 0 and is_main:
             wandb_manager.log(
                 {
                     "train/loss": train_loss_scalar,
@@ -602,7 +608,7 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, use_ddp=False, rank=0, world
                 step=step,
             )
 
-        if step % 1000 == 0 and is_main:
+        if step % val_every == 0 and is_main:
             val_loss_scalar = float("nan")
             val_loss_tensor = evaluate(model_for_eval, valloader, orig_batch_siren, true_target, loss_type, device=device)
             val_loss_scalar = val_loss_tensor.item()
@@ -646,11 +652,11 @@ def train_and_eval(cfg: Union[Dict, DictConfig], *, use_ddp=False, rank=0, world
                 should_stop.fill_(1)
 
 
-        if use_ddp and step % 1000 == 0:
+        if use_ddp and step % val_every == 0:
             dist.barrier()  # Ensure all processes are synced before next validation phase
             dist.broadcast(should_stop, src=0)
 
-        if step % 100 == 0 and is_main:
+        if step % log_every == 0 and is_main:
             print(f"Step {step} | ETA: {timer.get_eta(step)} | train_loss: {train_loss_scalar:.3f}, val_loss: {latest_val_loss:.3f}", flush=True)
 
         if should_stop.item():
